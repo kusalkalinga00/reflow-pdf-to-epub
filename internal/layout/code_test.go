@@ -2,6 +2,7 @@ package layout
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -182,6 +183,25 @@ func TestGroupCode(t *testing.T) {
 			},
 			want: []codeWant{{idm.KindCode, "def f():\nreturn 1"}},
 		},
+		{
+			name:  "non-positive pitches do not split or insert blank lines",
+			pages: 1,
+			blocks: []idm.Block{
+				monoLine("first", 1, 72, 100, 0),
+				monoLine("second", 1, 72, 100, 0),
+				monoLine("third", 1, 72, 110, 0),
+			},
+			want: []codeWant{{idm.KindCode, "first\nsecond\nthird"}},
+		},
+		{
+			name:  "two lines with one large gap stay one block",
+			pages: 1,
+			blocks: []idm.Block{
+				monoLine("a", 1, 72, 100, 6),
+				monoLine("b", 1, 72, 30, 6),
+			},
+			want: []codeWant{{idm.KindCode, "a\nb"}},
+		},
 	}
 
 	for _, tc := range cases {
@@ -198,6 +218,62 @@ func TestGroupCode(t *testing.T) {
 				if got.Kind != w.kind || got.Text != w.text {
 					t.Errorf("block %d = (%q, %q), want (%q, %q)", i, got.Kind, got.Text, w.kind, w.text)
 				}
+			}
+		})
+	}
+}
+
+func TestGroupCodeIndentationPlausibility(t *testing.T) {
+	rotatedA := monoLine("rotated", 1, 72, 100, 0.00018)
+	rotatedA.EmSize = 0
+	rotatedA.FontSize = 30
+	rotatedB := monoLine("label", 1, 140, 90, 0.00018)
+	rotatedB.EmSize = 0
+	rotatedB.FontSize = 30
+
+	fallbackA := monoLine("def f():", 1, 72, 100, 6)
+	fallbackA.EmSize = 0
+	fallbackA.FontSize = 8
+	fallbackB := monoLine("return 1", 1, 84, 90, 6)
+	fallbackB.EmSize = 0
+	fallbackB.FontSize = 8
+
+	capA := monoLine("a", 1, 72, 100, 6)
+	capB := monoLine("b", 1, 72+6*300, 90, 6)
+
+	cases := []struct {
+		name   string
+		blocks []idm.Block
+		want   string
+	}{
+		{
+			name:   "tiny advance on rotated label gets no indentation",
+			blocks: []idm.Block{rotatedA, rotatedB},
+			want:   "rotated\nlabel",
+		},
+		{
+			name:   "em size zero falls back to font size",
+			blocks: []idm.Block{fallbackA, fallbackB},
+			want:   "def f():\n  return 1",
+		},
+		{
+			name:   "single indent is capped at 200 spaces",
+			blocks: []idm.Block{capA, capB},
+			want:   "a\n" + strings.Repeat(" ", 200) + "b",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := GroupCode(document(1, tc.blocks...))
+			if err := out.Validate(); err != nil {
+				t.Fatalf("Validate() = %v", err)
+			}
+			if len(out.Blocks) != 1 || out.Blocks[0].Kind != idm.KindCode {
+				t.Fatalf("got %+v, want one code block", out.Blocks)
+			}
+			if out.Blocks[0].Text != tc.want {
+				t.Errorf("Text = %q, want %q", out.Blocks[0].Text, tc.want)
 			}
 		})
 	}
