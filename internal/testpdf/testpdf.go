@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ type config struct {
 	pages           [][]Line
 	hasPages        bool
 	rules           []LineRule
+	paths           map[int][]Path
 	outline         []Bookmark
 	image           []byte
 	imageW          int
@@ -35,6 +37,37 @@ type LineRule struct {
 // WithRules draws stroked lines on the first page.
 func WithRules(rules ...LineRule) Option {
 	return func(c *config) { c.rules = rules }
+}
+
+// PathOp is one path-construction operator: "m" (moveto, 2 args), "l" (lineto,
+// 2 args), "c" (curveto, 6 args), "h" (closepath, no args) or "re" (rectangle,
+// 4 args: x y width height).
+type PathOp struct {
+	Op   string
+	Args []float64
+}
+
+// Path is a vector path drawn on a page. FillRGB and StrokeRGB are components
+// in the range 0..1. A zero LineWidth keeps the PDF default. When neither Fill
+// nor Stroke is set the path ends without being painted.
+type Path struct {
+	Ops       []PathOp
+	Fill      bool
+	Stroke    bool
+	FillRGB   [3]float64
+	StrokeRGB [3]float64
+	LineWidth float64
+}
+
+// WithPaths draws paths on the given 1-based page. Repeated calls for the same
+// page append in order.
+func WithPaths(page int, paths ...Path) Option {
+	return func(c *config) {
+		if c.paths == nil {
+			c.paths = make(map[int][]Path)
+		}
+		c.paths[page] = append(c.paths[page], paths...)
+	}
 }
 
 // Bookmark is one entry in the PDF outline, pointing at a 1-based page.
@@ -214,6 +247,9 @@ func Build(pages int, opts ...Option) []byte {
 				stream += fmt.Sprintf("%.2f %.2f m %.2f %.2f l S\n", r.X0, r.Y0, r.X1, r.Y1)
 			}
 		}
+		if paths := cfg.paths[i+1]; len(paths) > 0 {
+			stream += pathsContent(paths)
+		}
 		if i == 0 && len(cfg.image) > 0 {
 			stream += fmt.Sprintf("\nq %.2f 0 0 %.2f 150 300 cm /Im1 Do Q\n",
 				cfg.imageDisplayW, cfg.imageDisplayH)
@@ -329,6 +365,78 @@ func fontResource(font string) string {
 		return "/F2"
 	}
 	return "/F1"
+}
+
+func pathsContent(paths []Path) string {
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(pathContent(p))
+	}
+	return b.String()
+}
+
+func pathContent(p Path) string {
+	if len(p.Ops) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("q\n")
+	if p.LineWidth > 0 {
+		fmt.Fprintf(&b, "%s w\n", fmtNum(p.LineWidth))
+	}
+	if p.Fill {
+		fmt.Fprintf(&b, "%s %s %s rg\n",
+			fmtNum(p.FillRGB[0]), fmtNum(p.FillRGB[1]), fmtNum(p.FillRGB[2]))
+	}
+	if p.Stroke {
+		fmt.Fprintf(&b, "%s %s %s RG\n",
+			fmtNum(p.StrokeRGB[0]), fmtNum(p.StrokeRGB[1]), fmtNum(p.StrokeRGB[2]))
+	}
+	for _, op := range p.Ops {
+		writePathOp(&b, op)
+	}
+	switch {
+	case p.Fill && p.Stroke:
+		b.WriteString("B\n")
+	case p.Fill:
+		b.WriteString("f\n")
+	case p.Stroke:
+		b.WriteString("S\n")
+	default:
+		b.WriteString("n\n")
+	}
+	b.WriteString("Q\n")
+	return b.String()
+}
+
+func writePathOp(b *strings.Builder, op PathOp) {
+	switch op.Op {
+	case "m", "l":
+		if len(op.Args) < 2 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s\n", fmtNum(op.Args[0]), fmtNum(op.Args[1]), op.Op)
+	case "c":
+		if len(op.Args) < 6 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s %s %s %s c\n",
+			fmtNum(op.Args[0]), fmtNum(op.Args[1]), fmtNum(op.Args[2]),
+			fmtNum(op.Args[3]), fmtNum(op.Args[4]), fmtNum(op.Args[5]))
+	case "h":
+		b.WriteString("h\n")
+	case "re":
+		if len(op.Args) < 4 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s %s re\n",
+			fmtNum(op.Args[0]), fmtNum(op.Args[1]), fmtNum(op.Args[2]), fmtNum(op.Args[3]))
+	}
+}
+
+func fmtNum(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 func linesUseMono(lines []Line) bool {
