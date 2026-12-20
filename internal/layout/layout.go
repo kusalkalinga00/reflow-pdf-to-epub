@@ -456,21 +456,40 @@ func findGutter(blocks []idm.Block, pageWidth float64) (start, end float64, ok b
 	start = float64(bestStart) * bin
 	end = float64(bestEnd) * bin
 
-	// A gutter is only real if both sides carry text.
-	left, right := 0, 0
+	// A gutter is only real if both sides carry text. One right-hand block
+	// is enough when it sits on a line of the left column: a date or a
+	// figure set flush right beside a heading ("Engineer ... Jun 2026 -
+	// Present"), which belongs after the left-hand entry it annotates.
+	var left, right []idm.Block
 	for _, b := range blocks {
 		switch {
 		case b.BBox.X1 <= start+2:
-			left++
+			left = append(left, b)
 		case b.BBox.X0 >= end-2:
-			right++
+			right = append(right, b)
 		}
 	}
-	if left < 2 || right < 2 {
+	if len(left) < 2 || len(right) == 0 {
+		return 0, 0, false
+	}
+	if len(right) == 1 && !sharesLine(right[0], left) {
 		return 0, 0, false
 	}
 
 	return start, end, true
+}
+
+// sharesLine reports whether b overlaps the vertical extent of any block in
+// others by at least half of the shorter of the two.
+func sharesLine(b idm.Block, others []idm.Block) bool {
+	for _, o := range others {
+		overlap := math.Min(b.BBox.Y1, o.BBox.Y1) - math.Max(b.BBox.Y0, o.BBox.Y0)
+		shorter := math.Min(b.BBox.Height(), o.BBox.Height())
+		if shorter > 0 && overlap >= shorter/2 {
+			return true
+		}
+	}
+	return false
 }
 
 // orderColumns emits the left column, then the right column, keeping any

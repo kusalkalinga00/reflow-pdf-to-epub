@@ -432,6 +432,47 @@ func TestAMarginStripReadsWithTheHeaderNotAfterTheBody(t *testing.T) {
 	}
 }
 
+func TestASingleDateBlockBesideTheTitleReadsAfterTheEmployer(t *testing.T) {
+	// Glyph metrics keep "Sep 2020 - Jan 2022" as one block, so the strip
+	// beside the title holds a single block. It still marks a gutter, because
+	// it shares a line with the left column.
+	doc := document(1,
+		block("Junior Web Developer (Freelance)", 1, 33, 511.3, 216.4, 522.8),
+		block("LKLoop", 1, 33, 495.1, 70.2, 504.7),
+		block("Developed custom themes and plugins", 1, 52.4, 476.2, 374.1, 487.4),
+		block("Sep 2020 - Jan 2022", 1, 446.3, 511.3, 556.7, 522.2),
+	)
+
+	got := texts(Apply(doc).Blocks)
+	want := []string{
+		"Junior Web Developer (Freelance)",
+		"LKLoop",
+		"Sep 2020 - Jan 2022",
+		"Developed custom themes and plugins",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+}
+
+func TestALoneRightBlockOffEveryLeftLineIsNoGutter(t *testing.T) {
+	// A single block on the right that lines up with nothing on the left is
+	// not a column: the band reads top-down.
+	doc := document(1,
+		block("first", 1, 72, 700, 200, 712),
+		block("aside", 1, 400, 690, 520, 698),
+		block("second", 1, 72, 670, 200, 682),
+	)
+
+	got := texts(Apply(doc).Blocks)
+	want := []string{"first", "aside", "second"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+}
+
 func TestBlocksOnOneLineReadLeftToRight(t *testing.T) {
 	// A label and the link beside it sit a fraction of a point apart in y.
 	// A pure top-down sort interleaves them by whichever is the hair higher;
