@@ -16,6 +16,14 @@ const (
 	// codeBlankGap is the pitch above which the gap stands for a blank line
 	// in the source listing.
 	codeBlankGap = 1.6
+	// codeMinAdvanceFraction is the smallest plausible advance as a fraction
+	// of the line's em size (or ink font size when no em size is known).
+	// Rotated or heavily scaled labels can report a near-zero advance, which
+	// would turn a few points of x offset into millions of spaces.
+	codeMinAdvanceFraction = 0.25
+	// codeMaxIndent caps a single line's recovered indentation as a final
+	// safety net against bad geometry.
+	codeMaxIndent = 200
 )
 
 // GroupCode turns consecutive monospaced line blocks into verbatim code blocks.
@@ -121,6 +129,13 @@ func makeCodeBlock(lines []idm.Block) idm.Block {
 	}
 
 	advance := medianValue(lines, func(b idm.Block) float64 { return b.Advance })
+	emSize := medianValue(lines, func(b idm.Block) float64 { return b.EmSize })
+	fontSize := medianValue(lines, func(b idm.Block) float64 { return b.FontSize })
+	scale := emSize
+	if scale <= 0 {
+		scale = fontSize
+	}
+	indent := advance > 0 && scale > 0 && advance >= codeMinAdvanceFraction*scale
 	pitch := medianPitch(lines)
 
 	var text strings.Builder
@@ -131,10 +146,13 @@ func makeCodeBlock(lines []idm.Block) idm.Block {
 				text.WriteByte('\n')
 			}
 		}
-		if advance > 0 {
-			indent := int(math.Round((b.BBox.X0 - minX0) / advance))
-			if indent > 0 {
-				text.WriteString(strings.Repeat(" ", indent))
+		if indent {
+			spaces := int(math.Round((b.BBox.X0 - minX0) / advance))
+			if spaces > codeMaxIndent {
+				spaces = codeMaxIndent
+			}
+			if spaces > 0 {
+				text.WriteString(strings.Repeat(" ", spaces))
 			}
 		}
 		text.WriteString(b.Text)
@@ -146,9 +164,9 @@ func makeCodeBlock(lines []idm.Block) idm.Block {
 		Page:       first.Page,
 		BBox:       box,
 		Confidence: confidence,
-		FontSize:   medianValue(lines, func(b idm.Block) float64 { return b.FontSize }),
+		FontSize:   fontSize,
 		Mono:       true,
-		EmSize:     medianValue(lines, func(b idm.Block) float64 { return b.EmSize }),
+		EmSize:     emSize,
 		Advance:    advance,
 		Column:     first.Column,
 	}
