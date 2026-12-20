@@ -93,7 +93,10 @@ func joinLeaderRuns(blocks []idm.Block) []idm.Block {
 	return out
 }
 
-// joinRow joins one baseline's blocks into a single contents entry.
+// joinRow joins one baseline's mergeable blocks into contents entries. A
+// block that cannot take part in a row — a figure, an image, furniture, or a
+// block without text — is emitted untouched in place instead of being merged
+// or dropped, so every block on the page survives.
 func joinRow(row []idm.Block) []idm.Block {
 	if len(row) == 0 {
 		return nil
@@ -116,23 +119,66 @@ func joinRow(row []idm.Block) []idm.Block {
 		}
 	}
 
+	var out []idm.Block
 	merged := row[0]
 	leader := leaderOnly(merged.Text)
+	joinable := joinableRowBlock(merged)
+	mono, emSize, advance := merged.Mono, merged.EmSize, merged.Advance
+	sameMono, sameEm, sameAdvance := true, true, true
+
+	flush := func() {
+		if leader && joinable {
+			merged.Kind = idm.KindList
+		}
+		if !sameMono {
+			merged.Mono = false
+		}
+		if !sameEm {
+			merged.EmSize = 0
+		}
+		if !sameAdvance {
+			merged.Advance = 0
+		}
+		out = append(out, merged)
+	}
+
 	for _, b := range row[1:] {
-		if closeTogether(merged, b, font) {
+		if joinable && joinableRowBlock(b) && closeTogether(merged, b, font) {
 			appendText(&merged, " "+b.Text)
 			merged.BBox = unionRect(merged.BBox, b.BBox)
 			merged.FontSize = math.Max(merged.FontSize, b.FontSize)
 			leader = leader || leaderOnly(b.Text)
+			if b.Mono != mono {
+				sameMono = false
+			}
+			if b.EmSize != emSize {
+				sameEm = false
+			}
+			if b.Advance != advance {
+				sameAdvance = false
+			}
 			continue
 		}
-		break
+		flush()
+		merged = b
+		leader = leaderOnly(b.Text)
+		joinable = joinableRowBlock(b)
+		mono, emSize, advance = b.Mono, b.EmSize, b.Advance
+		sameMono, sameEm, sameAdvance = true, true, true
 	}
+	flush()
+	return out
+}
 
-	if leader {
-		merged.Kind = idm.KindList
+// joinableRowBlock reports whether a block may be part of a joined row. The
+// TOC leaders pass through this stage before furniture is marked, so the
+// check covers figures, images, already-marked furniture and blocks with no
+// text (figures and recovered tables carry their content elsewhere).
+func joinableRowBlock(b idm.Block) bool {
+	if b.Kind == idm.KindFigure || b.Image != nil || b.Kind.IsFurniture() {
+		return false
 	}
-	return []idm.Block{merged}
+	return strings.TrimSpace(b.Text) != ""
 }
 
 // sameLine reports whether two blocks sit on one baseline.
@@ -174,12 +220,6 @@ func leaderOnly(text string) bool {
 		}
 	}
 	return sawDot
-}
-
-// endsWithLeader reports whether text ends in a run of leader dots.
-func endsWithLeader(text string) bool {
-	trimmed := strings.TrimRight(text, " \t")
-	return strings.HasSuffix(trimmed, "..") || strings.HasSuffix(trimmed, "\u2026")
 }
 
 func unionRect(a, b idm.Rect) idm.Rect {

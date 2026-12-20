@@ -602,6 +602,71 @@ func TestContentsRowJoinsAcrossAWideLeaderGap(t *testing.T) {
 
 }
 
+func TestLeaderPageKeepsEveryBlockIncludingFiguresOnOneBaseline(t *testing.T) {
+	figure1 := idm.Block{
+		Kind: idm.KindFigure, Page: 1, Confidence: 1,
+		BBox:  idm.Rect{X0: 60, Y0: 400, X1: 270, Y1: 560},
+		Image: &idm.Image{MediaType: "image/png", PixelWidth: 100, PixelHeight: 80},
+	}
+	figure2 := idm.Block{
+		Kind: idm.KindFigure, Page: 1, Confidence: 1,
+		BBox:  idm.Rect{X0: 280, Y0: 401, X1: 430, Y1: 540},
+		Image: &idm.Image{MediaType: "image/png", PixelWidth: 80, PixelHeight: 70},
+	}
+	blocks := []idm.Block{
+		figure1, figure2,
+		block("Chapter One", 1, 60, 500, 140, 510),
+		block(".", 1, 148, 501, 150, 502),
+		block(".", 1, 155, 501, 157, 502),
+		block(". 12", 1, 163, 502, 193, 510),
+	}
+
+	out := Apply(document(1, blocks...))
+
+	var figures []idm.Block
+	var lists []idm.Block
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindFigure {
+			figures = append(figures, b)
+		}
+		if b.Kind == idm.KindList {
+			lists = append(lists, b)
+		}
+	}
+	if len(figures) != 2 {
+		t.Fatalf("figures = %d, want 2: %v", len(figures), texts(out.Blocks))
+	}
+	if !reflect.DeepEqual(figures[0], figure1) || !reflect.DeepEqual(figures[1], figure2) {
+		t.Errorf("figures changed: got %+v, want %+v and %+v", figures, figure1, figure2)
+	}
+	if len(lists) != 1 {
+		t.Fatalf("contents rows = %d, want 1: %v", len(lists), texts(out.Blocks))
+	}
+	if !strings.HasPrefix(lists[0].Text, "Chapter One") || !strings.HasSuffix(lists[0].Text, "12") {
+		t.Errorf("leader row = %q, want text and page number joined", lists[0].Text)
+	}
+	if len(out.Blocks) != 3 {
+		t.Errorf("blocks = %d, want 3 (row plus two figures): %v", len(out.Blocks), texts(out.Blocks))
+	}
+}
+
+func TestJoinedRowKeepsStyleOnlyWhenAllPartsAgree(t *testing.T) {
+	row := []idm.Block{
+		{Kind: idm.KindParagraph, Text: "Chapter One", Page: 1, BBox: idm.Rect{X0: 60, Y0: 500, X1: 140, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ".", Page: 1, BBox: idm.Rect{X0: 148, Y0: 505, X1: 150, Y1: 506}, FontSize: 1, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ". 12", Page: 1, BBox: idm.Rect{X0: 160, Y0: 502, X1: 190, Y1: 510}, FontSize: 10, Mono: false, EmSize: 9, Advance: 5},
+	}
+
+	got := joinRow(append([]idm.Block(nil), row...))
+	if len(got) != 1 {
+		t.Fatalf("rows = %d, want 1: %v", len(got), texts(got))
+	}
+	if got[0].Mono || got[0].EmSize != 0 || got[0].Advance != 0 {
+		t.Errorf("style = Mono:%v EmSize:%v Advance:%v, want all zeroed when parts disagree",
+			got[0].Mono, got[0].EmSize, got[0].Advance)
+	}
+}
+
 func TestFoliosBelowTheSixPercentBandAreRemoved(t *testing.T) {
 	// Alice prints its page numbers at y≈41 of 595 — 7% from the bottom edge —
 	// while body text starts around y≈79. A six-percent band misses them, and
