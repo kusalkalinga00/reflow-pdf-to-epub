@@ -197,6 +197,12 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	if pitchLimit > 0 && 1.3*pitchLimit > limit {
 		limit = 1.3 * pitchLimit
 	}
+	// Without a measured page pitch (a page with code), a line ending in a
+	// hyphen is a word broken across lines; give its continuation the slack
+	// of descenders, which the ink-bottom pitch includes and lineHeight does not.
+	if pitchLimit == 0 && strings.HasSuffix(strings.TrimSpace(prev.Text), "-") {
+		limit = 2.4 * lineHeight
+	}
 
 	// The second bound matters on pages that mix sizes: a slide's wrapped
 	// heading is set far looser than the code beneath it, and judging it by

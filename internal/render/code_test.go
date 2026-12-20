@@ -223,6 +223,39 @@ func TestOutlineHeadingNotMergedOnCodePage(t *testing.T) {
 	}
 }
 
+func TestHyphenatedLineJoinsItsContinuationOnCodePage(t *testing.T) {
+	// On a page with a listing the merge limit falls back to 2.2x line height.
+	// A continuation line with descenders sits a little further down by ink
+	// bottom, which must not split a word broken across lines.
+	tests := []struct {
+		name  string
+		first string
+		want  int
+	}{
+		{name: "hyphenated word joins", first: "and the class label corre-", want: 1},
+		{name: "plain line at the same gap stays apart", first: "and the class label", want: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			blocks := []idm.Block{
+				codeBlock("x = 1", 1),
+				line(tt.first, 1, 600, 610, 10),
+				line("sponding to a single example.", 1, 577, 587, 10),
+			}
+			var prose int
+			for _, p := range GroupParagraphs(blocks) {
+				if p.Kind == idm.KindParagraph {
+					prose++
+				}
+			}
+			if prose != tt.want {
+				t.Errorf("got %d prose paragraphs, want %d", prose, tt.want)
+			}
+		})
+	}
+}
+
 func TestEscapeCode(t *testing.T) {
 	cases := []struct {
 		name string
