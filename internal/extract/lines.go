@@ -188,19 +188,26 @@ func gapSplitIndex(run []piece, emSize float64) (int, bool) {
 	// mixed-size run. Real lines are short (the longest llm block is ~120
 	// chars); this is left simple rather than cached until a long-line corpus
 	// makes it measurable.
+	trusted := make([]bool, len(run))
 	for i := 1; i < len(run); i++ {
 		gap := run[i-1].box.HorizontalGap(run[i].box)
 		leftEm := pieceEmSize(run[:i])
 		rightEm := pieceEmSize(run[i:])
 		if leftEm > 0 && rightEm > 0 {
-			// Trusted metrics decide this gap in both directions; the legacy
-			// ink rule must not override a trusted no-split.
+			trusted[i] = true
 			if gap > 0 && gap > 2*math.Min(leftEm, rightEm) {
 				return i, true
 			}
+		}
+	}
+
+	// No trusted split won. Apply the legacy ink rule only at gaps that trusted
+	// metrics did not decide; a trusted no-split is final in that direction.
+	for i := 1; i < len(run); i++ {
+		if trusted[i] {
 			continue
 		}
-		if gapSplits(gap, pairHeight(run[i-1], run[i]), 0) {
+		if gapSplits(run[i-1].box.HorizontalGap(run[i].box), pairHeight(run[i-1], run[i]), 0) {
 			return i, true
 		}
 	}
