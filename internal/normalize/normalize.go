@@ -77,15 +77,41 @@ func Text(s string) string {
 		return ""
 	}
 
-	s = strings.ToValidUTF8(s, "")
-	s = ligatures.Replace(s)
-	s = invisible.Replace(s)
-	s = stripControl(s)
-	s = norm.NFC.String(s)
+	s = cleanChars(s)
 	s = collapseSpaces(s)
 	s = collapseSpacedCaps(s)
 
 	return s
+}
+
+// cleanChars applies the character-level repairs shared by prose and verbatim
+// text: encoding repair, ligatures, line-end hyphens, invisible characters,
+// controls and Unicode composition.
+func cleanChars(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	s = ligatures.Replace(s)
+	s = keepLineEndHyphen(s)
+	s = invisible.Replace(s)
+	s = stripControl(s)
+	s = norm.NFC.String(s)
+	return s
+}
+
+// keepLineEndHyphen turns a trailing soft hyphen or PDFium's line-end hyphen
+// control code into an ASCII hyphen so paragraph joining can see the break.
+// Trailing whitespace is ignored because extraction sometimes pads a line, but
+// mid-text occurrences are left for invisible and stripControl to remove.
+func keepLineEndHyphen(s string) string {
+	trimmed := strings.TrimRightFunc(s, isSpace)
+	if trimmed == "" {
+		return s
+	}
+
+	r, size := utf8.DecodeLastRuneInString(trimmed)
+	if r != '\u0002' && r != '\u00ad' {
+		return s
+	}
+	return trimmed[:len(trimmed)-size] + "-" + s[len(trimmed):]
 }
 
 // stripControl removes control characters.

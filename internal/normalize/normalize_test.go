@@ -53,6 +53,38 @@ func TestTextRemovesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestTextKeepsLineEndHyphens(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"exam\x02", "exam-"},
+		{"exam\x02   ", "exam-"},
+		{"exam\u00ad", "exam-"},
+		{"exam\u00ad\t", "exam-"},
+		{"The effi\x02cient", "The efficient"},
+		{"hyphen\u00adation", "hyphenation"},
+	}
+
+	for _, tt := range tests {
+		if got := Text(tt.in); got != tt.want {
+			t.Errorf("Text(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestJoinLinesAfterTextDehyphenates(t *testing.T) {
+	first := Text("this is spe\x02")
+	if got, want := first, "this is spe-"; got != want {
+		t.Fatalf("Text() = %q, want %q", got, want)
+	}
+	if got, want := JoinLines(first, "cial text"), "this is special text"; got != want {
+		t.Errorf("JoinLines() = %q, want %q", got, want)
+	}
+
+	first = Text("the fol\u00ad")
+	if got, want := JoinLines(first, "lowing line"), "the following line"; got != want {
+		t.Errorf("JoinLines() = %q, want %q", got, want)
+	}
+}
+
 func TestTextNormalizesSpaces(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"a\u00a0b", "a b"},
@@ -101,6 +133,11 @@ func TestTextIsIdempotent(t *testing.T) {
 		"C O N T E N T S",
 		"a\u00a0b\u200bc",
 		"  padded  ",
+		"exam\x02",
+		"exam\x02   ",
+		"exam\u00ad",
+		"exam\u00ad  ",
+		"The effi\x02cient",
 	}
 
 	for _, in := range inputs {
@@ -238,6 +275,39 @@ func TestApplyKeepsSpansConsistentWithText(t *testing.T) {
 	}
 	if !spans[1].Italic || spans[1].Text != "efficient" {
 		t.Errorf("italic run = %+v, want the ligature repaired inside it", spans[1])
+	}
+}
+
+func TestApplyKeepsLineEndHyphenForParagraphJoin(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{
+			{
+				Kind: idm.KindParagraph, Text: "a spe\x02",
+				Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+				Confidence: 1, FontSize: 12,
+			},
+			{
+				Kind: idm.KindParagraph, Text: "cial engine",
+				Page: 1, BBox: idm.Rect{X0: 72, Y0: 586, X1: 500, Y1: 598},
+				Confidence: 1, FontSize: 12,
+			},
+		},
+	}
+
+	out := Apply(doc)
+	if got, want := out.Blocks[0].Text, "a spe-"; got != want {
+		t.Fatalf("first block text = %q, want %q", got, want)
+	}
+	if got, want := JoinLines(out.Blocks[0].Text, out.Blocks[1].Text), "a special engine"; got != want {
+		t.Errorf("joined text = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("normalized document is invalid: %v", err)
 	}
 }
 
