@@ -59,6 +59,7 @@ func TestTextKeepsLineEndHyphens(t *testing.T) {
 		{"exam\x02   ", "exam-"},
 		{"exam\u00ad", "exam-"},
 		{"exam\u00ad\t", "exam-"},
+		{"\x02", "-"},
 		{"The effi\x02cient", "The efficient"},
 		{"hyphen\u00adation", "hyphenation"},
 	}
@@ -115,6 +116,7 @@ func TestTextCollapsesSpacedCaps(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"C O N T E N T S", "CONTENTS"},
 		{"A B C D", "ABCD"},
+		{"A B C D\x02", "ABCD-"},
 		{"I am a cat", "I am a cat"},
 		{"THE ROAD", "THE ROAD"},
 		{"A B C", "A B C"}, // too short to be a spaced heading
@@ -138,6 +140,8 @@ func TestTextIsIdempotent(t *testing.T) {
 		"exam\u00ad",
 		"exam\u00ad  ",
 		"The effi\x02cient",
+		"\x02",
+		"A B C D\x02",
 		"self\u2010",
 		"state\u2010of\u2010the\u2010art",
 	}
@@ -166,8 +170,11 @@ func TestJoinLines(t *testing.T) {
 		{"empty left", "", "text", "text"},
 		{"empty right", "text", "", "text"},
 		{"trims", "word ", " next", "word next"},
-		{"unicode hyphen keeps hyphen", "exam\u2010", "ple", "exam-ple"},
-		{"compound unicode hyphen", "self\u2010", "attention", "self-attention"},
+		{"unicode hyphen", "exam\u2010", "ple", "example"},
+		{"caseless continuation", "\u0938\u094d\u0935-", "\u0924\u0902\u0924\u094d\u0930", "\u0938\u094d\u0935\u0924\u0902\u0924\u094d\u0930"},
+		{"mark before hyphen", "\u0915\u0902-", "\u092a\u094d\u092f\u0942\u091f\u0930", "\u0915\u0902\u092a\u094d\u092f\u0942\u091f\u0930"},
+		{"hyphen before marker", "instruction-", "### Response", "instruction- ### Response"},
+		{"digits keep hyphen", "2020-", "2021", "2020-2021"},
 	}
 
 	for _, tt := range tests {
@@ -413,137 +420,263 @@ func TestApplyDropsSpansOnCodeBlocks(t *testing.T) {
 	}
 }
 
-func TestApplyUsesMidLineEvidenceForCompoundHyphens(t *testing.T) {
+func TestHyphenEvidenceJoinLines(t *testing.T) {
 	tests := []struct {
-		name       string
-		evidence   []string
-		line, next string
-		wantLine   string
-		wantJoined string
+		name     string
+		evidence []string
+		a, b     string
+		want     string
 	}{
 		{
-			name:       "compound seen mid-line keeps hyphen",
-			evidence:   []string{"The self-attention mechanism works."},
-			line:       "self\x02",
-			next:       "attention is useful.",
-			wantLine:   "self\u2010",
-			wantJoined: "self-attention is useful.",
+			name:     "self-attention kept by mid-line evidence",
+			evidence: []string{"The self-attention mechanism works."},
+			a:        "self-",
+			b:        "attention is useful.",
+			want:     "self-attention is useful.",
 		},
 		{
-			name:       "no evidence dehyphenates",
-			line:       "exam\x02",
-			next:       "ple follows.",
-			wantLine:   "exam-",
-			wantJoined: "example follows.",
+			name:     "pretrained more common than pre-trained",
+			evidence: []string{"A pretrained model.", "Another pretrained model.", "A pre-trained model."},
+			a:        "pre-",
+			b:        "trained model.",
+			want:     "pretrained model.",
 		},
 		{
-			name:       "plain form more common dehyphenates",
-			evidence:   []string{"A pretrained model works.", "Another pretrained model works.", "A pre-trained model works."},
-			line:       "pre\x02",
-			next:       "trained model works.",
-			wantLine:   "pre-",
-			wantJoined: "pretrained model works.",
+			name:     "pre-trained more common than pretrained",
+			evidence: []string{"A pre-trained model.", "Another pre-trained model.", "A pretrained model."},
+			a:        "pre-",
+			b:        "trained model.",
+			want:     "pre-trained model.",
 		},
 		{
-			name:       "soft hyphen compound keeps hyphen",
-			evidence:   []string{"The fine-tuned model works."},
-			line:       "fine\u00ad",
-			next:       "tuned model works.",
-			wantLine:   "fine\u2010",
-			wantJoined: "fine-tuned model works.",
+			name:     "in-progress kept by standalone words",
+			evidence: []string{"We stay in the progress of work."},
+			a:        "in-",
+			b:        "progress today.",
+			want:     "in-progress today.",
 		},
 		{
-			name:       "break inside a hyphenated word still dehyphenates",
-			evidence:   []string{"The self-attention mechanism works."},
-			line:       "self-atten\u00ad",
-			next:       "tion mechanism works.",
-			wantLine:   "self-atten-",
-			wantJoined: "self-attention mechanism works.",
+			name:     "short-story kept by standalone words",
+			evidence: []string{"The short story is here."},
+			a:        "short-",
+			b:        "story today.",
+			want:     "short-story today.",
 		},
 		{
-			name:       "plain word broken after an existing hyphen",
-			evidence:   []string{"The fine-tuning process works."},
-			line:       "fine-tun\x02",
-			next:       "ing process works.",
-			wantLine:   "fine-tun-",
-			wantJoined: "fine-tuning process works.",
+			name:     "booger-flavored kept by standalone words",
+			evidence: []string{"A booger flavored thing."},
+			a:        "booger-",
+			b:        "flavored thing.",
+			want:     "booger-flavored thing.",
+		},
+		{
+			name: "exam-ple joined without evidence",
+			a:    "exam-",
+			b:    "ple follows.",
+			want: "example follows.",
+		},
+		{
+			name:     "con-veniently joined despite con standalone",
+			evidence: []string{"The con is far from veniently."},
+			a:        "con-",
+			b:        "veniently done.",
+			want:     "conveniently done.",
+		},
+		{
+			name:     "124-million-parameter grounded by evidence",
+			evidence: []string{"the 124-million-parameter model"},
+			a:        "124-million-",
+			b:        "parameter county.",
+			want:     "124-million-parameter county.",
+		},
+		{
+			name:     "04_preference-tuning-with-dpo grounded by evidence",
+			evidence: []string{"the 04_preference-tuning-with-dpo adapter"},
+			a:        "04_preference-tuning-",
+			b:        "with-dpo settings.",
+			want:     "04_preference-tuning-with-dpo settings.",
+		},
+		{
+			name:     "Devanagari caseless continuation",
+			evidence: []string{"यह स्वतंत्र है।"},
+			a:        "स्व-",
+			b:        "तंत्र है।",
+			want:     "स्वतंत्र है।",
+		},
+		{
+			name:     "uppercase continuation unchanged",
+			evidence: []string{"The self-attention mechanism works."},
+			a:        "Anglo-",
+			b:        "Saxon",
+			want:     "Anglo-Saxon",
+		},
+		{
+			name: "digits continuation keeps hyphen",
+			a:    "2020-",
+			b:    "2021",
+			want: "2020-2021",
+		},
+		{
+			name:     "line-final evidence is ignored",
+			evidence: []string{"a self-attention"},
+			a:        "self-",
+			b:        "attention now.",
+			want:     "selfattention now.",
+		},
+		{
+			name:     "evidence is lowercased",
+			evidence: []string{"The Self-Attention Mechanism works."},
+			a:        "self-",
+			b:        "attention now.",
+			want:     "self-attention now.",
+		},
+		{
+			name:     "trailing spaces after hyphen",
+			evidence: []string{"The self-attention mechanism works."},
+			a:        "self-   ",
+			b:        "attention now.",
+			want:     "self-attention now.",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			blocks := make([]idm.Block, 0, len(tt.evidence)+2)
-			add := func(text string) {
-				blocks = append(blocks, idm.Block{
-					Kind: idm.KindParagraph, Text: text,
-					Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
-					Confidence: 1, FontSize: 12,
-				})
-			}
-			for _, text := range tt.evidence {
-				add(text)
-			}
-			lineIdx := len(blocks)
-			add(tt.line)
-			add(tt.next)
-
-			doc := idm.Document{
-				Meta: idm.Metadata{Title: "Test", Language: "en"},
-				Pages: []idm.Page{{
-					Number: 1, Width: 595, Height: 842,
-					Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
-				}},
-				Blocks: blocks,
-			}
-
-			out := Apply(doc)
-			if got := out.Blocks[lineIdx].Text; got != tt.wantLine {
-				t.Errorf("line text = %q, want %q", got, tt.wantLine)
-			}
-			if got := JoinLines(out.Blocks[lineIdx].Text, out.Blocks[lineIdx+1].Text); got != tt.wantJoined {
-				t.Errorf("joined = %q, want %q", got, tt.wantJoined)
-			}
-			if err := out.Validate(); err != nil {
-				t.Errorf("normalized document is invalid: %v", err)
-			}
-			twice := Apply(out)
-			if got := twice.Blocks[lineIdx].Text; got != out.Blocks[lineIdx].Text {
-				t.Errorf("Apply is not idempotent: %q then %q", out.Blocks[lineIdx].Text, got)
+			blocks := proseBlocks(tt.evidence...)
+			ev := CollectHyphenEvidence(blocks)
+			if got := ev.JoinLines(tt.a, tt.b); got != tt.want {
+				t.Errorf("JoinLines(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestApplyKeepsSpansOnCompoundHyphenBlock(t *testing.T) {
-	block := func(text string) idm.Block {
-		return idm.Block{
-			Kind: idm.KindParagraph, Text: text,
-			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
-			Confidence: 1, FontSize: 12,
-		}
+func TestCollectHyphenEvidenceIgnoresMonoAndCode(t *testing.T) {
+	blocks := []idm.Block{
+		proseBlock("The self-attention mechanism works.", idm.KindParagraph, true),
+		proseBlock("The self-attention mechanism works.", idm.KindCode, true),
 	}
-	evidence := block("The self-attention mechanism works.")
-	line := block("self\x02")
-	line.Spans = []idm.Span{{Text: "self\x02", Italic: true}}
+	ev := CollectHyphenEvidence(blocks)
+	if got, want := ev.JoinLines("self-", "attention now."), "selfattention now."; got != want {
+		t.Errorf("JoinLines() = %q, want %q (mono/code evidence must be ignored)", got, want)
+	}
+}
+
+func TestApplyLineEndMarkerForEvidenceJoin(t *testing.T) {
+	// The marker survives Apply with trailing spaces intact, and the evidence
+	// method then decides the join from the real continuation line.
 	doc := idm.Document{
 		Meta: idm.Metadata{Title: "Test", Language: "en"},
 		Pages: []idm.Page{{
 			Number: 1, Width: 595, Height: 842,
 			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
 		}},
-		Blocks: []idm.Block{evidence, line, block("attention is useful.")},
+		Blocks: proseBlocks(
+			"The self-attention mechanism works.",
+			"self\x02   ",
+			"attention is useful.",
+		),
+	}
+	out := Apply(doc)
+	if got, want := out.Blocks[1].Text, "self-"; got != want {
+		t.Fatalf("line text = %q, want %q", got, want)
+	}
+	ev := CollectHyphenEvidence(out.Blocks)
+	if got, want := ev.JoinLines(out.Blocks[1].Text, out.Blocks[2].Text), "self-attention is useful."; got != want {
+		t.Errorf("joined = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("normalized document is invalid: %v", err)
+	}
+}
+
+func TestApplyHandlesMarkerOnlyLine(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: proseBlocks("\x02"),
+	}
+	out := Apply(doc)
+	if got, want := out.Blocks[0].Text, "-"; got != want {
+		t.Errorf("marker-only line = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("normalized document is invalid: %v", err)
+	}
+}
+
+func TestNilHyphenEvidenceMatchesJoinLines(t *testing.T) {
+	tests := []struct{ a, b string }{
+		{"the road", "bent north"},
+		{"exam-", "ple"},
+		{"Anglo-", "Saxon"},
+		{"exam\u2010", "ple"},
+		{"instruction-", "### Response"},
+		{"2020-", "2021"},
+		{"Jun 2026 -", "Present"},
+		{"the end\u2014", "for now"},
+	}
+	var ev *HyphenEvidence
+	for _, tt := range tests {
+		if got, want := ev.JoinLines(tt.a, tt.b), JoinLines(tt.a, tt.b); got != want {
+			t.Errorf("nil.JoinLines(%q, %q) = %q, want %q", tt.a, tt.b, got, want)
+		}
+	}
+}
+
+func TestApplyTrimsTrailingCodeNewline(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{{
+			Kind: idm.KindCode, Mono: true, Text: "func main() {\n}\n",
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+			Confidence: 1, FontSize: 12,
+		}},
 	}
 
 	out := Apply(doc)
-	if got, want := out.Blocks[1].Text, "self\u2010"; got != want {
-		t.Fatalf("text = %q, want %q", got, want)
+	if got, want := out.Blocks[0].Text, "func main() {\n}"; got != want {
+		t.Errorf("code text = %q, want %q", got, want)
 	}
 	if err := out.Validate(); err != nil {
-		t.Errorf("spans no longer reconstruct the text: %v", err)
+		t.Errorf("normalized code block is invalid: %v", err)
 	}
-	if len(out.Blocks[1].Spans) != 1 || out.Blocks[1].Spans[0].Text != "self\u2010" {
-		t.Errorf("spans = %+v, want one run with the compound hyphen", out.Blocks[1].Spans)
+
+	blank := doc
+	blank.Blocks = []idm.Block{{
+		Kind: idm.KindCode, Mono: true, Text: "\n  \n",
+		Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+		Confidence: 1, FontSize: 12,
+	}}
+	out = Apply(blank)
+	if len(out.Blocks) != 0 {
+		t.Errorf("whitespace-only code blocks = %d, want dropped", len(out.Blocks))
 	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("document with dropped blank code block is invalid: %v", err)
+	}
+}
+
+func proseBlock(text string, kind idm.Kind, mono bool) idm.Block {
+	return idm.Block{
+		Kind: kind, Mono: mono, Text: text,
+		Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+		Confidence: 1, FontSize: 12,
+	}
+}
+
+func proseBlocks(texts ...string) []idm.Block {
+	blocks := make([]idm.Block, len(texts))
+	for i, text := range texts {
+		blocks[i] = proseBlock(text, idm.KindParagraph, false)
+	}
+	return blocks
 }
 
 func TestJoinLinesKeepsASeparatorDash(t *testing.T) {
