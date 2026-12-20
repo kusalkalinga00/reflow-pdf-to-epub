@@ -2,6 +2,21 @@
 //
 // It exists so the test suite does not need committed binary fixtures: a test
 // can ask for a three-page document and get a valid file that pdfcpu accepts.
+//
+// # Fixture API
+//
+// Build composes options. WithPages and WithLines draw text lines; Line.Font
+// selects the face, with "" for Helvetica and "mono" for Courier. WithPaths
+// draws vector paths (Path and PathOp: moveto, lineto, curveto, closepath and
+// rectangle, with fill/stroke colours and line width) on any 1-based page.
+//
+// WithImage, WithFlateImage and WithIndexedImage keep their original first-page
+// behaviour. For more control, ImageSpec describes an image and JPEGImage,
+// FlateImage, FlateGrayImage and IndexedImage build the supported encodings;
+// WithImageAt places one on any page with an "a b c d e f cm" matrix (a
+// negative d flips it vertically), and WithFormImage draws it through a Form
+// XObject with its own resources and bounding box. WithRules, WithOutline and
+// WithMediaBox work as before.
 package testpdf
 
 import (
