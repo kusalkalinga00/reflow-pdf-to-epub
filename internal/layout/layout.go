@@ -42,7 +42,7 @@ func Apply(doc idm.Document) idm.Document {
 		byPage[i] = joinLeaderRuns(byPage[i])
 	}
 
-	markFurniture(byPage, doc.Pages)
+	markFurniture(byPage, doc.Pages, doc.Outline)
 
 	for i := range byPage {
 		byPage[i] = orderPage(byPage[i], doc.Pages[i])
@@ -665,22 +665,46 @@ func clampInt(v, lo, hi int) int {
 // deletes content.
 const furnitureZone = 0.90
 
+// furnitureKey identifies repeated edge text: the same masked text in the
+// same edge band.
+type furnitureKey struct {
+	top  bool
+	text string
+}
+
+// titleKey identifies an outline-title running head: the same outline title
+// at the same edge.
+type titleKey struct {
+	top   bool
+	title string
+}
+
+// edgeBlock is one unprotected edge-band occurrence considered for furniture.
+type edgeBlock struct {
+	pageIndex  int
+	blockIndex int
+	top        bool
+	masked     string
+	titleKey   string
+	hasTitle   bool
+	y1         float64
+}
+
+// lineTolerance is how far apart two occurrences of the same furniture line
+// may sit vertically and still count as the same running head.
+const lineTolerance = 3
+
 // markFurniture flags running headers and footers in place.
 //
 // A block is furniture when it sits at the top or bottom of the page and its
-// text, with digits masked, repeats on at least half the pages. Masking is what
-// makes page numbers match the same pattern on every page.
-func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
+// text repeats there as a running head or folio. Printed section headings are
+// protected first: a real heading can sit inside the top furniture band, so
+// outline geometry decides which copy is the heading and which is the running
+// head, and protected blocks never count toward repetition either.
+func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.OutlineEntry) {
 	if len(pages) < 3 {
 		return
 	}
-
-	type key struct {
-		top  bool
-		text string
-	}
-
-	seen := make(map[key]map[int]bool)
 
 	// A third of the pages, not half: books alternate their running heads
 	// ("THE BOOK TITLE" on verso, the author on recto), so each variant covers
@@ -690,9 +714,16 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
 		threshold = 2
 	}
 
+	var occurrences []edgeBlock
+	byText := make(map[furnitureKey][]int)
+	byTitle := make(map[titleKey][]int)
+
 	for pageIndex, blocks := range byPage {
+		if pageIndex >= len(pages) {
+			continue
+		}
 		page := pages[pageIndex]
-		for _, b := range blocks {
+		for blockIndex, b := range blocks {
 			if b.Kind.IsFurniture() || b.BBox.Height() <= 0 {
 				continue
 			}
@@ -702,44 +733,128 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
 			if !top && !bottom {
 				continue
 			}
-
-			k := key{top: top, text: maskDigits(b.Text)}
-			if seen[k] == nil {
-				seen[k] = make(map[int]bool)
+			if isPrintedHeading(b, outline) {
+				continue
 			}
-			seen[k][pageIndex] = true
-		}
-	}
 
-	repeated := make(map[key]bool, len(seen))
-	for k, pageSet := range seen {
-		if len(pageSet) >= threshold || hasConsecutiveRun(pageSet, furnitureRun) {
-			repeated[k] = true
+			oc := edgeBlock{
+				pageIndex:  pageIndex,
+				blockIndex: blockIndex,
+				top:        top,
+				masked:     maskDigits(b.Text),
+				y1:         b.BBox.Y1,
+			}
+			if title, ok := matchingOutlineTitle(b, outline); ok {
+				oc.titleKey, oc.hasTitle = title, true
+			}
+
+			idx := len(occurrences)
+			occurrences = append(occurrences, oc)
+			k := furnitureKey{top: top, text: oc.masked}
+			byText[k] = append(byText[k], idx)
+			if oc.hasTitle {
+				tk := titleKey{top: top, title: oc.titleKey}
+				byTitle[tk] = append(byTitle[tk], idx)
+			}
 		}
 	}
-	if len(repeated) == 0 {
+	if len(occurrences) == 0 {
 		return
 	}
 
-	for pageIndex, blocks := range byPage {
-		page := pages[pageIndex]
-		for i := range blocks {
-			b := &blocks[i]
-			if b.Kind.IsFurniture() || b.BBox.Height() <= 0 {
-				continue
-			}
+	marks := make([]bool, len(occurrences))
 
-			top := b.BBox.Y1 >= furnitureZone*page.Height
-			bottom := b.BBox.Y0 <= (1-furnitureZone)*page.Height
-			if !top && !bottom {
-				continue
+	for _, group := range byText {
+		pageSet := make(map[int]bool)
+		for _, idx := range group {
+			pageSet[occurrences[idx].pageIndex] = true
+		}
+		if len(pageSet) >= threshold || hasConsecutiveRun(pageSet, furnitureRun) {
+			for _, idx := range group {
+				marks[idx] = true
 			}
+			continue
+		}
+		markStrideTwo(occurrences, group, marks)
+	}
 
-			if repeated[key{top: top, text: maskDigits(b.Text)}] {
-				if top {
-					b.Kind = idm.KindHeader
-				} else {
-					b.Kind = idm.KindFooter
+	// Outline-title running heads: a book prints the current section title at
+	// the page edge, and the same title shows up on at least two pages. Only
+	// unprotected edge blocks reach here, so the printed heading itself is safe.
+	for _, group := range byTitle {
+		for i := 0; i < len(group); i++ {
+			a := occurrences[group[i]]
+			for j := i + 1; j < len(group); j++ {
+				b := occurrences[group[j]]
+				if a.pageIndex == b.pageIndex {
+					continue
+				}
+				if math.Abs(a.y1-b.y1) <= lineTolerance {
+					marks[group[i]] = true
+					marks[group[j]] = true
+				}
+			}
+		}
+	}
+
+	for idx, marked := range marks {
+		if !marked {
+			continue
+		}
+		oc := occurrences[idx]
+		b := &byPage[oc.pageIndex][oc.blockIndex]
+		if oc.top {
+			b.Kind = idm.KindHeader
+		} else {
+			b.Kind = idm.KindFooter
+		}
+	}
+}
+
+// isPrintedHeading reports whether b is the printed heading an outline entry
+// points at on its own page: same page, inside the heading window, matching
+// title.
+func isPrintedHeading(b idm.Block, outline []idm.OutlineEntry) bool {
+	for _, e := range outline {
+		if e.Page == b.Page && idm.InHeadingWindow(e, b.BBox.Y1) && idm.TitleMatches(b.Text, e.Title) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchingOutlineTitle returns the normalised title of an outline entry that
+// b can be a running head for: the entry points at this page or an earlier one
+// and its title matches b's text.
+func matchingOutlineTitle(b idm.Block, outline []idm.OutlineEntry) (string, bool) {
+	for _, e := range outline {
+		if e.Page <= b.Page && idm.TitleMatches(b.Text, e.Title) {
+			return idm.NormalizeTitle(e.Title), true
+		}
+	}
+	return "", false
+}
+
+// markStrideTwo flags alternating running heads: the same masked text in the
+// same edge band, at the same height within lineTolerance, on pages p, p+2,
+// p+4 (at least three occurrences of the stride-2 pattern). Books with
+// different even and odd running heads repeat each variant only on every other
+// page, so the consecutive-page run test misses them.
+func markStrideTwo(occurrences []edgeBlock, group []int, marks []bool) {
+	byPage := make(map[int][]int)
+	for _, idx := range group {
+		p := occurrences[idx].pageIndex
+		byPage[p] = append(byPage[p], idx)
+	}
+
+	for _, a := range group {
+		p := occurrences[a].pageIndex
+		for _, b := range byPage[p+2] {
+			for _, c := range byPage[p+4] {
+				lo := math.Min(occurrences[a].y1, math.Min(occurrences[b].y1, occurrences[c].y1))
+				hi := math.Max(occurrences[a].y1, math.Max(occurrences[b].y1, occurrences[c].y1))
+				if hi-lo <= lineTolerance {
+					marks[a], marks[b], marks[c] = true, true, true
 				}
 			}
 		}

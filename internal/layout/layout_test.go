@@ -673,6 +673,196 @@ func TestJoinedRowKeepsStyleOnlyWhenAllPartsAgree(t *testing.T) {
 	}
 }
 
+func TestSectionHeadingInsideTopBandSurvivesItsRunningHead(t *testing.T) {
+	// Manning geometry: the printed "2.2 Tokenizing text" heading sits at
+	// Y1=612 on a 666pt page, inside the top furniture band, while the running
+	// head copy sits higher at Y1=635 on the section's odd pages.
+	doc := document(47,
+		block("Body text.", 43, 72, 400, 460, 410),
+		block("2.2 Tokenizing text", 43, 72, 603, 250, 612),
+		block("2.2 Tokenizing text", 43, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 45, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 47, 72, 626, 250, 635),
+	)
+	for i := range doc.Pages {
+		doc.Pages[i].Width, doc.Pages[i].Height = 531, 666
+	}
+	doc.Outline = []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 43, Level: 2, Y: 616}}
+
+	out := Apply(doc)
+
+	var headingKept, heads int
+	for _, b := range out.Blocks {
+		if b.Text != "2.2 Tokenizing text" {
+			continue
+		}
+		if b.Page == 43 && b.BBox.Y1 == 612 {
+			if b.Kind.IsFurniture() {
+				t.Error("printed heading at Y1=612 was marked furniture")
+			} else {
+				headingKept++
+			}
+		}
+		if b.BBox.Y1 == 635 {
+			if b.Kind != idm.KindHeader {
+				t.Errorf("running head on page %d = %q, want header", b.Page, b.Kind)
+			} else {
+				heads++
+			}
+		}
+	}
+	if headingKept != 1 {
+		t.Errorf("kept headings = %d, want 1", headingKept)
+	}
+	if heads != 3 {
+		t.Errorf("running heads = %d, want 3", heads)
+	}
+}
+
+func TestAlternatingRunningHeadsOnStrideTwoPages(t *testing.T) {
+	// Ten pages put the global threshold at four, so three occurrences can
+	// only qualify through the stride-2 alternation rule.
+	var blocks []idm.Block
+	for p := 1; p <= 10; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 600, 520, 612))
+	}
+	for _, p := range []int{2, 4, 6} {
+		blocks = append(blocks,
+			block("CHAPTER 2", p, 190, 800, 250, 810),
+			block("Working with text data", p, 235, 800, 420, 810),
+		)
+	}
+
+	out := Apply(document(10, blocks...))
+
+	headers := 0
+	for _, b := range out.Blocks {
+		if b.Text == "CHAPTER 2" || b.Text == "Working with text data" {
+			if b.Kind != idm.KindHeader {
+				t.Errorf("%q on page %d = %q, want header", b.Text, b.Page, b.Kind)
+			} else {
+				headers++
+			}
+		}
+	}
+	if headers != 6 {
+		t.Errorf("headers = %d, want 6", headers)
+	}
+}
+
+func TestTopLineRepeatedTwiceIsNotFurniture(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 10; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 600, 520, 612))
+	}
+	blocks = append(blocks,
+		block("A line near the top", 2, 72, 680, 300, 690),
+		block("A line near the top", 4, 72, 680, 300, 690),
+	)
+
+	out := Apply(document(10, blocks...))
+	for _, b := range out.Blocks {
+		if b.Text == "A line near the top" && b.Kind.IsFurniture() {
+			t.Errorf("line on page %d was removed after appearing only twice", b.Page)
+		}
+	}
+}
+
+func TestRomanFoliosInBottomBandAreRemoved(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 8; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 400, 520, 412))
+	}
+	for i, folio := range []string{"vii", "viii", "ix"} {
+		blocks = append(blocks, block(folio, i+1, 300, 30, 320, 40))
+	}
+	blocks = append(blocks,
+		block("I", 4, 72, 500, 80, 510),
+		block("civil", 8, 72, 30, 100, 40),
+	)
+	heading := block("V", 5, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+	heading = block("V", 6, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+	heading = block("V", 7, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+
+	doc := document(8, blocks...)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "V", Page: 5, Level: 1, Y: 810},
+		{Title: "V", Page: 6, Level: 1, Y: 810},
+		{Title: "V", Page: 7, Level: 1, Y: 810},
+	}
+	out := Apply(doc)
+
+	footers := 0
+	for _, b := range out.Blocks {
+		switch b.Text {
+		case "vii", "viii", "ix":
+			if b.Kind != idm.KindFooter {
+				t.Errorf("roman folio %q = %q, want footer", b.Text, b.Kind)
+			} else {
+				footers++
+			}
+		case "I", "civil":
+			if b.Kind.IsFurniture() {
+				t.Errorf("body text %q was marked furniture", b.Text)
+			}
+		case "V":
+			if b.Kind.IsFurniture() {
+				t.Errorf("heading V on page %d was marked furniture", b.Page)
+			}
+		}
+	}
+	if footers != 3 {
+		t.Errorf("roman footers = %d, want 3", footers)
+	}
+}
+
+func TestShortSlideDeckRepeatedTitlesBehaveAsBefore(t *testing.T) {
+	// Under three pages the furniture pass has always returned early; a
+	// two-slide deck's repeated title must stay even with an outline entry.
+	var two []idm.Block
+	for p := 1; p <= 2; p++ {
+		two = append(two,
+			block("Slide Title", p, 72, 800, 300, 810),
+			block("Slide body.", p, 72, 600, 400, 612),
+		)
+	}
+	twoDoc := document(2, two...)
+	twoDoc.Outline = []idm.OutlineEntry{{Title: "Slide Title", Page: 1, Level: 1, Y: 810}}
+	for _, b := range Apply(twoDoc).Blocks {
+		if b.Kind.IsFurniture() {
+			t.Errorf("two-page deck block %q was removed as furniture", b.Text)
+		}
+	}
+
+	// Three slides repeated the title three consecutive times before this
+	// change, and still do.
+	var three []idm.Block
+	for p := 1; p <= 3; p++ {
+		three = append(three,
+			block("Slide Title", p, 72, 800, 300, 810),
+			block("Slide body.", p, 72, 600, 400, 612),
+		)
+	}
+	headers := 0
+	for _, b := range Apply(document(3, three...)).Blocks {
+		if b.Text == "Slide Title" && b.Kind == idm.KindHeader {
+			headers++
+		}
+	}
+	if headers != 3 {
+		t.Errorf("three-slide headers = %d, want 3", headers)
+	}
+}
+
 func TestFoliosBelowTheSixPercentBandAreRemoved(t *testing.T) {
 	// Alice prints its page numbers at y≈41 of 595 — 7% from the bottom edge —
 	// while body text starts around y≈79. A six-percent band misses them, and
