@@ -676,11 +676,16 @@ func TestJoinedRowKeepsStyleOnlyWhenAllPartsAgree(t *testing.T) {
 func TestSectionHeadingInsideTopBandSurvivesItsRunningHead(t *testing.T) {
 	// Manning geometry: the printed "2.2 Tokenizing text" heading sits at
 	// Y1=612 on a 666pt page, inside the top furniture band, while the running
-	// head copy sits higher at Y1=635 on the section's odd pages.
+	// head copy sits higher at Y1=635 on the section's odd pages. Pages 44 and
+	// 45 repeat the heading text within 3pt of its Y1 so repetition and the
+	// outline-title rule would mark the heading too if it were not protected
+	// and excluded from repetition counting.
 	doc := document(47,
 		block("Body text.", 43, 72, 400, 460, 410),
 		block("2.2 Tokenizing text", 43, 72, 603, 250, 612),
 		block("2.2 Tokenizing text", 43, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 44, 72, 604, 250, 613),
+		block("2.2 Tokenizing text", 45, 72, 602, 250, 611),
 		block("2.2 Tokenizing text", 45, 72, 626, 250, 635),
 		block("2.2 Tokenizing text", 47, 72, 626, 250, 635),
 	)
@@ -702,20 +707,64 @@ func TestSectionHeadingInsideTopBandSurvivesItsRunningHead(t *testing.T) {
 			} else {
 				headingKept++
 			}
+			continue
 		}
-		if b.BBox.Y1 == 635 {
-			if b.Kind != idm.KindHeader {
-				t.Errorf("running head on page %d = %q, want header", b.Page, b.Kind)
-			} else {
-				heads++
-			}
+		if b.Kind != idm.KindHeader {
+			t.Errorf("copy on page %d at Y1=%v = %q, want header", b.Page, b.BBox.Y1, b.Kind)
+		} else {
+			heads++
 		}
 	}
 	if headingKept != 1 {
 		t.Errorf("kept headings = %d, want 1", headingKept)
 	}
-	if heads != 3 {
-		t.Errorf("running heads = %d, want 3", heads)
+	if heads != 5 {
+		t.Errorf("running heads = %d, want 5", heads)
+	}
+}
+
+func TestOutlineTitleRunningHeadsOnTwoPagesAreFurniture(t *testing.T) {
+	// Exactly two running-head copies at the same edge and height, on pages 43
+	// and 45: there is no third stride page and two pages sit below the global
+	// threshold, so only the outline-title rule can mark them. The printed
+	// heading of the same title on page 43 must stay non-furniture.
+	doc := document(47,
+		block("2.2 Tokenizing text", 43, 72, 603, 250, 612),
+		block("2.2 Tokenizing text", 43, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 45, 72, 626, 250, 635),
+		block("Body text.", 45, 72, 400, 460, 410),
+	)
+	for i := range doc.Pages {
+		doc.Pages[i].Width, doc.Pages[i].Height = 531, 666
+	}
+	doc.Outline = []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 43, Level: 2, Y: 616}}
+
+	out := Apply(doc)
+
+	var headingKept, heads int
+	for _, b := range out.Blocks {
+		if b.Text != "2.2 Tokenizing text" {
+			continue
+		}
+		if b.Page == 43 && b.BBox.Y1 == 612 {
+			if b.Kind.IsFurniture() {
+				t.Error("printed heading at Y1=612 was marked furniture")
+			} else {
+				headingKept++
+			}
+			continue
+		}
+		if b.Kind != idm.KindHeader {
+			t.Errorf("running head on page %d = %q, want header", b.Page, b.Kind)
+		} else {
+			heads++
+		}
+	}
+	if headingKept != 1 {
+		t.Errorf("kept headings = %d, want 1", headingKept)
+	}
+	if heads != 2 {
+		t.Errorf("running heads = %d, want 2", heads)
 	}
 }
 
