@@ -138,6 +138,8 @@ func TestTextIsIdempotent(t *testing.T) {
 		"exam\u00ad",
 		"exam\u00ad  ",
 		"The effi\x02cient",
+		"self\u2010",
+		"state\u2010of\u2010the\u2010art",
 	}
 
 	for _, in := range inputs {
@@ -164,7 +166,8 @@ func TestJoinLines(t *testing.T) {
 		{"empty left", "", "text", "text"},
 		{"empty right", "text", "", "text"},
 		{"trims", "word ", " next", "word next"},
-		{"unicode hyphen", "exam\u2010", "ple", "example"},
+		{"unicode hyphen keeps hyphen", "exam\u2010", "ple", "exam-ple"},
+		{"compound unicode hyphen", "self\u2010", "attention", "self-attention"},
 	}
 
 	for _, tt := range tests {
@@ -407,6 +410,139 @@ func TestApplyDropsSpansOnCodeBlocks(t *testing.T) {
 	}
 	if err := out.Validate(); err != nil {
 		t.Errorf("normalized code block is invalid: %v", err)
+	}
+}
+
+func TestApplyUsesMidLineEvidenceForCompoundHyphens(t *testing.T) {
+	tests := []struct {
+		name       string
+		evidence   []string
+		line, next string
+		wantLine   string
+		wantJoined string
+	}{
+		{
+			name:       "compound seen mid-line keeps hyphen",
+			evidence:   []string{"The self-attention mechanism works."},
+			line:       "self\x02",
+			next:       "attention is useful.",
+			wantLine:   "self\u2010",
+			wantJoined: "self-attention is useful.",
+		},
+		{
+			name:       "no evidence dehyphenates",
+			line:       "exam\x02",
+			next:       "ple follows.",
+			wantLine:   "exam-",
+			wantJoined: "example follows.",
+		},
+		{
+			name:       "plain form more common dehyphenates",
+			evidence:   []string{"A pretrained model works.", "Another pretrained model works.", "A pre-trained model works."},
+			line:       "pre\x02",
+			next:       "trained model works.",
+			wantLine:   "pre-",
+			wantJoined: "pretrained model works.",
+		},
+		{
+			name:       "soft hyphen compound keeps hyphen",
+			evidence:   []string{"The fine-tuned model works."},
+			line:       "fine\u00ad",
+			next:       "tuned model works.",
+			wantLine:   "fine\u2010",
+			wantJoined: "fine-tuned model works.",
+		},
+		{
+			name:       "break inside a hyphenated word still dehyphenates",
+			evidence:   []string{"The self-attention mechanism works."},
+			line:       "self-atten\u00ad",
+			next:       "tion mechanism works.",
+			wantLine:   "self-atten-",
+			wantJoined: "self-attention mechanism works.",
+		},
+		{
+			name:       "plain word broken after an existing hyphen",
+			evidence:   []string{"The fine-tuning process works."},
+			line:       "fine-tun\x02",
+			next:       "ing process works.",
+			wantLine:   "fine-tun-",
+			wantJoined: "fine-tuning process works.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			blocks := make([]idm.Block, 0, len(tt.evidence)+2)
+			add := func(text string) {
+				blocks = append(blocks, idm.Block{
+					Kind: idm.KindParagraph, Text: text,
+					Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+					Confidence: 1, FontSize: 12,
+				})
+			}
+			for _, text := range tt.evidence {
+				add(text)
+			}
+			lineIdx := len(blocks)
+			add(tt.line)
+			add(tt.next)
+
+			doc := idm.Document{
+				Meta: idm.Metadata{Title: "Test", Language: "en"},
+				Pages: []idm.Page{{
+					Number: 1, Width: 595, Height: 842,
+					Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+				}},
+				Blocks: blocks,
+			}
+
+			out := Apply(doc)
+			if got := out.Blocks[lineIdx].Text; got != tt.wantLine {
+				t.Errorf("line text = %q, want %q", got, tt.wantLine)
+			}
+			if got := JoinLines(out.Blocks[lineIdx].Text, out.Blocks[lineIdx+1].Text); got != tt.wantJoined {
+				t.Errorf("joined = %q, want %q", got, tt.wantJoined)
+			}
+			if err := out.Validate(); err != nil {
+				t.Errorf("normalized document is invalid: %v", err)
+			}
+			twice := Apply(out)
+			if got := twice.Blocks[lineIdx].Text; got != out.Blocks[lineIdx].Text {
+				t.Errorf("Apply is not idempotent: %q then %q", out.Blocks[lineIdx].Text, got)
+			}
+		})
+	}
+}
+
+func TestApplyKeepsSpansOnCompoundHyphenBlock(t *testing.T) {
+	block := func(text string) idm.Block {
+		return idm.Block{
+			Kind: idm.KindParagraph, Text: text,
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+			Confidence: 1, FontSize: 12,
+		}
+	}
+	evidence := block("The self-attention mechanism works.")
+	line := block("self\x02")
+	line.Spans = []idm.Span{{Text: "self\x02", Italic: true}}
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{evidence, line, block("attention is useful.")},
+	}
+
+	out := Apply(doc)
+	if got, want := out.Blocks[1].Text, "self\u2010"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("spans no longer reconstruct the text: %v", err)
+	}
+	if len(out.Blocks[1].Spans) != 1 || out.Blocks[1].Spans[0].Text != "self\u2010" {
+		t.Errorf("spans = %+v, want one run with the compound hyphen", out.Blocks[1].Spans)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 func Apply(doc idm.Document) idm.Document {
 	blocks := make([]idm.Block, len(doc.Blocks))
 	out := doc.WithBlocks(blocks)
+	evidence := collectHyphenEvidence(doc.Blocks)
 
 	for i, b := range doc.Blocks {
 		blocks[i] = b
@@ -28,6 +29,12 @@ func Apply(doc idm.Document) idm.Document {
 			blocks[i].Text = verbatimText(b.Text)
 		} else {
 			blocks[i].Text = Text(b.Text)
+			// A line break at a real compound's hyphen should keep that
+			// hyphen, while a word broken across lines should rejoin flat.
+			// The document's own mid-line usage decides between the two.
+			if lineEndCompound(doc.Blocks, i, evidence) && strings.HasSuffix(blocks[i].Text, "-") {
+				blocks[i].Text = strings.TrimSuffix(blocks[i].Text, "-") + "\u2010"
+			}
 		}
 
 		if b.Kind == idm.KindCode {
@@ -59,6 +66,29 @@ func Apply(doc idm.Document) idm.Document {
 			joined.WriteString(spans[j].Text)
 		}
 		if joined.String() != blocks[i].Text {
+			// A compound hyphen is rewritten to U+2010 on the block text; carry
+			// that marker into the final styled run so simple spans survive.
+			tail := strings.TrimSuffix(blocks[i].Text, "\u2010")
+			if tail != blocks[i].Text && strings.HasSuffix(joined.String(), "-") &&
+				strings.TrimSuffix(joined.String(), "-") == tail {
+				for j := len(spans) - 1; j >= 0; j-- {
+					if strings.HasSuffix(spans[j].Text, "-") {
+						spans[j].Text = strings.TrimSuffix(spans[j].Text, "-") + "\u2010"
+						blocks[i].Spans = spans
+						break
+					}
+				}
+				if blocks[i].Spans != nil {
+					// Validate that the rewrite really reconstructed the text.
+					var check strings.Builder
+					for _, s := range blocks[i].Spans {
+						check.WriteString(s.Text)
+					}
+					if check.String() == blocks[i].Text {
+						continue
+					}
+				}
+			}
 			// The runs cannot reconstruct the normalized text, so styling is
 			// dropped rather than kept inconsistent with the text.
 			blocks[i].Spans = nil
@@ -68,6 +98,164 @@ func Apply(doc idm.Document) idm.Document {
 	}
 
 	return out
+}
+
+// hyphenEvidence counts mid-line words in the prose so a line break can tell
+// a real compound ("self-attention") from a word hyphenated across the line
+// ("exam-" + "ple").
+type hyphenEvidence struct {
+	hyphenated map[string]int
+	plain      map[string]int
+}
+
+func collectHyphenEvidence(blocks []idm.Block) hyphenEvidence {
+	ev := hyphenEvidence{
+		hyphenated: make(map[string]int),
+		plain:      make(map[string]int),
+	}
+
+	for _, b := range blocks {
+		if !isProseBlock(b) {
+			continue
+		}
+		fields := strings.Fields(Text(b.Text))
+		if len(fields) > 0 {
+			// The last token sits at the line end and may be a fragment, so
+			// only words that appear mid-line count as evidence.
+			fields = fields[:len(fields)-1]
+		}
+		for _, f := range fields {
+			tok := trimWordToken(f)
+			if isPlainWord(tok) {
+				ev.plain[strings.ToLower(tok)]++
+			} else if isHyphenatedWord(tok) {
+				ev.hyphenated[strings.ToLower(normalizeHyphens(tok))]++
+			}
+		}
+	}
+
+	return ev
+}
+
+// lineEndCompound reports whether a prose block's line-end hyphenation is a
+// real compound, based on how that word is written mid-line elsewhere.
+func lineEndCompound(blocks []idm.Block, i int, ev hyphenEvidence) bool {
+	if i < 0 || i >= len(blocks) || !isProseBlock(blocks[i]) || !hasLineEndHyphen(blocks[i].Text) {
+		return false
+	}
+	frag := lineEndFragment(blocks[i].Text)
+	if !isWordToken(frag) {
+		return false
+	}
+	next, ok := nextProseBlock(blocks, i)
+	if !ok {
+		return false
+	}
+	fields := strings.Fields(Text(next.Text))
+	if len(fields) == 0 {
+		return false
+	}
+	first := trimWordToken(fields[0])
+	if !isWordToken(first) {
+		return false
+	}
+
+	f := strings.ToLower(normalizeHyphens(frag))
+	w := strings.ToLower(normalizeHyphens(first))
+	return ev.hyphenated[f+"-"+w] > ev.plain[f+w]
+}
+
+func isProseBlock(b idm.Block) bool {
+	return b.Kind != idm.KindCode && !b.Mono
+}
+
+func hasLineEndHyphen(s string) bool {
+	trimmed := strings.TrimRightFunc(s, isSpace)
+	if trimmed == "" {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(trimmed)
+	return r == '\u0002' || r == '\u00ad'
+}
+
+// lineEndFragment returns the last word fragment before a line-end hyphen
+// marker, without the marker itself.
+func lineEndFragment(s string) string {
+	trimmed := strings.TrimRightFunc(s, isSpace)
+	r, size := utf8.DecodeLastRuneInString(trimmed)
+	if r != '\u0002' && r != '\u00ad' {
+		return ""
+	}
+	trimmed = trimmed[:len(trimmed)-size]
+	fields := strings.Fields(cleanChars(trimmed))
+	if len(fields) == 0 {
+		return ""
+	}
+	return trimWordToken(fields[len(fields)-1])
+}
+
+func nextProseBlock(blocks []idm.Block, i int) (idm.Block, bool) {
+	page := blocks[i].Page
+	for j := i + 1; j < len(blocks); j++ {
+		if blocks[j].Page != page {
+			return idm.Block{}, false
+		}
+		if isProseBlock(blocks[j]) {
+			return blocks[j], true
+		}
+	}
+	return idm.Block{}, false
+}
+
+// trimWordToken removes surrounding punctuation so "(self-attention)," and
+// "self-attention" count as the same word.
+func trimWordToken(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !isHyphen(r)
+	})
+}
+
+func isPlainWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHyphenatedWord(s string) bool {
+	return strings.ContainsFunc(s, isHyphen) && isWordToken(s)
+}
+
+func isWordToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	expectLetter := true
+	for _, r := range s {
+		switch {
+		case unicode.IsLetter(r):
+			expectLetter = false
+		case isHyphen(r) && !expectLetter:
+			expectLetter = true
+		default:
+			return false
+		}
+	}
+	return !expectLetter
+}
+
+func normalizeHyphens(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isHyphen(r) {
+			return '-'
+		}
+		return r
+	}, s)
 }
 
 var ligatures = strings.NewReplacer(
@@ -275,6 +463,10 @@ func JoinLines(a, b string) string {
 	first, _ := utf8.DecodeRuneInString(b)
 
 	switch {
+	case last == '\u2010' && unicode.IsLower(first) && hyphenInsideWord(a):
+		// U+2010 marks a real compound hyphen (decided with document
+		// evidence), so keep its hyphen but render it as ASCII.
+		return a[:len(a)-len(string(last))] + "-" + b
 	case isHyphen(last) && unicode.IsLower(first) && hyphenInsideWord(a):
 		// "exam-" + "ple" is one word.
 		return a[:len(a)-len(string(last))] + b
