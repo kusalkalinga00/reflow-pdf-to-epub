@@ -202,14 +202,16 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 	}
 
 	text, err := e.instance.GetPageTextStructured(&requests.GetPageTextStructured{
-		Page: page,
-		Mode: requests.GetPageTextStructuredModeChars,
+		Page:                   page,
+		Mode:                   requests.GetPageTextStructuredModeChars,
+		CollectFontInformation: true,
 	})
 	if err != nil {
 		return idm.Page{}, nil, nil, fmt.Errorf("page text: %w", err)
 	}
 
-	lines := buildLines(text.Chars)
+	metrics := loadPageMetrics(e.instance, page, text.Chars)
+	lines := buildLinesWithMetrics(text.Chars, metrics)
 	provenance := idm.ProvenanceDigital
 
 	if e.opts.Rules != nil {
