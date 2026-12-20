@@ -20,7 +20,7 @@ func TestCorpusPasses(t *testing.T) {
 	}
 
 	out := stdout.String()
-	for _, want := range []string{"case", "recall", "single-column", "two-columns", "headings"} {
+	for _, want := range []string{"case", "recall", "tier", "score", "single-column", "two-columns", "headings"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output is missing %q:\n%s", want, out)
 		}
@@ -47,6 +47,51 @@ func TestCorpusJSON(t *testing.T) {
 	for _, r := range results {
 		if !r.Pass {
 			t.Errorf("%s failed: %s", r.Name, r.Failure)
+		}
+	}
+}
+
+func TestCorpusJSONCarriesQualityAndMilliseconds(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	if code := run([]string{"corpus", "-json"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code = %d\nstderr: %s", code, stderr.String())
+	}
+
+	var raw []map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("no results")
+	}
+
+	for _, item := range raw {
+		name, _ := item["name"].(string)
+		duration, ok := item["durationMs"].(float64)
+		if !ok {
+			t.Errorf("%s: durationMs is not a number: %v", name, item["durationMs"])
+			continue
+		}
+		if duration != float64(int64(duration)) {
+			t.Errorf("%s: durationMs = %v, want integer milliseconds", name, duration)
+		}
+		// Nanoseconds would be orders of magnitude larger even for these tiny
+		// synthetic documents.
+		if duration < 0 || duration > 60000 {
+			t.Errorf("%s: durationMs = %v, want plausible milliseconds", name, duration)
+		}
+
+		quality, ok := item["quality"].(map[string]any)
+		if !ok {
+			t.Errorf("%s: quality is missing: %v", name, item["quality"])
+			continue
+		}
+		if _, ok := quality["tier"]; !ok {
+			t.Errorf("%s: quality has no tier", name)
+		}
+		if _, ok := quality["score"].(float64); !ok {
+			t.Errorf("%s: quality has no score", name)
 		}
 	}
 }

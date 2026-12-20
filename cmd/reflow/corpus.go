@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"text/tabwriter"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/corpus"
@@ -80,7 +81,7 @@ name.pdf needs a name.txt holding the text a reader should see.
 
 func printResults(w io.Writer, results []corpus.Result) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "case\trecall\twer\torder\tchapters\tresult")
+	fmt.Fprintln(tw, "case\trecall\twer\torder\tchapters\ttier\tscore\tresult")
 
 	for _, r := range results {
 		recall, wer, order := "—", "—", "—"
@@ -93,6 +94,12 @@ func printResults(w io.Writer, results []corpus.Result) {
 			}
 		}
 
+		tier, quality := "—", "—"
+		if r.Quality.Tier != "" {
+			tier = string(r.Quality.Tier)
+			quality = strconv.Itoa(r.Quality.Score)
+		}
+
 		result := "pass"
 		if !r.Pass {
 			result = "FAIL"
@@ -101,8 +108,8 @@ func printResults(w io.Writer, results []corpus.Result) {
 			result += "*"
 		}
 
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
-			r.Name, recall, wer, order, len(r.ChapterTitles), result)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+			r.Name, recall, wer, order, len(r.ChapterTitles), tier, quality, result)
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintln(os.Stderr, "reflow: writing the report:", err)
