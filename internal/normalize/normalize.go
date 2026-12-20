@@ -80,32 +80,31 @@ func Apply(doc idm.Document) idm.Document {
 type HyphenEvidence struct {
 	hyphenated map[string]int
 	plain      map[string]int
-	standalone map[string]int
 }
 
-// CollectHyphenEvidence counts mid-line hyphenated words ("self-attention"), plain words and
-// standalone words over the prose blocks (not Mono, not KindCode); line-final tokens ignored.
+// CollectHyphenEvidence counts mid-line hyphenated words ("self-attention") and
+// plain words over the prose blocks (not Mono, not KindCode); line-final tokens
+// are ignored, and the first token of a block after a line-end hyphen is skipped
+// because it continues a broken word rather than starting a new one.
 func CollectHyphenEvidence(blocks []idm.Block) *HyphenEvidence {
 	ev := &HyphenEvidence{
 		hyphenated: make(map[string]int),
 		plain:      make(map[string]int),
-		standalone: make(map[string]int),
 	}
 
+	prevEndedHyphen := false
 	for _, b := range blocks {
 		if b.Kind == idm.KindCode || b.Mono {
 			continue
 		}
-		fields := strings.Fields(Text(b.Text))
-		if len(fields) > 0 {
-			// The last token sits at the line end and may be a fragment, so
-			// only words that appear mid-line count as evidence.
-			fields = fields[:len(fields)-1]
-		}
-		for _, field := range fields {
-			for _, tok := range scanWordTokens(field) {
+		skipFirst := prevEndedHyphen
+		for _, line := range strings.Split(b.Text, "\n") {
+			for _, tok := range lineTokens(line) {
+				if skipFirst {
+					skipFirst = false
+					continue
+				}
 				low := strings.ToLower(normalizeHyphens(tok))
-				ev.standalone[low]++
 				if strings.Contains(low, "-") {
 					ev.hyphenated[low]++
 				} else {
@@ -113,9 +112,32 @@ func CollectHyphenEvidence(blocks []idm.Block) *HyphenEvidence {
 				}
 			}
 		}
+		prevEndedHyphen = endsWithLineEndHyphen(b.Text)
 	}
 
 	return ev
+}
+
+func lineTokens(line string) []string {
+	var tokens []string
+	for _, field := range strings.Fields(Text(line)) {
+		tokens = append(tokens, scanWordTokens(field)...)
+	}
+	if len(tokens) > 0 {
+		// The last token sits at the line end and may be a fragment, so only
+		// words that appear mid-line count as evidence.
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+func endsWithLineEndHyphen(s string) bool {
+	trimmed := strings.TrimRightFunc(s, isSpace)
+	if trimmed == "" {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(trimmed)
+	return isHyphen(r) || r == '\u0002' || r == '\u00ad'
 }
 
 // JoinLines is normalize.JoinLines with one change: when a ends in a hyphen after a word
@@ -149,22 +171,7 @@ func (e *HyphenEvidence) JoinLines(a, b string) string {
 func (e *HyphenEvidence) keepsHyphen(fragment, word string) bool {
 	f := strings.ToLower(normalizeHyphens(fragment))
 	w := strings.ToLower(normalizeHyphens(word))
-	compound := e.standalone[f+"-"+w]
-	joined := e.standalone[f+w]
-
-	switch {
-	case compound > joined:
-		return true
-	case joined > compound:
-		return false
-	case compound == 0:
-		// No evidence for either spelling: only keep the hyphen when both
-		// fragments are real words elsewhere in the document.
-		return e.standalone[f] > 0 && e.standalone[w] > 0
-	default:
-		// A tie leaves the default: join.
-		return false
-	}
+	return e.hyphenated[f+"-"+w] > e.plain[f+w]
 }
 
 func scanWordTokens(field string) []string {
@@ -451,9 +458,9 @@ func JoinLines(a, b string) string {
 		// two words that belong apart.
 		return a + " " + b
 
-	case isHyphen(last) && (unicode.IsPunct(first) || unicode.IsSymbol(first)):
-		// "instruction-" + "### Response" is a marker or punctuation, not a
-		// broken word; keep the hyphen and separate the next token.
+	case isHyphen(last) && opensAfterHyphen(first):
+		// "instruction-" + "### Response" is a marker or opening bracket,
+		// not a broken word; keep the hyphen and separate the next token.
 		return a + " " + b
 
 	case isHyphen(last):
@@ -474,6 +481,16 @@ func JoinLines(a, b string) string {
 func continuesWord(r rune) bool {
 	return unicode.IsLower(r) ||
 		(unicode.IsLetter(r) && !unicode.IsUpper(r) && !unicode.IsLower(r))
+}
+
+// opensAfterHyphen reports whether r begins a list marker, opening bracket or
+// symbol that should be separated from a preceding hyphen. Closing punctuation
+// and dashes keep the existing no-space join ("Yes-" + "-quite" -> "Yes--quite").
+func opensAfterHyphen(r rune) bool {
+	if strings.ContainsRune("#*\u00a7\u2022\u25e6\u25aa\u25ad", r) {
+		return true
+	}
+	return unicode.Is(unicode.Ps, r) || unicode.IsSymbol(r)
 }
 
 // hyphenInsideWord reports whether the line's final hyphen follows a letter,

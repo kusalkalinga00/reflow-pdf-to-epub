@@ -2,6 +2,7 @@ package normalize
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -174,6 +175,8 @@ func TestJoinLines(t *testing.T) {
 		{"caseless continuation", "\u0938\u094d\u0935-", "\u0924\u0902\u0924\u094d\u0930", "\u0938\u094d\u0935\u0924\u0902\u0924\u094d\u0930"},
 		{"mark before hyphen", "\u0915\u0902-", "\u092a\u094d\u092f\u0942\u091f\u0930", "\u0915\u0902\u092a\u094d\u092f\u0942\u091f\u0930"},
 		{"hyphen before marker", "instruction-", "### Response", "instruction- ### Response"},
+		{"hyphen before closing paren", "exam-", ")", "exam-)"},
+		{"line-broken double dash", "Yes-", "-quite", "Yes--quite"},
 		{"digits keep hyphen", "2020-", "2021", "2020-2021"},
 	}
 
@@ -449,25 +452,25 @@ func TestHyphenEvidenceJoinLines(t *testing.T) {
 			want:     "pre-trained model.",
 		},
 		{
-			name:     "in-progress kept by standalone words",
+			name:     "in-progress joined without evidence",
 			evidence: []string{"We stay in the progress of work."},
 			a:        "in-",
 			b:        "progress today.",
-			want:     "in-progress today.",
+			want:     "inprogress today.",
 		},
 		{
-			name:     "short-story kept by standalone words",
+			name:     "short-story joined without evidence",
 			evidence: []string{"The short story is here."},
 			a:        "short-",
 			b:        "story today.",
-			want:     "short-story today.",
+			want:     "shortstory today.",
 		},
 		{
-			name:     "booger-flavored kept by standalone words",
+			name:     "booger-flavored joined without evidence",
 			evidence: []string{"A booger flavored thing."},
 			a:        "booger-",
 			b:        "flavored thing.",
-			want:     "booger-flavored thing.",
+			want:     "boogerflavored thing.",
 		},
 		{
 			name: "exam-ple joined without evidence",
@@ -476,7 +479,7 @@ func TestHyphenEvidenceJoinLines(t *testing.T) {
 			want: "example follows.",
 		},
 		{
-			name:     "con-veniently joined despite con standalone",
+			name:     "con-veniently joined despite con standalone word",
 			evidence: []string{"The con is far from veniently."},
 			a:        "con-",
 			b:        "veniently done.",
@@ -502,6 +505,55 @@ func TestHyphenEvidenceJoinLines(t *testing.T) {
 			a:        "स्व-",
 			b:        "तंत्र है।",
 			want:     "स्वतंत्र है।",
+		},
+		{
+			name:     "Devanagari compound evidence needs marks",
+			evidence: []string{"यह स्व-तंत्र है।"},
+			a:        "स्व-",
+			b:        "तंत्र है।",
+			want:     "स्व-तंत्र है।",
+		},
+		{
+			name:     "GPT-3-based keeps digit token",
+			evidence: []string{"the GPT-3-based model"},
+			a:        "GPT-3-",
+			b:        "based system.",
+			want:     "GPT-3-based system.",
+		},
+		{
+			name:     "uppercase fragment matches lowercase evidence",
+			evidence: []string{"The self-attention mechanism works."},
+			a:        "SELF-",
+			b:        "attention is useful.",
+			want:     "SELF-attention is useful.",
+		},
+		{
+			name:     "unicode hyphen evidence U+2010",
+			evidence: []string{"A self\u2010attention model."},
+			a:        "self-",
+			b:        "attention now.",
+			want:     "self-attention now.",
+		},
+		{
+			name:     "unicode hyphen evidence U+2011",
+			evidence: []string{"A self\u2011attention model."},
+			a:        "self-",
+			b:        "attention now.",
+			want:     "self-attention now.",
+		},
+		{
+			name:     "unicode hyphens in fragment and evidence",
+			evidence: []string{"The state-of-the-art system."},
+			a:        "state\u2011of\u2011the-",
+			b:        "art system.",
+			want:     "state\u2011of\u2011the-art system.",
+		},
+		{
+			name:     "equal non-zero counts join",
+			evidence: []string{"A pre-trained model.", "A pretrained model."},
+			a:        "pre-",
+			b:        "trained model.",
+			want:     "pretrained model.",
 		},
 		{
 			name:     "uppercase continuation unchanged",
@@ -545,6 +597,56 @@ func TestHyphenEvidenceJoinLines(t *testing.T) {
 			ev := CollectHyphenEvidence(blocks)
 			if got := ev.JoinLines(tt.a, tt.b); got != tt.want {
 				t.Errorf("JoinLines(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCollectHyphenEvidenceSkipsContinuationFirstToken(t *testing.T) {
+	tests := []struct {
+		name   string
+		blocks []string
+		line   string
+		next   string
+		want   string
+	}{
+		{
+			name:   "excel-lent",
+			blocks: []string{"excel\x02", "lent exercise to understand"},
+			line:   "excel-",
+			next:   "lent exercise to understand",
+			want:   "excellent exercise to understand",
+		},
+		{
+			name:   "booger-flavored",
+			blocks: []string{"booger\x02", "flavored one once."},
+			line:   "booger-",
+			next:   "flavored one once.",
+			want:   "boogerflavored one once.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := idm.Document{
+				Meta: idm.Metadata{Title: "Test", Language: "en"},
+				Pages: []idm.Page{{
+					Number: 1, Width: 595, Height: 842,
+					Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+				}},
+				Blocks: proseBlocks(tt.blocks...),
+			}
+			out := Apply(doc)
+			if got, want := out.Blocks[0].Text, tt.line; got != want {
+				t.Fatalf("line text = %q, want %q", got, want)
+			}
+			ev := CollectHyphenEvidence(out.Blocks)
+			if got := ev.JoinLines(out.Blocks[0].Text, out.Blocks[1].Text); got != tt.want {
+				t.Errorf("joined = %q, want %q", got, tt.want)
+			}
+			first := strings.ToLower(strings.Fields(tt.next)[0])
+			if count := ev.plain[first] + ev.hyphenated[first]; count != 0 {
+				t.Errorf("continuation fragment %q was counted as evidence %d time(s)", first, count)
 			}
 		})
 	}
