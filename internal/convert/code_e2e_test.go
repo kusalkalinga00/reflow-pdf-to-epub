@@ -177,7 +177,7 @@ func TestApplyTablesKeepsCodeBlockInsideRecoveredTable(t *testing.T) {
 		Kind:       idm.KindCode,
 		Text:       "alpha   beta\ngamma   delta",
 		Page:       1,
-		BBox:       idm.Rect{X0: 70, Y0: 670, X1: 180, Y1: 700},
+		BBox:       idm.Rect{X0: 75, Y0: 670, X1: 165, Y1: 700},
 		Confidence: 1,
 		FontSize:   8,
 		Mono:       true,
