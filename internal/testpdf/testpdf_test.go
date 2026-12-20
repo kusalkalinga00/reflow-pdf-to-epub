@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/klippa-app/go-pdfium"
+	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/klippa-app/go-pdfium/responses"
@@ -87,6 +89,55 @@ func hasFont(namePart string, names []string) bool {
 	return false
 }
 
+func pageObjects(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) []references.FPDF_PAGEOBJECT {
+	t.Helper()
+
+	count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: pageAt(doc, index)})
+	if err != nil {
+		t.Fatalf("count objects on page %d: %v", index+1, err)
+	}
+	objects := make([]references.FPDF_PAGEOBJECT, 0, count.Count)
+	for i := 0; i < count.Count; i++ {
+		obj, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{
+			Page:  pageAt(doc, index),
+			Index: i,
+		})
+		if err != nil {
+			t.Fatalf("object %d on page %d: %v", i, index+1, err)
+		}
+		objects = append(objects, obj.PageObject)
+	}
+	return objects
+}
+
+func objectType(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) enums.FPDF_PAGEOBJ {
+	t.Helper()
+
+	kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object})
+	if err != nil {
+		t.Fatalf("object type: %v", err)
+	}
+	return kind.Type
+}
+
+func objectBounds(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) *responses.FPDFPageObj_GetBounds {
+	t.Helper()
+
+	bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object})
+	if err != nil {
+		t.Fatalf("object bounds: %v", err)
+	}
+	return bounds
+}
+
+func approx(t *testing.T, name string, got, want, tolerance float64) {
+	t.Helper()
+
+	if math.Abs(got-want) > tolerance {
+		t.Errorf("%s = %v, want %v (±%v)", name, got, want, tolerance)
+	}
+}
+
 func TestMonoLineUsesCourier(t *testing.T) {
 	t.Run("mono", func(t *testing.T) {
 		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
@@ -139,6 +190,74 @@ func TestHelveticaLineEndHyphenDocumentsPDFiumQuirk(t *testing.T) {
 	if got.String() != want {
 		t.Errorf("extracted text = %q, want %q", got.String(), want)
 	}
+}
+
+func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
+	pdf := testpdf.Build(2,
+		testpdf.WithPages(nil, nil),
+		testpdf.WithPaths(2,
+			testpdf.Path{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{50, 60, 100, 40}}},
+				Fill:    true,
+				FillRGB: [3]float64{0.8, 0.1, 0.1},
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{40, 300}},
+					{Op: "l", Args: []float64{140, 300}},
+				},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0.1, 0.2, 0.8},
+				LineWidth: 2,
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{300, 100}},
+					{Op: "c", Args: []float64{350, 200, 400, 200, 450, 100}},
+				},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0, 0, 0},
+				LineWidth: 1,
+			},
+		),
+	)
+
+	instance, doc := openPDF(t, pdf)
+	if got := len(pageObjects(t, instance, doc, 0)); got != 0 {
+		t.Errorf("page 1 has %d objects, want 0", got)
+	}
+
+	objects := pageObjects(t, instance, doc, 1)
+	if len(objects) != 3 {
+		t.Fatalf("page 2 has %d objects, want 3", len(objects))
+	}
+	for i, obj := range objects {
+		if got := objectType(t, instance, obj); got != enums.FPDF_PAGEOBJ_PATH {
+			t.Errorf("object %d type = %v, want path", i, got)
+		}
+	}
+
+	rect := objectBounds(t, instance, objects[0])
+	approx(t, "rect left", float64(rect.Left), 50, 0.5)
+	approx(t, "rect bottom", float64(rect.Bottom), 60, 0.5)
+	approx(t, "rect right", float64(rect.Right), 150, 0.5)
+	approx(t, "rect top", float64(rect.Top), 100, 0.5)
+
+	// PDFium expands a stroked path's bounds by its line width, so allow the
+	// 2-point stroke on each side of the segment's geometry.
+	line := objectBounds(t, instance, objects[1])
+	approx(t, "line left", float64(line.Left), 40, 2.5)
+	approx(t, "line bottom", float64(line.Bottom), 300, 2.5)
+	approx(t, "line right", float64(line.Right), 140, 2.5)
+	approx(t, "line top", float64(line.Top), 300, 2.5)
+
+	// PDFium's curve bounds include the control points, so the reported top is
+	// the control-point y of 200 rather than the tight Bezier top of 175.
+	curve := objectBounds(t, instance, objects[2])
+	approx(t, "curve left", float64(curve.Left), 300, 2)
+	approx(t, "curve bottom", float64(curve.Bottom), 100, 2)
+	approx(t, "curve right", float64(curve.Right), 450, 2)
+	approx(t, "curve top", float64(curve.Top), 200, 1)
 }
 
 // TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
