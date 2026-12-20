@@ -361,11 +361,15 @@ func Build(pages int, opts ...Option) []byte {
 			}
 		}
 		if i == 0 {
+			if len(cfg.rules) > 0 {
+				stream = separateLine(stream)
+			}
 			for _, r := range cfg.rules {
 				stream += fmt.Sprintf("%.2f %.2f m %.2f %.2f l S\n", r.X0, r.Y0, r.X1, r.Y1)
 			}
 		}
 		if paths := cfg.paths[i+1]; len(paths) > 0 {
+			stream = separateLine(stream)
 			stream += pathsContent(paths)
 		}
 		if i == 0 && hasLegacyImage {
@@ -486,6 +490,16 @@ func Build(pages int, opts ...Option) []byte {
 		maxObj+1, catalog, info, xrefAt)
 
 	return buf.Bytes()
+}
+
+// separateLine keeps appended content operators from running into the
+// previous token. The default page text stream ends in "ET" without a newline,
+// so appending directly would produce tokens like "ETq" or "ET45.00".
+func separateLine(stream string) string {
+	if stream == "" || strings.HasSuffix(stream, "\n") {
+		return stream
+	}
+	return stream + "\n"
 }
 
 func imageObject(spec ImageSpec) string {
