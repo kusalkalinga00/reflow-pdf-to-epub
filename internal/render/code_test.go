@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/xml"
 	"strings"
 	"testing"
 
@@ -187,6 +188,75 @@ func TestInlineXHTMLRendersMonoSpansAsCode(t *testing.T) {
 				t.Errorf("inlineXHTML = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestOutlineHeadingNotMergedOnCodePage(t *testing.T) {
+	// Prose gaps on a page with a listing are not line leading. Sampling them
+	// raised the merge limit and swallowed the outline heading into the next
+	// sentence, so ApplyOutlineHeadings could no longer match it.
+	blocks := []idm.Block{
+		line("Exercise 2.2", 1, 700, 710, 10),
+		line("The code for the data loader:", 1, 675, 685, 10),
+		codeBlock("dataloader = create()", 1),
+		line("First result:", 1, 650, 660, 10),
+		codeBlock("result = run()", 1),
+		line("Second result:", 1, 625, 635, 10),
+		codeBlock("print(result)", 1),
+		line("Third result:", 1, 600, 610, 10),
+	}
+
+	doc := document(blocks, 1)
+	doc.Outline = []idm.OutlineEntry{{Title: "Exercise 2.2", Page: 1, Level: 3}}
+
+	paras := BuildParagraphs(doc)
+	if len(paras) < 2 {
+		t.Fatalf("got %d paragraphs, want at least 2", len(paras))
+	}
+	first := paras[0]
+	if first.Kind != idm.KindHeading || first.Text != "Exercise 2.2" || first.Level != 3 {
+		t.Fatalf("first paragraph = (kind %q, text %q, level %d), want Exercise 2.2 heading level 3",
+			first.Kind, first.Text, first.Level)
+	}
+	if paras[1].Text != "The code for the data loader:" {
+		t.Errorf("second paragraph = %q, want unmerged prose", paras[1].Text)
+	}
+}
+
+func TestEscapeCode(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "markup", in: `a < b & c > d`, want: `a &lt; b &amp; c &gt; d`},
+		{name: "newline stays literal", in: "a\nb", want: "a\nb"},
+		{name: "tab stays literal", in: "a\tb", want: "a\tb"},
+		{name: "carriage return", in: "a\rb", want: "a&#xD;b"},
+		{name: "nul and vertical tab", in: "a\x00b\x0bc", want: "a\uFFFDb\uFFFDc"},
+		{name: "other illegal controls", in: "a\x01b\x1fc", want: "a\uFFFDb\uFFFDc"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := escapeCode(tc.in); got != tc.want {
+				t.Errorf("escapeCode(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	input := "line\twith\ttabs\r\nsecond\x00line\x0b"
+	escaped := escapeCode(input)
+	var parsed struct {
+		XMLName xml.Name
+		Text    string `xml:",chardata"`
+	}
+	if err := xml.Unmarshal([]byte("<root>"+escaped+"</root>"), &parsed); err != nil {
+		t.Fatalf("escaped code is not valid XML: %v (escaped %q)", err, escaped)
+	}
+	want := "line\twith\ttabs\r\nsecond\uFFFDline\uFFFD"
+	if parsed.Text != want {
+		t.Errorf("parsed text = %q, want %q", parsed.Text, want)
 	}
 }
 
