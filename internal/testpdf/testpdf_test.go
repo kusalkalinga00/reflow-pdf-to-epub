@@ -407,6 +407,47 @@ func TestImageSpecsAreReadableByPDFium(t *testing.T) {
 	}
 }
 
+func TestWithFormImageWrapsImageInFormXObject(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithFormImage(1,
+			testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2),
+			[6]float64{80, 0, 0, 60, 100, 300},
+		),
+	)
+	instance, doc := openPDF(t, pdf)
+
+	objects := pageObjects(t, instance, doc, 0)
+	if len(objects) != 1 {
+		t.Fatalf("page 1 has %d objects, want 1 form", len(objects))
+	}
+	if got := objectType(t, instance, objects[0]); got != enums.FPDF_PAGEOBJ_FORM {
+		t.Fatalf("page object type = %v, want form", got)
+	}
+
+	form := objects[0]
+	count, err := instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: form})
+	if err != nil {
+		t.Fatalf("form object count: %v", err)
+	}
+	if count.Count != 1 {
+		t.Fatalf("form has %d objects, want 1", count.Count)
+	}
+
+	child, err := instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: form, Index: 0})
+	if err != nil {
+		t.Fatalf("form child: %v", err)
+	}
+	if got := objectType(t, instance, child.PageObject); got != enums.FPDF_PAGEOBJ_IMAGE {
+		t.Errorf("form child type = %v, want image", got)
+	}
+
+	formMatrix := objectMatrix(t, instance, form)
+	for i, want := range [6]float64{80, 0, 0, 60, 100, 300} {
+		approx(t, "form matrix component", formMatrix[i], want, 0.01)
+	}
+}
+
 // TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
 // options that predate monospace lines, paths and placed images. Later tasks
 // rely on testpdf being deterministic, and the claims in the package docs are
