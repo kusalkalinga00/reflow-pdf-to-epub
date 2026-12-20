@@ -250,19 +250,19 @@ edition, not the 370-page revised edition):
 
 | Book | Pages | Chapters | Tier / score | Truth |
 |---|---|---|---|---|
-| Technical book (299-page edition) | 299 | 16 (109 TOC entries, depth 3) | T1 91/100 | reference only |
-| Slide deck | 233 | 122 | T1 100/100 | reference only |
+| Technical book (299-page edition) | 299 | 16 (109 TOC entries, depth 3) | T1 94/100 | reference only |
+| Slide deck | 233 | 121 | T1 100/100 | reference only |
 | Novel | 250 | 17 | T1 100/100 | reference only |
-| CV | 2 | 7 | T1 97/100 | **99.9% recall, 0.0% WER** |
+| CV | 2 | 7 | T1 98/100 | **99.9% recall, 0.0% WER** |
 | Invoice | 2 | 1 | T1 95/100 | **100.0% recall, 0.7% WER** |
 
 ```text
 case                                   recall  wer   order  chapters  tier  score  result
-Build-a-large-language-models          —       —     —      16        T1    91     pass
-Devops+For+Developers+-+Class+Notes    —       —     —      122       T1    100    pass
+Build-a-large-language-models          —       —     —      16        T1    94     pass
+Devops+For+Developers+-+Class+Notes    —       —     —      121       T1    100    pass
 Harry Potter and the Sorcerer's Stone  —       —     —      17        T1    100    pass
 Invoice 2                              100.0%  0.7%  yes    1         T1    95     pass
-kusal_kalinga                          99.9%   0.0%  yes    7         T1    97     pass
+kusal_kalinga                          99.9%   0.0%  yes    7         T1    98     pass
 5 cases, 0 failed
 ```
 
