@@ -508,10 +508,10 @@ func TestHyphenEvidenceJoinLines(t *testing.T) {
 		},
 		{
 			name:     "Devanagari compound evidence needs marks",
-			evidence: []string{"यह स्व-तंत्र है।"},
-			a:        "स्व-",
-			b:        "तंत्र है।",
-			want:     "स्व-तंत्र है।",
+			evidence: []string{"यह सं-प्रेषक है।"},
+			a:        "सं-",
+			b:        "प्रेषक है।",
+			want:     "सं-प्रेषक है।",
 		},
 		{
 			name:     "GPT-3-based keeps digit token",
