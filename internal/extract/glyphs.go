@@ -61,9 +61,10 @@ type textPageAPI interface {
 // loadPageMetrics collects per-character origin, loose box and font data.
 //
 // Any failure returns nil rather than an error: glyph metrics are an
-// enhancement, and a build without the experimental PDFium bindings or a page
-// whose char count disagrees with the structured text must keep extracting
-// exactly as the ink-only path did.
+// enhancement, so a build without the experimental PDFium bindings or a page
+// whose char count disagrees with the structured text keeps the old ink
+// geometry exactly. The only deliberate difference on that path is that a
+// synthetic break before a real space glyph no longer drops spans.
 func loadPageMetrics(api textPageAPI, page requests.Page, chars []*responses.GetPageTextStructuredChar) []charMetrics {
 	if len(chars) == 0 {
 		return nil

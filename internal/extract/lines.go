@@ -79,8 +79,9 @@ func buildLines(chars []*responses.GetPageTextStructuredChar) []line {
 }
 
 // buildLinesWithMetrics is buildLines with the page's per-character glyph
-// metrics, aligned by index with chars. A nil or short metrics slice keeps
-// the ink-geometry path exactly as it was.
+// metrics, aligned by index with chars. A nil or short metrics slice keeps the
+// old ink geometry exactly; the one deliberate difference from the base is
+// that a synthetic break before a real space glyph no longer drops spans.
 func buildLinesWithMetrics(chars []*responses.GetPageTextStructuredChar, metrics []charMetrics) []line {
 	if len(metrics) != len(chars) {
 		metrics = nil
@@ -174,22 +175,32 @@ func gapSplitIndex(run []piece, emSize float64) (int, bool) {
 		return 0, false
 	}
 
-	if hasPieceMetrics(run) {
+	if !hasPieceMetrics(run) {
 		for i := 1; i < len(run); i++ {
-			gap := run[i-1].box.HorizontalGap(run[i].box)
-			if gap <= 0 {
-				continue
-			}
-			leftEm := pieceEmSize(run[:i])
-			rightEm := pieceEmSize(run[i:])
-			if leftEm > 0 && rightEm > 0 && gap > 2*math.Min(leftEm, rightEm) {
+			if gapSplits(run[i-1].box.HorizontalGap(run[i].box), pairHeight(run[i-1], run[i]), 0) {
 				return i, true
 			}
 		}
+		return 0, false
 	}
 
+	// The prefix/suffix EmSize scan repeats work per gap on an untrusted
+	// mixed-size run. Real lines are short (the longest llm block is ~120
+	// chars); this is left simple rather than cached until a long-line corpus
+	// makes it measurable.
 	for i := 1; i < len(run); i++ {
-		if gapSplits(run[i-1].box.HorizontalGap(run[i].box), pairHeight(run[i-1], run[i]), 0) {
+		gap := run[i-1].box.HorizontalGap(run[i].box)
+		leftEm := pieceEmSize(run[:i])
+		rightEm := pieceEmSize(run[i:])
+		if leftEm > 0 && rightEm > 0 {
+			// Trusted metrics decide this gap in both directions; the legacy
+			// ink rule must not override a trusted no-split.
+			if gap > 0 && gap > 2*math.Min(leftEm, rightEm) {
+				return i, true
+			}
+			continue
+		}
+		if gapSplits(gap, pairHeight(run[i-1], run[i]), 0) {
 			return i, true
 		}
 	}
@@ -341,6 +352,12 @@ func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
 	box := piecesBox(measure)
 	baseline, _ := baselineOf(measure)
 	size := capHeight(measure, box)
+	if !mono && info.emSize > 0 {
+		// The metrics gap threshold can keep a leading or trailing space glyph
+		// attached; the base split it off, so the block's box must not include
+		// it. FontSize and baseline above still use the full base sequence.
+		box = piecesBox(trimEdgeSpaces(measure))
+	}
 
 	var b strings.Builder
 	for _, p := range pieces {
@@ -385,6 +402,18 @@ func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
 		words:      wordBoxes(pieces),
 		styled:     styled,
 	}
+}
+
+// trimEdgeSpaces returns pieces without leading or trailing space pieces.
+func trimEdgeSpaces(pieces []piece) []piece {
+	start, end := 0, len(pieces)
+	for start < end && isSpace(pieces[start].text) {
+		start++
+	}
+	for end > start && isSpace(pieces[end-1].text) {
+		end--
+	}
+	return pieces[start:end]
 }
 
 // piecesBox is the union of the pieces' ink boxes.

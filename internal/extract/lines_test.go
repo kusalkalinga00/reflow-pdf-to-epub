@@ -781,28 +781,29 @@ func TestClusterByBaselineUsesEachLinesOwnEmSize(t *testing.T) {
 	}
 }
 
+func metricPiecesAt(text string, startX, advance, inkW, inkH, rendered float64) []piece {
+	runes := []rune(text)
+	metrics := make([]charMetrics, len(runes))
+	pieces := make([]piece, 0, len(runes))
+	x := startX
+	for i, r := range runes {
+		metrics[i] = charMetrics{
+			originX:      x,
+			loose:        idm.Rect{X0: x, Y0: 100, X1: x + advance, Y1: 100 + inkH},
+			renderedSize: rendered,
+		}
+		pieces = append(pieces, piece{text: string(r), box: idm.Rect{X0: x, Y0: 100, X1: x + inkW, Y1: 100 + inkH}, metrics: &metrics[i]})
+		x += advance
+	}
+	return pieces
+}
+
 func TestSplitRunByGapUsesCandidateEmSizeInMixedSizeRun(t *testing.T) {
 	// A big two-glyph heading (rendered 20pt, cap 20pt) beside a small pair
 	// (rendered 10pt, cap 7pt) separated by a 38pt gap. The whole run's em is
 	// untrusted, and the old 2*height rule keeps them together; per-side em
 	// sizes split the columns.
-	make := func(text string, startX, advance, inkW, inkH, rendered float64) []piece {
-		runes := []rune(text)
-		metrics := make([]charMetrics, len(runes))
-		pieces := make([]piece, 0, len(runes))
-		x := startX
-		for i, r := range runes {
-			metrics[i] = charMetrics{
-				originX:      x,
-				loose:        idm.Rect{X0: x, Y0: 100, X1: x + advance, Y1: 100 + inkH},
-				renderedSize: rendered,
-			}
-			pieces = append(pieces, piece{text: string(r), box: idm.Rect{X0: x, Y0: 100, X1: x + inkW, Y1: 100 + inkH}, metrics: &metrics[i]})
-			x += advance
-		}
-		return pieces
-	}
-	run := append(make("AB", 100, 12, 10, 20, 20), make("cd", 160, 6, 5, 7, 10)...)
+	run := append(metricPiecesAt("AB", 100, 12, 10, 20, 20), metricPiecesAt("cd", 160, 6, 5, 7, 10)...)
 
 	lines := splitRunByGap(run)
 	if len(lines) != 2 {
@@ -813,6 +814,23 @@ func TestSplitRunByGapUsesCandidateEmSizeInMixedSizeRun(t *testing.T) {
 	}
 	if lines[0].emSize != 20 || lines[1].emSize != 10 {
 		t.Errorf("em sizes = %v, %v; want 20, 10", lines[0].emSize, lines[1].emSize)
+	}
+}
+
+func TestSplitRunByGapTrustedNoSplitBeatsLegacyInk(t *testing.T) {
+	// Large pieces (cap 20, rendered 20), then small pieces (cap 7, rendered
+	// 10), with a 15pt gap between two small pieces. Both sides of that gap
+	// have trusted em sizes (min 10pt, so 2*min is 20pt) and the gap is under
+	// it; the legacy 2*height ink rule (14pt) must not override that no-split.
+	run := append(metricPiecesAt("ABC", 100, 12, 10, 20, 20), metricPiecesAt("ab", 136, 6, 5, 7, 10)...)
+	run = append(run, metricPiecesAt("cd", 162, 6, 5, 7, 10)...)
+
+	lines := splitRunByGap(run)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].text != "ABCab cd" {
+		t.Errorf("text = %q, want %q", lines[0].text, "ABCab cd")
 	}
 }
 
@@ -835,6 +853,39 @@ func TestMonoLineTrimsSpacesFromTextAndBox(t *testing.T) {
 	blocks := blocksFromLines(lines, 1, nil)
 	if blocks[0].BBox != l.box {
 		t.Errorf("block BBox = %+v, want trimmed line box %+v", blocks[0].BBox, l.box)
+	}
+}
+
+func TestNonMonoMetricsTrimEdgeSpacesFromBox(t *testing.T) {
+	// Metrics threshold keeps leading/trailing real space glyphs attached.
+	// The block box must start at the first non-space glyph, while FontSize
+	// still measures the base sequence and the fallback path keeps the base
+	// box including the spaces.
+	chars, metrics := placedRun(" a ", 72, 700, 8, 10, 10, "Helvetica", 0)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	if l.text != "a" {
+		t.Errorf("text = %q, want %q", l.text, "a")
+	}
+	// placedRun with advance 10: space 72..75, 'a' 82..90, space 92..95.
+	wantBox := idm.Rect{X0: 82, Y0: 700, X1: 90, Y1: 708}
+	if l.box != wantBox {
+		t.Errorf("metrics box = %+v, want %+v", l.box, wantBox)
+	}
+	if l.fontSize != 8 {
+		t.Errorf("fontSize = %v, want 8 (measured on the full base sequence)", l.fontSize)
+	}
+
+	old := buildLines(chars)
+	if len(old) != 1 {
+		t.Fatalf("fallback got %d lines, want 1", len(old))
+	}
+	wantOldBox := idm.Rect{X0: 72, Y0: 700, X1: 95, Y1: 708}
+	if old[0].box != wantOldBox {
+		t.Errorf("fallback box = %+v, want base box %+v", old[0].box, wantOldBox)
 	}
 }
 
