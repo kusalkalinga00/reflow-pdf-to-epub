@@ -144,13 +144,13 @@ func TestGoldenLLM(t *testing.T) {
 		t.Errorf("x02 = %d, want 0", m.X02)
 	}
 	if float64(m.Pre) < 0.9*float64(goldenPre) {
-		t.Errorf("pre = %d, want >= %.0f (90%% of %d)", m.Pre, 0.9*float64(goldenPre), goldenPre)
+		t.Errorf("pre = %d, want >= %.1f (90%% of %d)", m.Pre, 0.9*float64(goldenPre), goldenPre)
 	}
 	if float64(m.H2) < 0.9*float64(goldenH2) {
-		t.Errorf("h2 = %d, want >= %.0f (90%% of %d)", m.H2, 0.9*float64(goldenH2), goldenH2)
+		t.Errorf("h2 = %d, want >= %.1f (90%% of %d)", m.H2, 0.9*float64(goldenH2), goldenH2)
 	}
 	if float64(m.H3) < 0.9*float64(goldenH3) {
-		t.Errorf("h3 = %d, want >= %.0f (90%% of %d)", m.H3, 0.9*float64(goldenH3), goldenH3)
+		t.Errorf("h3 = %d, want >= %.1f (90%% of %d)", m.H3, 0.9*float64(goldenH3), goldenH3)
 	}
 	if m.Score < goldenScore-2 {
 		t.Errorf("score = %d, want >= %d", m.Score, goldenScore-2)
