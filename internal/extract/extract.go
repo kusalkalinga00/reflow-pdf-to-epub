@@ -1177,6 +1177,10 @@ func blocksFromLines(lines []line, page int, links []idm.Link) []idm.Block {
 			spans = nil
 		}
 
+		advance := 0.0
+		if l.mono {
+			advance = l.advance
+		}
 		blocks = append(blocks, idm.Block{
 			Kind:       idm.KindParagraph,
 			Text:       text,
@@ -1184,6 +1188,9 @@ func blocksFromLines(lines []line, page int, links []idm.Link) []idm.Block {
 			BBox:       l.box,
 			Confidence: l.confidence,
 			FontSize:   l.fontSize,
+			Mono:       l.mono,
+			EmSize:     l.emSize,
+			Advance:    advance,
 			Words:      words,
 			Spans:      spans,
 		})

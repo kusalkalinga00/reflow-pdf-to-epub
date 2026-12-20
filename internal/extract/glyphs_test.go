@@ -78,9 +78,9 @@ func TestTrustedEmSize(t *testing.T) {
 }
 
 func TestMonoAdvanceUsesMedianOriginDelta(t *testing.T) {
-	origins := []float64{72, 76.79, 81.59, 86.38, 91.18}
+	deltas := []float64{4.79, 4.8, 4.8, 4.79}
 	widths := []float64{4.79, 4.79, 4.79, 4.79}
-	got := monoAdvance(origins, widths, 7.98)
+	got := monoAdvance(deltas, widths, 7.98)
 	if math.Abs(got-4.795) > 1e-6 {
 		t.Errorf("advance = %v, want the median origin delta 4.795", got)
 	}
@@ -89,7 +89,7 @@ func TestMonoAdvanceUsesMedianOriginDelta(t *testing.T) {
 func TestMonoAdvanceFallsBackToLooseWidth(t *testing.T) {
 	// One glyph (or a space between origins) gives no origin delta, so the
 	// loose box width is the next signal.
-	got := monoAdvance([]float64{72}, []float64{4.8}, 7.98)
+	got := monoAdvance(nil, []float64{4.8}, 7.98)
 	if math.Abs(got-4.8) > 1e-6 {
 		t.Errorf("advance = %v, want 4.8 from loose width", got)
 	}
@@ -238,6 +238,39 @@ func TestLoadPageMetricsFailsClosed(t *testing.T) {
 				t.Errorf("text page closed %d times, want at most 1", tc.api.closed)
 			}
 		})
+	}
+}
+
+func TestLineCarriesGlyphMetrics(t *testing.T) {
+	chars := []*responses.GetPageTextStructuredChar{
+		char("a", 10, 100, 15, 110),
+		char("b", 15, 100, 20, 110),
+	}
+	for _, c := range chars {
+		c.FontInformation = &responses.FontInformation{
+			RenderedSize: 10,
+			Name:         "CourierStd",
+			Flags:        0x80004,
+		}
+	}
+	metrics := []charMetrics{
+		{originX: 10, originY: 100, loose: idm.Rect{X0: 10, Y0: 100, X1: 15, Y1: 110}, fontName: "CourierStd", renderedSize: 10, mono: true},
+		{originX: 15, originY: 100, loose: idm.Rect{X0: 15, Y0: 100, X1: 20, Y1: 110}, fontName: "CourierStd", renderedSize: 10, mono: true},
+	}
+
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1", len(lines))
+	}
+	l := lines[0]
+	if !l.mono {
+		t.Error("line.mono = false, want true")
+	}
+	if l.emSize != 10 {
+		t.Errorf("line.emSize = %v, want 10", l.emSize)
+	}
+	if l.advance != 5 {
+		t.Errorf("line.advance = %v, want 5", l.advance)
 	}
 }
 

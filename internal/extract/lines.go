@@ -16,6 +16,11 @@ type line struct {
 	box        idm.Rect
 	fontSize   float64
 	confidence float64
+	// mono, emSize and advance come from the page's glyph metrics. They stay
+	// zero when the page has no metrics, leaving the ink-only path unchanged.
+	mono    bool
+	emSize  float64
+	advance float64
 	// words are the line's word boxes, in order. They are what table detection
 	// and footnote finding need; the line text is a convenience for readers.
 	words []word
@@ -31,6 +36,7 @@ type styledPiece struct {
 	text  string
 	box   idm.Rect
 	super bool
+	mono  bool
 }
 
 type word struct {
@@ -38,10 +44,12 @@ type word struct {
 	box  idm.Rect
 }
 
-// piece is one character with its box.
+// piece is one character with its box and, when the page carries them, its
+// glyph metrics.
 type piece struct {
-	text string
-	box  idm.Rect
+	text    string
+	box     idm.Rect
+	metrics *charMetrics
 }
 
 // buildLines groups characters into lines.
@@ -63,8 +71,10 @@ func buildLines(chars []*responses.GetPageTextStructuredChar) []line {
 // metrics, aligned by index with chars. A nil or short metrics slice keeps
 // the ink-geometry path exactly as it was.
 func buildLinesWithMetrics(chars []*responses.GetPageTextStructuredChar, metrics []charMetrics) []line {
-	_ = metrics
-	runs, sawNewline := splitRuns(chars)
+	if len(metrics) != len(chars) {
+		metrics = nil
+	}
+	runs, sawNewline := splitRuns(chars, metrics)
 	if len(runs) == 0 {
 		return nil
 	}
@@ -80,15 +90,17 @@ func buildLinesWithMetrics(chars []*responses.GetPageTextStructuredChar, metrics
 	return lines
 }
 
-// splitRuns divides the character stream at newline markers.
-func splitRuns(chars []*responses.GetPageTextStructuredChar) ([][]piece, bool) {
+// splitRuns divides the character stream at newline markers. metrics is nil or
+// the same length as chars; an accepted character keeps the pointer to its
+// own index so later steps can read its font and origin.
+func splitRuns(chars []*responses.GetPageTextStructuredChar, metrics []charMetrics) ([][]piece, bool) {
 	var (
 		runs       [][]piece
 		current    []piece
 		sawNewline bool
 	)
 
-	for _, c := range chars {
+	for i, c := range chars {
 		if c == nil || c.Text == "" {
 			continue
 		}
@@ -105,7 +117,11 @@ func splitRuns(chars []*responses.GetPageTextStructuredChar) ([][]piece, bool) {
 		if !box.Valid() {
 			continue
 		}
-		current = append(current, piece{text: c.Text, box: box})
+		p := piece{text: c.Text, box: box}
+		if metrics != nil {
+			p.metrics = &metrics[i]
+		}
+		current = append(current, p)
 	}
 
 	if len(current) > 0 {
@@ -225,10 +241,21 @@ func joinPieces(pieces []piece) line {
 	size := capHeight(pieces, box)
 	baseline, _ := baselineOf(pieces)
 	super := pieceStyles(pieces, size, baseline)
+	emSize := lineEmSize(pieces, size)
+	mono := lineMono(pieces)
+	advance := 0.0
+	if mono {
+		advance = lineAdvance(pieces, emSize)
+	}
 
 	styled := make([]styledPiece, len(pieces))
 	for i, p := range pieces {
-		styled[i] = styledPiece{text: p.text, box: p.box, super: super[i]}
+		styled[i] = styledPiece{
+			text:  p.text,
+			box:   p.box,
+			super: super[i],
+			mono:  p.metrics != nil && p.metrics.mono,
+		}
 	}
 
 	return line{
@@ -236,9 +263,75 @@ func joinPieces(pieces []piece) line {
 		box:        box,
 		fontSize:   size,
 		confidence: 1,
+		mono:       mono,
+		emSize:     emSize,
+		advance:    advance,
 		words:      wordBoxes(pieces),
 		styled:     styled,
 	}
+}
+
+// piecesBox is the union of the pieces' ink boxes.
+func piecesBox(pieces []piece) idm.Rect {
+	if len(pieces) == 0 {
+		return idm.Rect{}
+	}
+	box := pieces[0].box
+	for _, p := range pieces[1:] {
+		box = union(box, p.box)
+	}
+	return box
+}
+
+// lineEmSize is the line's trusted rendered em size, or 0 when the line has no
+// metrics or the rendered size is implausible next to the cap height.
+func lineEmSize(pieces []piece, capHeight float64) float64 {
+	samples := make([]float64, 0, len(pieces))
+	for _, p := range pieces {
+		if p.metrics == nil || isSpace(p.text) {
+			continue
+		}
+		samples = append(samples, p.metrics.renderedSize)
+	}
+	return trustedEmSize(samples, capHeight)
+}
+
+// lineMono reports whether every non-space character of the line is set in a
+// monospace font. A line of spaces alone is not mono.
+func lineMono(pieces []piece) bool {
+	saw := false
+	for _, p := range pieces {
+		if isSpace(p.text) {
+			continue
+		}
+		if p.metrics == nil || !p.metrics.mono {
+			return false
+		}
+		saw = true
+	}
+	return saw
+}
+
+// lineAdvance estimates a monospace line's fixed advance from the origins of
+// adjacent non-space glyphs, falling back to the loose box width and 0.6em.
+func lineAdvance(pieces []piece, emSize float64) float64 {
+	if !lineMono(pieces) {
+		return 0
+	}
+	var deltas, widths []float64
+	for i, p := range pieces {
+		if isSpace(p.text) || p.metrics == nil {
+			continue
+		}
+		widths = append(widths, p.metrics.loose.Width())
+		if i == 0 || isSpace(pieces[i-1].text) || pieces[i-1].metrics == nil {
+			continue
+		}
+		if d := p.metrics.originX - pieces[i-1].metrics.originX; d > 0 && !math.IsNaN(d) && !math.IsInf(d, 0) {
+			deltas = append(deltas, d)
+		}
+	}
+	return monoAdvance(deltas, widths, emSize)
 }
 
 // withWordBreaks makes the gap rule explicit: a break is a space piece between

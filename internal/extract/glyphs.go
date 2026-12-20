@@ -148,13 +148,7 @@ func trustedEmSize(samples []float64, capHeight float64) float64 {
 	if capHeight <= 0 {
 		return 0
 	}
-	valid := make([]float64, 0, len(samples))
-	for _, v := range samples {
-		if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			valid = append(valid, v)
-		}
-	}
-	em := median(valid)
+	em := medianPositive(samples)
 	if em <= 0 {
 		return 0
 	}
@@ -162,6 +156,18 @@ func trustedEmSize(samples []float64, capHeight float64) float64 {
 		return 0
 	}
 	return em
+}
+
+// medianPositive returns the median of the positive, finite samples. Non-positive
+// values (a missing measurement) must not pull the median down.
+func medianPositive(samples []float64) float64 {
+	valid := make([]float64, 0, len(samples))
+	for _, v := range samples {
+		if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			valid = append(valid, v)
+		}
+	}
+	return median(valid)
 }
 
 // median returns the middle value of the finite positive values in samples,
@@ -183,30 +189,16 @@ func median(samples []float64) float64 {
 
 // monoAdvance estimates the fixed character advance of a monospace line.
 //
-// Consecutive origins give the true advance and ignore the glyph's ink shape;
-// the loose box width is the next best signal; a typical monospace face is
-// 0.6em, which is the last resort.
-func monoAdvance(origins, widths []float64, emSize float64) float64 {
-	var deltas []float64
-	for i := 1; i < len(origins); i++ {
-		if d := origins[i] - origins[i-1]; d > 0 && !math.IsNaN(d) && !math.IsInf(d, 0) {
-			deltas = append(deltas, d)
-		}
-	}
-	if adv := median(deltas); adv > 0 {
+// Origin deltas give the true advance and ignore the glyph's ink shape; the
+// loose box width is the next best signal; a typical monospace face is 0.6em,
+// which is the last resort.
+func monoAdvance(deltas, widths []float64, emSize float64) float64 {
+	if adv := medianPositive(deltas); adv > 0 {
 		return adv
 	}
-
-	var validWidths []float64
-	for _, w := range widths {
-		if w > 0 && !math.IsNaN(w) && !math.IsInf(w, 0) {
-			validWidths = append(validWidths, w)
-		}
-	}
-	if adv := median(validWidths); adv > 0 {
+	if adv := medianPositive(widths); adv > 0 {
 		return adv
 	}
-
 	if emSize > 0 {
 		return 0.6 * emSize
 	}
