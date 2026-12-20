@@ -1075,14 +1075,39 @@ func escape(s string) string {
 }
 
 // escapeCode makes verbatim code safe for XHTML while preserving its bytes:
-// only the characters that can start markup are escaped, so indentation,
-// quotes and line breaks pass through literally.
+// only markup characters are escaped, newlines and tabs stay literal, carriage
+// returns are emitted as character references, and XML-illegal runes become
+// U+FFFD so the finished chapter is parseable.
 func escapeCode(s string) string {
-	return codeEscaper.Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '&':
+			b.WriteString("&amp;")
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '\r':
+			b.WriteString("&#xD;")
+		case '\n', '\t':
+			b.WriteRune(r)
+		default:
+			if xmlChar(r) {
+				b.WriteRune(r)
+			} else {
+				b.WriteRune('\uFFFD')
+			}
+		}
+	}
+	return b.String()
 }
 
-var codeEscaper = strings.NewReplacer(
-	"&", "&amp;",
-	"<", "&lt;",
-	">", "&gt;",
-)
+// xmlChar reports whether r is allowed by XML 1.0's Char production.
+func xmlChar(r rune) bool {
+	return r == '\t' || r == '\n' || r == '\r' ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
+}
