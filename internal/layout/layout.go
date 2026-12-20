@@ -35,14 +35,17 @@ func Apply(doc idm.Document) idm.Document {
 		byPage[b.Page-1] = append(byPage[b.Page-1], b)
 	}
 
+	// Mark furniture before joining leaders: a running head that shares a
+	// page with dot leaders would otherwise be merged into the leader row, and
+	// joinRow refuses to merge furniture.
+	markFurniture(byPage, doc.Pages, doc.Outline)
+
 	// Dot leaders arrive as separate text runs, one per dot. Joining them
-	// before anything else keeps a table of contents a table of contents
-	// instead of one paragraph per dot.
+	// keeps a table of contents a table of contents instead of one paragraph
+	// per dot.
 	for i := range byPage {
 		byPage[i] = joinLeaderRuns(byPage[i])
 	}
-
-	markFurniture(byPage, doc.Pages, doc.Outline)
 
 	for i := range byPage {
 		byPage[i] = orderPage(byPage[i], doc.Pages[i])

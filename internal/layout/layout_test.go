@@ -825,6 +825,40 @@ func TestRomanFoliosInBottomBandAreRemoved(t *testing.T) {
 	}
 }
 
+func TestFurnitureIsMarkedBeforeLeaderRowsJoin(t *testing.T) {
+	// Pages with dot leaders must not merge their running head blocks into a
+	// row before furniture is marked: "CHAPTER 2" and the book title share a
+	// baseline and sit close enough for joinRow to combine them.
+	var blocks []idm.Block
+	for p := 1; p <= 3; p++ {
+		blocks = append(blocks,
+			block("CHAPTER 2", p, 100, 800, 160, 810),
+			block("Working with text data", p, 168, 800, 300, 810),
+			block("Body text.", p, 72, 600, 520, 612),
+		)
+	}
+	blocks = append(blocks,
+		block(".", 1, 100, 500, 102, 501),
+		block(".", 1, 108, 500, 110, 501),
+		block(". 12", 1, 116, 500, 140, 508),
+	)
+
+	out := Apply(document(3, blocks...))
+
+	headers := map[string]int{}
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindHeader {
+			headers[b.Text]++
+		}
+		if b.Page == 1 && (strings.Contains(b.Text, "CHAPTER 2 Working") || strings.Contains(b.Text, "Working with text data CHAPTER")) {
+			t.Errorf("running head was merged into a row: %q", b.Text)
+		}
+	}
+	if headers["CHAPTER 2"] != 3 || headers["Working with text data"] != 3 {
+		t.Errorf("headers = %v, want 3 of each running head", headers)
+	}
+}
+
 func TestShortSlideDeckRepeatedTitlesBehaveAsBefore(t *testing.T) {
 	// Under three pages the furniture pass has always returned early; a
 	// two-slide deck's repeated title must stay even with an outline entry.
