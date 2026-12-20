@@ -115,8 +115,13 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 func pagePitch(blocks []idm.Block) map[int]float64 {
 	samples := make(map[int][]float64, 32)
 	byPage := make(map[int]idm.Block, 32)
+	pagesWithCode := make(map[int]bool, 32)
 
 	for _, b := range blocks {
+		if b.Kind == idm.KindCode {
+			pagesWithCode[b.Page] = true
+			continue
+		}
 		if b.Kind != idm.KindParagraph || b.Text == "" {
 			continue
 		}
@@ -136,7 +141,10 @@ func pagePitch(blocks []idm.Block) map[int]float64 {
 
 	out := make(map[int]float64, len(samples))
 	for page, values := range samples {
-		if len(values) < 3 {
+		if pagesWithCode[page] || len(values) < 3 {
+			// Code interrupts the prose flow, so paragraph gaps across a
+			// listing look like loose leading. Fall back to the default
+			// 2.2x line-height limit on those pages instead of raising it.
 			continue
 		}
 		out[page] = medianFloat(values)
