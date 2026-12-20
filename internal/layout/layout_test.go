@@ -299,7 +299,9 @@ func pageNumberText(n int) string {
 
 func TestRightAlignedDatesStayWithTheirEntries(t *testing.T) {
 	// A résumé: one column of entries with a narrow, right-aligned date strip.
-	// The dates must not be swept to the end of the page as a second column.
+	// The dates must not be swept to the end of the page as a second column:
+	// each reads with its own entry, after the employer, as it does when the
+	// date is split into two blocks (TestAMarginStripReadsWithTheHeaderNotAfterTheBody).
 	doc := document(1,
 		block("Software Engineer", 1, 40, 700, 340, 712),
 		block("Sep 2020 – Jan 2022", 1, 480, 700, 555, 712),
@@ -312,10 +314,9 @@ func TestRightAlignedDatesStayWithTheirEntries(t *testing.T) {
 
 	got := texts(Apply(doc).Blocks)
 	want := []string{
-		"Software Engineer", "Sep 2020 – Jan 2022",
-		"LKLoop", "Developed plugins",
-		"IT Consultant", "Aug 2020 – Apr 2022",
-		"Cortex Institute",
+		"Software Engineer", "LKLoop", "Sep 2020 – Jan 2022",
+		"Developed plugins",
+		"IT Consultant", "Cortex Institute", "Aug 2020 – Apr 2022",
 	}
 
 	if !reflect.DeepEqual(got, want) {
