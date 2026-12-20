@@ -12,7 +12,21 @@ import (
 // whitespace so that "1984", "3D Printing" and a bare "2.2" are not treated
 // as numbers, and a letter only counts when a dotted number follows it, so
 // "A Tale" keeps its article.
-var sectionNumber = regexp.MustCompile(`^(\d+|[A-Za-z]\.\d+)(\.\d+)*\.?\s+`)
+var sectionNumber = regexp.MustCompile(`^` + sectionNumberGrammar + `\s+`)
+
+// bareSectionNumber is a section number standing alone: the number piece of a
+// heading whose title was extracted as a separate block.
+var bareSectionNumber = regexp.MustCompile(`^` + sectionNumberGrammar + `$`)
+
+// sectionNumberGrammar is the shared shape of a section number: "2", "2.2",
+// "3.6.1.", "A.2". A letter needs a dotted number after it.
+const sectionNumberGrammar = `(\d+|[A-Za-z]\.\d+)(\.\d+)*\.?`
+
+// IsSectionNumber reports whether s, trimmed, is only a section number, such as
+// "2.2", "3.6.1." or "A.2".
+func IsSectionNumber(s string) bool {
+	return bareSectionNumber.MatchString(strings.TrimSpace(s))
+}
 
 // NormalizeTitle lowercases, applies NFC and collapses whitespace runs to one
 // space, trimmed.

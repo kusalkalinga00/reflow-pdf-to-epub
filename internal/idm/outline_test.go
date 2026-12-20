@@ -50,6 +50,17 @@ func TestStripSectionNumber(t *testing.T) {
 	}
 }
 
+func TestIsSectionNumber(t *testing.T) {
+	for in, want := range map[string]bool{
+		"2.2": true, "3.6.1.": true, " 7 ": true, "A.2": true, "d.1.3": true,
+		"A": false, "A.": false, "1984 AD": false, "3D": false, "2.2 Tokenizing text": false, "": false,
+	} {
+		if got := IsSectionNumber(in); got != want {
+			t.Errorf("IsSectionNumber(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestTitleMatches(t *testing.T) {
 	tests := []struct {
 		name  string
