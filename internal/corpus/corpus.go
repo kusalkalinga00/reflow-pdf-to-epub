@@ -3,6 +3,7 @@ package corpus
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ocr"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/score"
 )
 
 // Thresholds a case must meet to pass. They are deliberately strict: the
@@ -71,11 +73,45 @@ type Result struct {
 	Reference bool `json:"reference,omitempty"`
 	Pages     int  `json:"pages,omitempty"`
 
+	// Quality is the conversion's measured verdict: score, tier and issues.
+	Quality score.Report `json:"quality"`
+
 	Pass    bool   `json:"pass"`
 	Failure string `json:"failure,omitempty"`
 	Err     string `json:"error,omitempty"`
 
-	Duration time.Duration `json:"durationMs"`
+	// Duration is how long the case took. JSON carries it as whole
+	// milliseconds under durationMs; MarshalJSON does the conversion.
+	Duration time.Duration `json:"-"`
+}
+
+// MarshalJSON writes durationMs as integer milliseconds. time.Duration's own
+// encoding is nanoseconds, which made a two-second conversion read as
+// 2000000000 in every report.
+func (r Result) MarshalJSON() ([]byte, error) {
+	type alias Result
+	return json.Marshal(struct {
+		alias
+		DurationMs int64 `json:"durationMs"`
+	}{
+		alias:      alias(r),
+		DurationMs: r.Duration.Milliseconds(),
+	})
+}
+
+// UnmarshalJSON reads durationMs back as a Duration so a report can be loaded
+// and compared without knowing the wire unit.
+func (r *Result) UnmarshalJSON(data []byte) error {
+	type alias Result
+	wire := struct {
+		*alias
+		DurationMs int64 `json:"durationMs"`
+	}{alias: (*alias)(r)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	r.Duration = time.Duration(wire.DurationMs) * time.Millisecond
+	return nil
 }
 
 // Run converts every case and scores it. One PDFium pool is shared for the
@@ -113,6 +149,7 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 	res.Text = text
 	res.ChapterTitles = chapters
 	res.Pages = out.Pages
+	res.Quality = out.Quality
 
 	if c.WantError != nil {
 		res.ExpectedError = true

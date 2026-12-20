@@ -1,11 +1,14 @@
 package corpus_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/corpus"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/score"
 )
 
 // TestSyntheticCorpusPasses is the regression gate. Every case in the built-in
@@ -94,6 +97,56 @@ func TestCaseThresholdsOverrideTheDefaults(t *testing.T) {
 	lenient.MinCharRecall = 0.5
 	if results := corpus.Run([]corpus.Case{lenient}); !results[0].Pass {
 		t.Errorf("overridden thresholds still failed: %s", results[0].Failure)
+	}
+}
+
+func TestRunFillsQualityFromConversion(t *testing.T) {
+	results := corpus.Run([]corpus.Case{corpus.Synthetic()[0]})
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	r := results[0]
+	if r.Quality.Tier == "" || r.Quality.Score <= 0 {
+		t.Errorf("quality = %+v, want a measured verdict", r.Quality)
+	}
+	if r.Quality.Signals.Pages != r.Pages {
+		t.Errorf("quality pages = %d, result pages = %d", r.Quality.Signals.Pages, r.Pages)
+	}
+}
+
+func TestResultDurationSerialisesAsMilliseconds(t *testing.T) {
+	r := corpus.Result{
+		Name:     "book",
+		Pass:     true,
+		Quality:  score.Report{Score: 98, Tier: score.TierStructured},
+		Duration: 1500 * time.Millisecond,
+	}
+
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("Unmarshal raw: %v", err)
+	}
+	if got := string(raw["durationMs"]); got != "1500" {
+		t.Errorf("durationMs = %s, want 1500 (milliseconds)", got)
+	}
+	if !json.Valid(raw["quality"]) {
+		t.Errorf("quality is missing or invalid: %s", raw["quality"])
+	}
+
+	var round corpus.Result
+	if err := json.Unmarshal(data, &round); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if round.Duration != 1500*time.Millisecond {
+		t.Errorf("round-trip duration = %v, want 1.5s", round.Duration)
+	}
+	if round.Quality.Score != 98 || round.Quality.Tier != score.TierStructured {
+		t.Errorf("round-trip quality = %+v", round.Quality)
 	}
 }
 
