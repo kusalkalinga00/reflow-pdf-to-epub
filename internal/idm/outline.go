@@ -32,14 +32,14 @@ func StripSectionNumber(s string) string {
 }
 
 // TitleMatches reports NormalizeTitle equality of text and title, comparing
-// with and without StripSectionNumber applied to either side.
+// with and without StripSectionNumber applied to either side. Empty text or
+// title never matches, and differently numbered sections do not match.
 func TitleMatches(text, title string) bool {
 	a, b := NormalizeTitle(text), NormalizeTitle(title)
-	if a == b {
-		return true
+	if a == "" || b == "" {
+		return false
 	}
-	strippedA, strippedB := NormalizeTitle(StripSectionNumber(text)), NormalizeTitle(StripSectionNumber(title))
-	return a == strippedB || strippedA == b || strippedA == strippedB
+	return a == b || StripSectionNumber(a) == b || a == StripSectionNumber(b)
 }
 
 // InHeadingWindow reports whether a line whose top edge is y1 (PDF user space,

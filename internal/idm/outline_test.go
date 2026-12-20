@@ -65,6 +65,14 @@ func TestTitleMatches(t *testing.T) {
 		{name: "bare number does not match a different one", text: "2.2", title: "3.3", want: false},
 		{name: "inner and trailing whitespace", text: "Tokenizing\t text  ", title: " tokenizing text", want: true},
 		{name: "NFC and NFD are equal", text: "Cafe\u0301", title: "caf\u00e9", want: true},
+		{name: "leading space before section number", text: " 2.2 Foo", title: "Foo", want: true},
+		{name: "leading tab before section number", text: "\t2.2 Foo", title: "Foo", want: true},
+		{name: "NBSP after section number", text: "2.2\u00a0Foo", title: "Foo", want: true},
+		{name: "differently numbered sections do not match", text: "1 Foo", title: "2 Foo", want: false},
+		{name: "empty text does not match", text: "", title: "", want: false},
+		{name: "empty text does not match a title", text: "", title: "2.2 Foo", want: false},
+		{name: "bare number does not match a numbered title", text: "2.2", title: "2.2 Foo", want: false},
+		{name: "unnumbered text matches a numbered title", text: "Foo", title: "2.2 Foo", want: true},
 	}
 
 	for _, tt := range tests {
