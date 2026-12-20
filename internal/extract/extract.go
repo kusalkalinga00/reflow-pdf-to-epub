@@ -202,14 +202,16 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 	}
 
 	text, err := e.instance.GetPageTextStructured(&requests.GetPageTextStructured{
-		Page: page,
-		Mode: requests.GetPageTextStructuredModeChars,
+		Page:                   page,
+		Mode:                   requests.GetPageTextStructuredModeChars,
+		CollectFontInformation: true,
 	})
 	if err != nil {
 		return idm.Page{}, nil, nil, fmt.Errorf("page text: %w", err)
 	}
 
-	lines := buildLines(text.Chars)
+	metrics := loadPageMetrics(e.instance, page, text.Chars)
+	lines := buildLinesWithMetrics(text.Chars, metrics)
 	provenance := idm.ProvenanceDigital
 
 	if e.opts.Rules != nil {
@@ -1057,9 +1059,10 @@ func (e *PDFium) metadata(doc references.FPDF_DOCUMENT) idm.Metadata {
 
 // lineSpans builds a line's inline runs from its styled characters.
 //
-// A run breaks where the style changes: raised text starts a superscript, and a
-// link's rectangle starts a link. The characters are copied as they are, so a
-// run can split a word without moving a space — "wand1" stays "wand" + "1".
+// A run breaks where the style changes: raised text starts a superscript, a
+// monospace glyph starts a mono run, and a link's rectangle starts a link. The
+// characters are copied as they are, so a run can split a word without moving
+// a space — "wand1" stays "wand" + "1".
 func lineSpans(styled []styledPiece, links []idm.Link) []idm.Span {
 	if len(styled) == 0 {
 		return nil
@@ -1082,22 +1085,38 @@ func lineSpans(styled []styledPiece, links []idm.Link) []idm.Span {
 
 	for _, p := range styled {
 		href := hrefAt(p.box, links)
-		if open && (cur.Super != p.super || cur.Href != href) {
+		if open && (cur.Super != p.super || cur.Href != href || cur.Mono != p.mono) {
 			flush()
 		}
 		cur.Super = p.super
 		cur.Href = href
+		cur.Mono = p.mono
 		cur.Text += p.text
 		open = true
 	}
 	flush()
 
 	for _, span := range spans {
-		if span.Super || span.Href != "" {
+		if span.Super || span.Href != "" || span.Mono {
 			return spans
 		}
 	}
 	return nil
+}
+
+// onlyMonoSpans reports whether the spans carry nothing but the mono flag. A
+// wholly mono block already says that in Block.Mono, so these spans are noise;
+// any super or link still forces the span list.
+func onlyMonoSpans(spans []idm.Span) bool {
+	if len(spans) == 0 {
+		return false
+	}
+	for _, span := range spans {
+		if span.Super || span.Href != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // hrefAt is the target of the smallest link whose rectangle holds a glyph.
@@ -1162,19 +1181,28 @@ func blocksFromLines(lines []line, page int, links []idm.Link) []idm.Block {
 		}
 
 		// OCR lines carry whole-line text without per-word boxes; digital
-		// lines carry words. Both must produce their own text.
+		// lines carry words. Both must produce their own text. A mono line
+		// keeps the exact interior spacing in l.text, which joining words
+		// with single spaces would destroy.
 		text := l.text
-		if len(words) > 0 {
+		if len(words) > 0 && !l.mono {
 			text = strings.Join(wordTexts(l.words), " ")
 		}
 
 		spans := lineSpans(l.styled, links)
+		if l.mono && onlyMonoSpans(spans) {
+			spans = nil
+		}
 		if joinedSpans(spans) != text {
 			// Styling that cannot reconstruct the text exactly is dropped:
 			// the text is authoritative and a mismatch fails validation.
 			spans = nil
 		}
 
+		advance := 0.0
+		if l.mono {
+			advance = l.advance
+		}
 		blocks = append(blocks, idm.Block{
 			Kind:       idm.KindParagraph,
 			Text:       text,
@@ -1182,6 +1210,9 @@ func blocksFromLines(lines []line, page int, links []idm.Link) []idm.Block {
 			BBox:       l.box,
 			Confidence: l.confidence,
 			FontSize:   l.fontSize,
+			Mono:       l.mono,
+			EmSize:     l.emSize,
+			Advance:    advance,
 			Words:      words,
 			Spans:      spans,
 		})
