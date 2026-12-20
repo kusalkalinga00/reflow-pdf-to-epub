@@ -131,23 +131,36 @@ func splitRuns(chars []*responses.GetPageTextStructuredChar, metrics []charMetri
 }
 
 // splitRunByGap separates columns that PDFium reports as one line. A justified
-// word space is a few points; a gutter is tens of points.
+// word space is a few points; a gutter is tens of points. With a trusted em
+// size the threshold is two ems, because ink height varies with the glyphs a
+// line happens to contain.
 func splitRunByGap(run []piece) []line {
 	var (
 		lines []line
 		start int
 	)
+	emSize := lineEmSize(run, capHeight(run, piecesBox(run)))
 
 	for i := 1; i < len(run); i++ {
 		gap := run[i-1].box.HorizontalGap(run[i].box)
 		height := math.Max(run[i-1].box.Height(), run[i].box.Height())
-		if height > 0 && gap > 2*height {
+		if gapSplits(gap, height, emSize) {
 			lines = appendLine(lines, joinPieces(run[start:i]))
 			start = i
 		}
 	}
 
 	return appendLine(lines, joinPieces(run[start:]))
+}
+
+// gapSplits reports whether a horizontal gap separates columns rather than
+// glyphs of one line. Metrics, when trusted, replace the ink-height threshold
+// with a single em-size threshold; otherwise the old rule stays.
+func gapSplits(gap, height, emSize float64) bool {
+	if emSize > 0 {
+		return gap > 2*emSize
+	}
+	return height > 0 && gap > 2*height
 }
 
 // clusterByBaseline groups characters by their baseline. It is the fallback for
@@ -161,6 +174,7 @@ func clusterByBaseline(pieces []piece) []line {
 		lines []line
 		cur   []piece
 	)
+	emSize := lineEmSize(pieces, capHeight(pieces, piecesBox(pieces)))
 
 	for _, p := range pieces {
 		if len(cur) == 0 {
@@ -174,7 +188,7 @@ func clusterByBaseline(pieces []piece) []line {
 		// The window is generous because a closing quote sits most of a line
 		// height above the baseline while a descender sits below it.
 		sameBaseline := math.Abs(p.box.Y0-last.box.Y0) <= 0.8*height
-		smallGap := height <= 0 || p.box.HorizontalGap(last.box) <= 2*height
+		smallGap := !gapSplits(p.box.HorizontalGap(last.box), height, emSize)
 
 		if sameBaseline && smallGap {
 			cur = append(cur, p)
@@ -204,44 +218,34 @@ func flatten(runs [][]piece) []piece {
 // joinPieces assembles a line's characters and inserts the spaces a PDF relies
 // on positioning to show instead of space glyphs.
 func joinPieces(pieces []piece) line {
-	pieces = withWordBreaks(pieces)
+	if len(pieces) == 0 {
+		return line{}
+	}
+	rawBox := piecesBox(pieces)
+	size := capHeight(pieces, rawBox)
+	emSize := lineEmSize(pieces, size)
+	pieces = withWordBreaks(pieces, emSize)
 	if len(pieces) == 0 {
 		return line{}
 	}
 
-	height := 0.0
-	for _, p := range pieces {
-		if h := p.box.Height(); h > height {
-			height = h
-		}
-	}
-
 	box := pieces[0].box
-	var (
-		b        strings.Builder
-		lastByte byte
-	)
+	var b strings.Builder
 
 	for i, p := range pieces {
 		if i > 0 {
 			box = union(box, p.box)
 		}
 		b.WriteString(p.text)
-		if p.text != "" {
-			lastByte = p.text[len(p.text)-1]
-		}
 	}
-	_ = lastByte
 
 	text := strings.Join(strings.Fields(b.String()), " ")
 	if text == "" {
 		return line{}
 	}
 
-	size := capHeight(pieces, box)
 	baseline, _ := baselineOf(pieces)
 	super := pieceStyles(pieces, size, baseline)
-	emSize := lineEmSize(pieces, size)
 	mono := lineMono(pieces)
 	advance := 0.0
 	if mono {
@@ -338,20 +342,46 @@ func lineAdvance(pieces []piece, emSize float64) float64 {
 // the two characters it separates. Real space glyphs are kept; synthetic ones
 // are inserted at the same gaps that once produced a space in the text, so the
 // word list and the line text are built from one sequence.
-func withWordBreaks(pieces []piece) []piece {
+func withWordBreaks(pieces []piece, emSize float64) []piece {
+	if emSize > 0 {
+		return splitWordsWithMetrics(pieces, emSize)
+	}
 	return splitWords(pieces)
 }
 
 // splitWords inserts synthetic word breaks at the gaps that already produced a
-// space in the line text, so the word list matches the text exactly.
+// space in the line text, so the word list matches the text exactly. This is
+// the ink-only rule, used when a page has no trusted metrics.
 func splitWords(pieces []piece) []piece {
+	return splitWordsBy(pieces, func(prev, p piece) bool {
+		gap := prev.box.HorizontalGap(p.box)
+		height := math.Max(prev.box.Height(), p.box.Height())
+		return height > 0 && gap > 0.5*height
+	})
+}
+
+// splitWordsWithMetrics uses each glyph's origin and loose box instead of its
+// ink: a narrow '.' in Courier still occupies a full advance, so it must not
+// be pushed away from its neighbours by its small ink box.
+func splitWordsWithMetrics(pieces []piece, emSize float64) []piece {
+	return splitWordsBy(pieces, func(prev, p piece) bool {
+		if prev.metrics == nil || p.metrics == nil {
+			gap := prev.box.HorizontalGap(p.box)
+			height := math.Max(prev.box.Height(), p.box.Height())
+			return height > 0 && gap > 0.5*height
+		}
+		return p.metrics.originX-prev.metrics.loose.X1 > 0.25*emSize
+	})
+}
+
+// splitWordsBy inserts a synthetic space between adjacent non-space pieces
+// whenever the gap rule says the two belong to separate words.
+func splitWordsBy(pieces []piece, breaks func(prev, p piece) bool) []piece {
 	out := make([]piece, 0, len(pieces))
 	for i, p := range pieces {
 		if i > 0 {
 			prev := pieces[i-1]
-			gap := prev.box.HorizontalGap(p.box)
-			height := math.Max(prev.box.Height(), p.box.Height())
-			if height > 0 && gap > 0.5*height && !isSpace(prev.text) {
+			if !isSpace(prev.text) && !isSpace(p.text) && breaks(prev, p) {
 				out = append(out, piece{text: " ", box: idm.Rect{
 					X0: prev.box.X1, Y0: p.box.Y0, X1: p.box.X0, Y1: p.box.Y1,
 				}})

@@ -37,6 +37,44 @@ func run(text string, left, bottom, size float64) []*responses.GetPageTextStruct
 	return out
 }
 
+// placedRun builds aligned structured chars and glyph metrics for a segment
+// of text. Ink height and rendered size are separate so tests can reproduce
+// real PDFs where cap height is well below the em size.
+func placedRun(text string, left, bottom, inkHeight, rendered, advance float64, font string, flags int) ([]*responses.GetPageTextStructuredChar, []charMetrics) {
+	runes := []rune(text)
+	chars := make([]*responses.GetPageTextStructuredChar, 0, len(runes))
+	metrics := make([]charMetrics, 0, len(runes))
+	x := left
+	for _, r := range runes {
+		inkWidth := advance * 0.8
+		if r == ' ' {
+			inkWidth = advance * 0.3
+		}
+		c := char(string(r), x, bottom, x+inkWidth, bottom+inkHeight)
+		c.FontInformation = &responses.FontInformation{
+			Size:         rendered,
+			RenderedSize: rendered,
+			Name:         font,
+			Flags:        flags,
+		}
+		chars = append(chars, c)
+		metrics = append(metrics, charMetrics{
+			originX: x, originY: bottom,
+			loose:        idm.Rect{X0: x, Y0: bottom, X1: x + advance, Y1: bottom + inkHeight},
+			fontName:     font,
+			flags:        flags,
+			renderedSize: rendered,
+			mono:         isMonoFont(font, flags),
+		})
+		x += advance
+	}
+	return chars, metrics
+}
+
+func appendPlaced(baseChars []*responses.GetPageTextStructuredChar, baseMetrics []charMetrics, chars []*responses.GetPageTextStructuredChar, metrics []charMetrics) ([]*responses.GetPageTextStructuredChar, []charMetrics) {
+	return append(baseChars, chars...), append(baseMetrics, metrics...)
+}
+
 func TestBuildLinesSingleLine(t *testing.T) {
 	lines := buildLines(run("Hello from a PDF.", 17, 763, 10))
 
@@ -78,6 +116,67 @@ func TestBuildLinesSplitsOnColumnGutter(t *testing.T) {
 
 	if len(lines) != 2 {
 		t.Fatalf("got %d lines, want 2 (the gutter is not a word space): %+v", len(lines), lines)
+	}
+}
+
+func TestBuildLinesKeepsNumberAndTitleTogetherWithMetrics(t *testing.T) {
+	// "2.2" followed by a 19pt gap and "Tokenizing text". Ink height is 8.68pt
+	// (new Baskerville cap height), so the old 2*ink-height rule splits at 19pt;
+	// the rendered em size is 12.48pt, so 2*em is 24.96pt and the line stays.
+	c1, m1 := placedRun("2.2", 72, 700, 8.68, 12.48, 6.24, "NewBaskerville-Roman", 0x80004)
+	left := 72 + 3*6.24 + 19
+	c2, m2 := placedRun("Tokenizing text", left, 700, 8.68, 12.48, 6.24, "NewBaskerville-Roman", 0x80004)
+	c1, m1 = appendPlaced(c1, m1, c2, m2)
+
+	lines := buildLinesWithMetrics(c1, m1)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if want := "2.2 Tokenizing text"; lines[0].text != want {
+		t.Errorf("text = %q, want %q", lines[0].text, want)
+	}
+	if lines[0].emSize != 12.48 {
+		t.Errorf("emSize = %v, want 12.48", lines[0].emSize)
+	}
+
+	// Without metrics the old ink rule splits at the same gap.
+	if old := buildLines(c1); len(old) != 2 {
+		t.Fatalf("old path got %d lines, want 2 (proves metrics changed the split)", len(old))
+	}
+}
+
+func TestBuildLinesKeepsHyphensWithTinyInkTogether(t *testing.T) {
+	// A code line with tiny hyphens adjacent to letters: ink height of "-" is
+	// 0.5pt so the old 2*height rule splits "--"; with EmSize 7.98 the
+	// threshold is 15.96pt and the line stays whole.
+	font := &responses.FontInformation{Size: 7.98, RenderedSize: 7.98, Name: "CourierStd", Flags: 0x80004}
+	ink := func(r rune) (float64, float64) {
+		if r == '-' {
+			return 1.0, 0.5
+		}
+		return 3.5, 5.5
+	}
+	pieces := makeMetricLine("a--b", 100, 4.8, 7.98, ink, true)
+	chars := make([]*responses.GetPageTextStructuredChar, len(pieces))
+	metrics := make([]charMetrics, len(pieces))
+	for i, p := range pieces {
+		chars[i] = &responses.GetPageTextStructuredChar{
+			Text:            p.text,
+			PointPosition:   responses.CharPosition{Left: p.box.X0, Bottom: p.box.Y0, Right: p.box.X1, Top: p.box.Y1},
+			FontInformation: font,
+		}
+		metrics[i] = *p.metrics
+	}
+
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].text != "a--b" {
+		t.Errorf("text = %q, want %q", lines[0].text, "a--b")
+	}
+	if old := buildLines(chars); len(old) != 2 {
+		t.Errorf("old path got %d lines, want 2 (proves metrics changed the split)", len(old))
 	}
 }
 

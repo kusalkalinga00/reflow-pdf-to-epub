@@ -274,6 +274,117 @@ func TestLineCarriesGlyphMetrics(t *testing.T) {
 	}
 }
 
+// makeMetricLine lays out text with an ink box per glyph and loose boxes that
+// span the full monospace advance, the shape PDFium reports for Courier.
+func makeMetricLine(text string, startX, advance, rendered float64, ink func(rune) (float64, float64), mono bool) []piece {
+	runes := []rune(text)
+	metrics := make([]charMetrics, len(runes))
+	pieces := make([]piece, 0, len(runes))
+	x := startX
+	for i, r := range runes {
+		w, h := ink(r)
+		box := idm.Rect{X0: x, Y0: 100, X1: x + w, Y1: 100 + h}
+		metrics[i] = charMetrics{
+			originX: x, originY: 100,
+			loose:        idm.Rect{X0: x, Y0: 100, X1: x + advance, Y1: 100 + h},
+			fontName:     "CourierStd",
+			renderedSize: rendered,
+			mono:         mono,
+		}
+		pieces = append(pieces, piece{text: string(r), box: box, metrics: &metrics[i]})
+		x += advance
+	}
+	return pieces
+}
+
+func courierInk(r rune) (float64, float64) {
+	switch r {
+	case '.':
+		return 1.0, 1.0
+	case '-':
+		return 1.5, 0.5
+	default:
+		return 3.5, 5.5
+	}
+}
+
+func stripMetrics(pieces []piece) []piece {
+	out := make([]piece, len(pieces))
+	for i, p := range pieces {
+		p.metrics = nil
+		out[i] = p
+	}
+	return out
+}
+
+func TestWordBreakMetricsIgnoresThinPunctuation(t *testing.T) {
+	// In Courier every glyph advances 4.8pt, but '.' and '-' have narrow ink.
+	// The ink rule pushes spaces around them ("the-verdict . txt"); loose boxes
+	// show the glyphs are adjacent.
+	pieces := makeMetricLine("the-verdict.txt", 100, 4.8, 8, courierInk, true)
+
+	got := joinPieces(pieces)
+	if got.text != "the-verdict.txt" {
+		t.Errorf("text = %q, want %q", got.text, "the-verdict.txt")
+	}
+	if !got.mono || got.emSize != 8 {
+		t.Errorf("line metrics = mono %v em %v, want true 8", got.mono, got.emSize)
+	}
+	if got.advance < 4.79 || got.advance > 4.81 {
+		t.Errorf("advance = %v, want 4.8", got.advance)
+	}
+
+	old := joinPieces(stripMetrics(pieces))
+	if old.text == got.text {
+		t.Errorf("old ink rule produced %q too; test does not exercise the metrics path", old.text)
+	}
+}
+
+func TestWordBreakMetricsUsesEmScale(t *testing.T) {
+	// With emSize 8 the threshold is 2pt. A 1.5pt gap stays inside a word
+	// (even though the ink rule would split it); a 2.5pt or 6pt gap is a space.
+	tests := []struct {
+		name string
+		gap  float64
+		want string
+	}{
+		{name: "tight", gap: 1.5, want: "ab"},
+		{name: "over threshold", gap: 2.5, want: "a b"},
+		{name: "real word gap", gap: 6, want: "a b"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pieces := makeMetricLine("ab", 100, 4.8, 8, func(rune) (float64, float64) { return 3.5, 5.5 }, true)
+			pieces[1].box.X0 = 100 + 4.8 + tc.gap
+			pieces[1].box.X1 = pieces[1].box.X0 + 3.5
+			m := pieces[1].metrics
+			m.originX = pieces[1].box.X0
+			m.loose.X0 = m.originX
+			m.loose.X1 = m.originX + 4.8
+			if got := joinPieces(pieces).text; got != tc.want {
+				t.Errorf("text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWordBreakFallsBackToInkRuleWithoutTrustedEmSize(t *testing.T) {
+	// Metrics present but RenderedSize unusable (1pt in a plain build): the
+	// old ink-gap rule must apply, not a cap-height-scaled threshold.
+	pieces := makeMetricLine("the-verdict.txt", 100, 4.8, 1, courierInk, true)
+	got := joinPieces(pieces)
+	want := joinPieces(stripMetrics(pieces))
+	if got.text != want.text {
+		t.Errorf("text = %q, want old ink-rule text %q", got.text, want.text)
+	}
+	if got.emSize != 0 {
+		t.Errorf("emSize = %v, want 0 for untrusted rendered size", got.emSize)
+	}
+	if !got.mono {
+		t.Error("mono = false, want true from font name even with untrusted em size")
+	}
+}
+
 func TestMetricsFallbackMatchesOldOutput(t *testing.T) {
 	// A plain PDFium build fails the experimental loose-box call. The loader
 	// must yield no metrics and the lines must be identical to the old path.
