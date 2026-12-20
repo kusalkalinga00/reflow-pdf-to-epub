@@ -11,6 +11,7 @@ import (
 func BuildParagraphs(doc idm.Document) []Paragraph {
 	body := doc.Body()
 	paras := groupParagraphs(body, normalize.CollectHyphenEvidence(body))
+	paras = ApplyOutlineHeadings(paras, doc.Outline)
 	markFootnotes(paras, doc.Pages)
 	return paras
 }
