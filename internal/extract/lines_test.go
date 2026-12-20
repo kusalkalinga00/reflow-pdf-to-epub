@@ -503,6 +503,108 @@ func TestLineMarksAnOrdinalSuffix(t *testing.T) {
 	}
 }
 
+func styledAt(text string, x float64, mono, super bool) styledPiece {
+	return styledPiece{
+		text:  text,
+		box:   idm.Rect{X0: x, Y0: 700, X1: x + 5, Y1: 710},
+		super: super,
+		mono:  mono,
+	}
+}
+
+func TestLineSpansMarkAnInlineMonoRun(t *testing.T) {
+	styled := []styledPiece{
+		styledAt("c", 100, false, false),
+		styledAt("a", 105, false, false),
+		styledAt("l", 110, false, false),
+		styledAt("l", 115, false, false),
+		styledAt(" ", 120, false, false),
+		styledAt("f", 125, true, false),
+		styledAt("(", 130, true, false),
+		styledAt(")", 135, true, false),
+		styledAt(" ", 140, false, false),
+		styledAt("n", 145, false, false),
+		styledAt("o", 150, false, false),
+		styledAt("w", 155, false, false),
+	}
+
+	spans := lineSpans(styled, nil)
+	if got := joinedSpans(spans); got != "call f() now" {
+		t.Fatalf("spans describe %q, want %q", got, "call f() now")
+	}
+	if len(spans) != 3 {
+		t.Fatalf("spans = %+v, want 3 runs", spans)
+	}
+	if spans[0].Mono || !spans[1].Mono || spans[2].Mono {
+		t.Fatalf("mono flags = %v/%v/%v, want false/true/false", spans[0].Mono, spans[1].Mono, spans[2].Mono)
+	}
+	if spans[1].Text != "f()" {
+		t.Errorf("mono run = %q, want %q", spans[1].Text, "f()")
+	}
+}
+
+func TestLineSpansCombineMonoWithSuperAndLinks(t *testing.T) {
+	styled := []styledPiece{
+		styledAt("x", 100, true, false),
+		styledAt("2", 105, true, true),
+		styledAt(" ", 110, false, false),
+		styledAt("y", 115, false, false),
+	}
+	links := []idm.Link{{
+		Page: 1,
+		Rect: idm.Rect{X0: 99, Y0: 698, X1: 111, Y1: 712},
+		Href: "https://example.com/x2",
+	}}
+
+	spans := lineSpans(styled, links)
+	if got := joinedSpans(spans); got != "x2 y" {
+		t.Fatalf("spans describe %q, want %q", got, "x2 y")
+	}
+	if len(spans) != 3 {
+		t.Fatalf("spans = %+v, want 3 runs (x, superscript 2, y)", spans)
+	}
+	if !spans[0].Mono || spans[0].Href != "https://example.com/x2" {
+		t.Errorf("span[0] = %+v, want mono link", spans[0])
+	}
+	if !spans[1].Mono || !spans[1].Super || spans[1].Href != "https://example.com/x2" {
+		t.Errorf("span[1] = %+v, want mono superscript link", spans[1])
+	}
+	if spans[2].Mono || spans[2].Href != "" {
+		t.Errorf("span[2] = %+v, want plain prose", spans[2])
+	}
+}
+
+func TestMonoBlockKeepsSpansNilUntilLinksForceThem(t *testing.T) {
+	chars, metrics := placedRun("x = 1", 72, 700, 5.5, 7.98, 4.8, "CourierStd", 0x80004)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 || !lines[0].mono {
+		t.Fatalf("lines = %+v, want one mono line", lines)
+	}
+
+	plain := blocksFromLines(lines, 1, nil)
+	if plain[0].Spans != nil {
+		t.Errorf("mono-only spans emitted for a mono block: %+v", plain[0].Spans)
+	}
+
+	links := []idm.Link{{
+		Page: 1,
+		Rect: idm.Rect{X0: 68, Y0: 698, X1: 110, Y1: 712},
+		Href: "https://example.com/code",
+	}}
+	linked := blocksFromLines(lines, 1, links)
+	if len(linked[0].Spans) == 0 {
+		t.Fatal("spans nil with a link on a mono block, want mono link spans")
+	}
+	if got := joinedSpans(linked[0].Spans); got != linked[0].Text {
+		t.Errorf("spans describe %q, text is %q", got, linked[0].Text)
+	}
+	for i, span := range linked[0].Spans {
+		if !span.Mono {
+			t.Errorf("span[%d] = %+v, want Mono true on a wholly mono block", i, span)
+		}
+	}
+}
+
 func TestLineSpansSplitAWordWithoutMovingASpace(t *testing.T) {
 	// "wand1" with the marker attached: the runs split inside the word, so the
 	// text must come back exactly, with no space invented at the boundary.
