@@ -49,6 +49,22 @@ func TestExtractMonoCodeBlocks(t *testing.T) {
 
 	doc := extractDocBytes(t, newExtractor(t, extract.Options{}), pdf)
 
+	// A plain PDFium build has no glyph metrics: extraction falls back to ink
+	// geometry and must leave the metrics fields zero.
+	hasMono := false
+	for _, b := range doc.Blocks {
+		hasMono = hasMono || b.Mono
+	}
+	if !hasMono {
+		for _, b := range doc.Blocks {
+			if b.Mono || b.EmSize != 0 || b.Advance != 0 {
+				t.Errorf("fallback block %q carries metrics: mono=%v em=%v advance=%v",
+					b.Text, b.Mono, b.EmSize, b.Advance)
+			}
+		}
+		return
+	}
+
 	for _, text := range []string{
 		"import urllib.request",
 		"with urllib.request.urlopen(url) as f:",
