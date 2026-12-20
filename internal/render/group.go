@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
@@ -201,10 +202,11 @@ func merge(prev Paragraph, next idm.Block) Paragraph {
 // side becomes one unstyled run, so the styling survives the merge instead of
 // being thrown away with the whole paragraph.
 //
-// The join inserts a space between the lines; the runs keep concatenating to
-// the text because that space is added to the last run of the first line. Any
-// mismatch drops the styling rather than keeping runs that do not describe the
-// paragraph.
+// The join changes only the seam between the lines: it inserts a space, or
+// removes a line-break hyphen so "con-" + "veniently" is one word. The runs keep
+// concatenating to the text because that change is applied to the last run of
+// the first line. Any other mismatch drops the styling rather than keeping
+// runs that do not describe the paragraph.
 func mergeSpans(prevText, after string, prev []idm.Span, before string, next []idm.Span, nextText string) []idm.Span {
 	if len(prev) == 0 && len(next) == 0 {
 		return nil
@@ -219,19 +221,36 @@ func mergeSpans(prevText, after string, prev []idm.Span, before string, next []i
 		right = []idm.Span{{Text: nextText}}
 	}
 
-	out := make([]idm.Span, 0, len(left)+len(right))
-	out = append(out, left...)
-	out[len(out)-1].Text += " "
-	out = append(out, right...)
-
-	var joined strings.Builder
-	for _, s := range out {
-		joined.WriteString(s.Text)
-	}
-	if joined.String() != after {
+	// The joined text is the first line's text with its tail rewritten,
+	// followed by the second line's runs unchanged.
+	head, ok := strings.CutSuffix(after, spanText(right))
+	leftText := spanText(left)
+	last := left[len(left)-1].Text
+	keep := commonPrefix(leftText, head)
+	if !ok || keep < len(leftText)-len(last) {
 		return nil
 	}
-	return out
+
+	out := make([]idm.Span, 0, len(left)+len(right))
+	out = append(out, left...)
+	out[len(out)-1].Text = last[:keep-(len(leftText)-len(last))] + head[keep:]
+	if out[len(out)-1].Text == "" {
+		out = out[:len(out)-1]
+	}
+	return append(out, right...)
+}
+
+// commonPrefix is the length in bytes of the longest common prefix of a and b
+// that ends on a rune boundary.
+func commonPrefix(a, b string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	for n > 0 && n < len(a) && !utf8.RuneStart(a[n]) {
+		n--
+	}
+	return n
 }
 
 // spanText is the text a span list describes.
