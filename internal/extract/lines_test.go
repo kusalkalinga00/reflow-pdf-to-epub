@@ -62,8 +62,6 @@ func placedRun(text string, left, bottom, inkHeight, rendered, advance float64, 
 		metrics = append(metrics, charMetrics{
 			originX: x, originY: bottom,
 			loose:        idm.Rect{X0: x, Y0: bottom, X1: x + advance, Y1: bottom + inkHeight},
-			fontName:     font,
-			flags:        flags,
 			renderedSize: rendered,
 			mono:         isMonoFont(font, flags),
 		})
@@ -273,9 +271,9 @@ func TestMonoLineWithoutAdvanceKeepsSingleSpaces(t *testing.T) {
 		c.FontInformation = font
 	}
 	metrics := []charMetrics{
-		{originX: 72, originY: 700, loose: idm.Rect{X0: 72, Y0: 700, X1: 72, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
-		{originX: 76, originY: 700, loose: idm.Rect{X0: 76, Y0: 700, X1: 76, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
-		{originX: 80, originY: 700, loose: idm.Rect{X0: 80, Y0: 700, X1: 80, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
+		{originX: 72, originY: 700, loose: idm.Rect{X0: 72, Y0: 700, X1: 72, Y1: 706}, renderedSize: 1, mono: true},
+		{originX: 76, originY: 700, loose: idm.Rect{X0: 76, Y0: 700, X1: 76, Y1: 706}, renderedSize: 1, mono: true},
+		{originX: 80, originY: 700, loose: idm.Rect{X0: 80, Y0: 700, X1: 80, Y1: 706}, renderedSize: 1, mono: true},
 	}
 	lines := buildLinesWithMetrics(chars, metrics)
 	if len(lines) != 1 {
@@ -697,5 +695,220 @@ func TestSafeHrefKeepsOnlySchemesABookCanOffer(t *testing.T) {
 		if got, ok := safeHref(in); ok {
 			t.Errorf("safeHref(%q) = %q, want rejected", in, got)
 		}
+	}
+}
+
+func TestGapSplitsNearBoundary(t *testing.T) {
+	tests := []struct {
+		name   string
+		gap    float64
+		height float64
+		emSize float64
+		want   bool
+	}{
+		{name: "just under 2em", gap: 20 - 0.01, height: 50, emSize: 10, want: false},
+		{name: "exactly 2em", gap: 20, height: 50, emSize: 10, want: false},
+		{name: "just over 2em", gap: 20 + 0.01, height: 50, emSize: 10, want: true},
+		{name: "2.5em", gap: 25, height: 50, emSize: 10, want: true},
+		{name: "old rule just over", gap: 20.01, height: 10, emSize: 0, want: true},
+		{name: "old rule boundary", gap: 20, height: 10, emSize: 0, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := gapSplits(tc.gap, tc.height, tc.emSize); got != tc.want {
+				t.Errorf("gapSplits(%v, %v, %v) = %v, want %v", tc.gap, tc.height, tc.emSize, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildLinesSplitsOnlyPastTwoEm(t *testing.T) {
+	// Two 10pt glyphs at the same baseline; the piece-box gap is shifted to
+	// just under, at, and past 2*EmSize = 20pt.
+	tests := []struct {
+		name      string
+		gap       float64
+		wantLines int
+	}{
+		{name: "under 2em", gap: 20 - 0.01, wantLines: 1},
+		{name: "exactly 2em", gap: 20, wantLines: 1},
+		{name: "over 2em", gap: 20 + 0.01, wantLines: 2},
+		{name: "2.5em", gap: 25, wantLines: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			chars, metrics := placedRun("ab", 72, 700, 8, 10, 10, "Helvetica", 0)
+			shift := tc.gap - chars[1].PointPosition.Left + chars[0].PointPosition.Right
+			chars[1].PointPosition.Left += shift
+			chars[1].PointPosition.Right += shift
+			metrics[1].originX += shift
+			metrics[1].loose.X0 += shift
+			metrics[1].loose.X1 += shift
+			lines := buildLinesWithMetrics(chars, metrics)
+			if len(lines) != tc.wantLines {
+				t.Fatalf("got %d lines, want %d: %+v", len(lines), tc.wantLines, lines)
+			}
+			if tc.wantLines == 1 && lines[0].text != "a b" {
+				t.Errorf("text = %q, want %q", lines[0].text, "a b")
+			}
+		})
+	}
+}
+
+func TestClusterByBaselineUsesEachLinesOwnEmSize(t *testing.T) {
+	// A no-newline page: heading line at y=700 (cap height 8.68, rendered
+	// 12.48) above a long body line at y=680. The page-wide cap height would be
+	// 28.68 and reject the heading's em size, splitting the 19pt gap.
+	c1, m1 := placedRun("2.2", 72, 700, 8.68, 12.48, 6.24, "NewBaskerville-Roman", 0x80004)
+	c2, m2 := placedRun("Tokenizing text", 72+3*6.24+19, 700, 8.68, 12.48, 6.24, "NewBaskerville-Roman", 0x80004)
+	chars, metrics := appendPlaced(c1, m1, c2, m2)
+	body := "This body line is long enough that its baseline wins the mode over the short heading line above it on the page."
+	c3, m3 := placedRun(body, 72, 680, 7, 10, 4.2, "NewBaskerville-Roman", 0x80004)
+	chars, metrics = appendPlaced(chars, metrics, c3, m3)
+
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %+v", len(lines), lines)
+	}
+	if want := "2.2 Tokenizing text"; lines[0].text != want {
+		t.Errorf("heading text = %q, want %q", lines[0].text, want)
+	}
+	if lines[0].emSize != 12.48 {
+		t.Errorf("heading emSize = %v, want 12.48", lines[0].emSize)
+	}
+	if lines[1].text != body {
+		t.Errorf("body text = %q, want %q", lines[1].text, body)
+	}
+}
+
+func TestSplitRunByGapUsesCandidateEmSizeInMixedSizeRun(t *testing.T) {
+	// A big two-glyph heading (rendered 20pt, cap 20pt) beside a small pair
+	// (rendered 10pt, cap 7pt) separated by a 38pt gap. The whole run's em is
+	// untrusted, and the old 2*height rule keeps them together; per-side em
+	// sizes split the columns.
+	make := func(text string, startX, advance, inkW, inkH, rendered float64) []piece {
+		runes := []rune(text)
+		metrics := make([]charMetrics, len(runes))
+		pieces := make([]piece, 0, len(runes))
+		x := startX
+		for i, r := range runes {
+			metrics[i] = charMetrics{
+				originX:      x,
+				loose:        idm.Rect{X0: x, Y0: 100, X1: x + advance, Y1: 100 + inkH},
+				renderedSize: rendered,
+			}
+			pieces = append(pieces, piece{text: string(r), box: idm.Rect{X0: x, Y0: 100, X1: x + inkW, Y1: 100 + inkH}, metrics: &metrics[i]})
+			x += advance
+		}
+		return pieces
+	}
+	run := append(make("AB", 100, 12, 10, 20, 20), make("cd", 160, 6, 5, 7, 10)...)
+
+	lines := splitRunByGap(run)
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].text != "AB" || lines[1].text != "cd" {
+		t.Errorf("texts = %q, %q; want AB, cd", lines[0].text, lines[1].text)
+	}
+	if lines[0].emSize != 20 || lines[1].emSize != 10 {
+		t.Errorf("em sizes = %v, %v; want 20, 10", lines[0].emSize, lines[1].emSize)
+	}
+}
+
+func TestMonoLineTrimsSpacesFromTextAndBox(t *testing.T) {
+	chars, metrics := placedRun(" a ", 72, 700, 5.5, 7.98, 4.8, "CourierStd", 0x80004)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	if l.text != "a" {
+		t.Errorf("text = %q, want %q", l.text, "a")
+	}
+	// placedRun's 'a' ink box: x 72+4.8=76.8 .. 76.8+4.8*0.8=80.64.
+	wantBox := idm.Rect{X0: 76.8, Y0: 700, X1: 80.64, Y1: 705.5}
+	if math.Abs(l.box.X0-wantBox.X0) > 1e-4 || math.Abs(l.box.Y0-wantBox.Y0) > 1e-4 ||
+		math.Abs(l.box.X1-wantBox.X1) > 1e-4 || math.Abs(l.box.Y1-wantBox.Y1) > 1e-4 {
+		t.Errorf("box = %+v, want %+v (trimmed spaces must not widen the box)", l.box, wantBox)
+	}
+	blocks := blocksFromLines(lines, 1, nil)
+	if blocks[0].BBox != l.box {
+		t.Errorf("block BBox = %+v, want trimmed line box %+v", blocks[0].BBox, l.box)
+	}
+}
+
+func TestWordSpaceCountRoundsAndClamps(t *testing.T) {
+	prev := piece{metrics: &charMetrics{loose: idm.Rect{X0: 0, Y0: 0, X1: 0, Y1: 10}}}
+	tests := []struct {
+		name string
+		gap  float64
+		want int
+	}{
+		{name: "1.4 advances rounds down", gap: 14, want: 1},
+		{name: "1.6 advances rounds up", gap: 16, want: 2},
+		{name: "2.4 advances", gap: 24, want: 2},
+		{name: "2.6 advances", gap: 26, want: 3},
+		{name: "tiny positive gap clamps to one", gap: 0.1, want: 1},
+		{name: "zero gap", gap: 0, want: 1},
+		{name: "negative gap", gap: -5, want: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			next := piece{metrics: &charMetrics{originX: tc.gap}}
+			if got := wordSpaceCount(prev, next, 10); got != tc.want {
+				t.Errorf("wordSpaceCount(gap=%v, advance=10) = %d, want %d", tc.gap, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWideGapBeforeRealSpaceKeepsLinkSpan(t *testing.T) {
+	// The gap between "word" and the real space glyph is wider than the old
+	// word-break threshold. A synthetic space must not be inserted before the
+	// real space, or the styled text has two spaces while the line text has
+	// one and blocksFromLines drops the link span.
+	var chars []*responses.GetPageTextStructuredChar
+	chars = append(chars, run("word", 100, 700, 10)...) // x 100..120
+	chars = append(chars, char(" ", 135, 700, 135, 700))
+	chars = append(chars, run("next", 140, 700, 10)...)
+
+	lines := buildLines(chars)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].text != "word next" {
+		t.Fatalf("text = %q, want %q", lines[0].text, "word next")
+	}
+	spaces := 0
+	for _, p := range lines[0].styled {
+		if isSpace(p.text) {
+			spaces++
+		}
+	}
+	if spaces != 1 {
+		t.Fatalf("styled has %d space pieces, want 1 (no synthetic space before the real one)", spaces)
+	}
+
+	links := []idm.Link{{
+		Page: 1,
+		Rect: idm.Rect{X0: 98, Y0: 698, X1: 165, Y1: 712},
+		Href: "https://example.com/next",
+	}}
+	blocks := blocksFromLines(lines, 1, links)
+	if len(blocks[0].Spans) == 0 {
+		t.Fatal("spans dropped for a wide gap before a real space glyph")
+	}
+	if got := joinedSpans(blocks[0].Spans); got != blocks[0].Text {
+		t.Errorf("spans describe %q, text is %q", got, blocks[0].Text)
+	}
+	foundLink := false
+	for _, s := range blocks[0].Spans {
+		if s.Href == "https://example.com/next" {
+			foundLink = true
+		}
+	}
+	if !foundLink {
+		t.Errorf("link span missing: %+v", blocks[0].Spans)
 	}
 }

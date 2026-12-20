@@ -50,6 +50,17 @@ type piece struct {
 	text    string
 	box     idm.Rect
 	metrics *charMetrics
+	// redundant marks a synthetic space inserted directly before a real space
+	// glyph. It stays in the measurement sequence so baseline and FontSize
+	// match the base, but is omitted from styled output.
+	redundant bool
+}
+
+// lineInfo is the per-candidate-line glyph data computed once before word
+// breaks and spacing reconstruction change the piece sequence.
+type lineInfo struct {
+	emSize float64
+	mono   bool
 }
 
 // buildLines groups characters into lines.
@@ -135,22 +146,71 @@ func splitRuns(chars []*responses.GetPageTextStructuredChar, metrics []charMetri
 // size the threshold is two ems, because ink height varies with the glyphs a
 // line happens to contain.
 func splitRunByGap(run []piece) []line {
-	var (
-		lines []line
-		start int
-	)
-	emSize := lineEmSize(run, capHeight(run, piecesBox(run)))
+	if len(run) == 0 {
+		return nil
+	}
+	info := infoForPieces(run)
+	if len(run) > 1 {
+		if at, ok := gapSplitIndex(run, info.emSize); ok {
+			left := splitRunByGap(run[:at])
+			right := splitRunByGap(run[at:])
+			return append(left, right...)
+		}
+	}
+	return appendLine(nil, joinPiecesWithInfo(run, info))
+}
 
-	for i := 1; i < len(run); i++ {
-		gap := run[i-1].box.HorizontalGap(run[i].box)
-		height := math.Max(run[i-1].box.Height(), run[i].box.Height())
-		if gapSplits(gap, height, emSize) {
-			lines = appendLine(lines, joinPieces(run[start:i]))
-			start = i
+// gapSplitIndex finds the first gap that separates two candidate lines. A
+// mixed-size run whose whole-run em size is untrusted is judged per side, so
+// each candidate line is measured with its own cap height and em size before
+// the gap threshold is applied.
+func gapSplitIndex(run []piece, emSize float64) (int, bool) {
+	if emSize > 0 {
+		for i := 1; i < len(run); i++ {
+			if gapSplits(run[i-1].box.HorizontalGap(run[i].box), pairHeight(run[i-1], run[i]), emSize) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+
+	if hasPieceMetrics(run) {
+		for i := 1; i < len(run); i++ {
+			gap := run[i-1].box.HorizontalGap(run[i].box)
+			if gap <= 0 {
+				continue
+			}
+			leftEm := pieceEmSize(run[:i])
+			rightEm := pieceEmSize(run[i:])
+			if leftEm > 0 && rightEm > 0 && gap > 2*math.Min(leftEm, rightEm) {
+				return i, true
+			}
 		}
 	}
 
-	return appendLine(lines, joinPieces(run[start:]))
+	for i := 1; i < len(run); i++ {
+		if gapSplits(run[i-1].box.HorizontalGap(run[i].box), pairHeight(run[i-1], run[i]), 0) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func pairHeight(a, b piece) float64 {
+	return math.Max(a.box.Height(), b.box.Height())
+}
+
+func hasPieceMetrics(pieces []piece) bool {
+	for _, p := range pieces {
+		if p.metrics != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func pieceEmSize(pieces []piece) float64 {
+	return lineEmSize(pieces, capHeight(pieces, piecesBox(pieces)))
 }
 
 // gapSplits reports whether a horizontal gap separates columns rather than
@@ -163,8 +223,9 @@ func gapSplits(gap, height, emSize float64) bool {
 	return height > 0 && gap > 2*height
 }
 
-// clusterByBaseline groups characters by their baseline. It is the fallback for
-// documents where PDFium emits no newline markers.
+// clusterByBaseline groups characters by their baseline, then lets each
+// baseline line apply the gap rule with its own cap height and em size. The
+// fallback for documents where PDFium emits no newline markers.
 func clusterByBaseline(pieces []piece) []line {
 	if len(pieces) == 0 {
 		return nil
@@ -174,7 +235,12 @@ func clusterByBaseline(pieces []piece) []line {
 		lines []line
 		cur   []piece
 	)
-	emSize := lineEmSize(pieces, capHeight(pieces, piecesBox(pieces)))
+	flush := func() {
+		if len(cur) > 0 {
+			lines = append(lines, splitRunByGap(cur)...)
+			cur = nil
+		}
+	}
 
 	for _, p := range pieces {
 		if len(cur) == 0 {
@@ -183,23 +249,22 @@ func clusterByBaseline(pieces []piece) []line {
 		}
 
 		last := cur[len(cur)-1]
-		height := math.Max(last.box.Height(), p.box.Height())
+		height := pairHeight(last, p)
 
 		// The window is generous because a closing quote sits most of a line
 		// height above the baseline while a descender sits below it.
 		sameBaseline := math.Abs(p.box.Y0-last.box.Y0) <= 0.8*height
-		smallGap := !gapSplits(p.box.HorizontalGap(last.box), height, emSize)
-
-		if sameBaseline && smallGap {
+		if sameBaseline {
 			cur = append(cur, p)
 			continue
 		}
 
-		lines = appendLine(lines, joinPieces(cur))
+		flush()
 		cur = []piece{p}
 	}
+	flush()
 
-	return appendLine(lines, joinPieces(cur))
+	return lines
 }
 
 func flatten(runs [][]piece) []piece {
@@ -215,33 +280,67 @@ func flatten(runs [][]piece) []piece {
 	return out
 }
 
+// infoForPieces computes the per-line glyph data once. The raw cap height
+// before synthetic word-break spaces are inserted is used only to trust or
+// reject the rendered em size; the line's FontSize and baseline are measured
+// later on the same piece sequence the base code used.
+func infoForPieces(pieces []piece) lineInfo {
+	rawCapHeight := capHeight(pieces, piecesBox(pieces))
+	return lineInfo{
+		emSize: lineEmSize(pieces, rawCapHeight),
+		mono:   lineMono(pieces),
+	}
+}
+
 // joinPieces assembles a line's characters and inserts the spaces a PDF relies
 // on positioning to show instead of space glyphs.
 func joinPieces(pieces []piece) line {
 	if len(pieces) == 0 {
 		return line{}
 	}
-	rawBox := piecesBox(pieces)
-	size := capHeight(pieces, rawBox)
-	emSize := lineEmSize(pieces, size)
-	pieces = withWordBreaks(pieces, emSize)
-	if len(pieces) == 0 {
-		return line{}
-	}
+	return joinPiecesWithInfo(pieces, infoForPieces(pieces))
+}
 
-	mono := lineMono(pieces)
-	advance := 0.0
+func joinPiecesWithInfo(raw []piece, info lineInfo) line {
+	mono := info.mono
+	var (
+		pieces  []piece
+		measure []piece
+	)
 	if mono {
-		advance = lineAdvance(pieces, emSize)
-	}
-	box := piecesBox(pieces)
-	baseline, _ := baselineOf(pieces)
-	if mono {
+		pieces = withWordBreaks(raw, info.emSize)
+		if len(pieces) == 0 {
+			return line{}
+		}
+		advance := lineAdvance(pieces, info.emSize)
 		pieces = monoSpacedPieces(pieces, advance)
 		if len(pieces) == 0 {
 			return line{}
 		}
+		measure = pieces
+		return buildLine(pieces, measure, info, advance)
 	}
+
+	// The measurement sequence always uses the base word-break rule so
+	// baseline and FontSize match the base in both metrics and fallback
+	// builds. Metrics change only the displayed breaks and text.
+	measure = splitWords(raw)
+	if info.emSize > 0 {
+		pieces = splitWordsWithMetrics(raw, info.emSize)
+	} else {
+		pieces = measure
+	}
+	if len(pieces) == 0 || len(measure) == 0 {
+		return line{}
+	}
+	return buildLine(pieces, measure, info, 0)
+}
+
+func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
+	mono := info.mono
+	box := piecesBox(measure)
+	baseline, _ := baselineOf(measure)
+	size := capHeight(measure, box)
 
 	var b strings.Builder
 	for _, p := range pieces {
@@ -258,18 +357,21 @@ func joinPieces(pieces []piece) line {
 
 	super := pieceStyles(pieces, size, baseline)
 
-	styled := make([]styledPiece, len(pieces))
+	styled := make([]styledPiece, 0, len(pieces))
 	for i, p := range pieces {
+		if p.redundant {
+			continue
+		}
 		pieceMono := p.metrics != nil && p.metrics.mono
 		if mono && isSpace(p.text) {
 			pieceMono = true
 		}
-		styled[i] = styledPiece{
+		styled = append(styled, styledPiece{
 			text:  p.text,
 			box:   p.box,
 			super: super[i],
 			mono:  pieceMono,
-		}
+		})
 	}
 
 	return line{
@@ -278,7 +380,7 @@ func joinPieces(pieces []piece) line {
 		fontSize:   size,
 		confidence: 1,
 		mono:       mono,
-		emSize:     emSize,
+		emSize:     info.emSize,
 		advance:    advance,
 		words:      wordBoxes(pieces),
 		styled:     styled,
@@ -328,10 +430,8 @@ func lineMono(pieces []piece) bool {
 
 // lineAdvance estimates a monospace line's fixed advance from the origins of
 // adjacent non-space glyphs, falling back to the loose box width and 0.6em.
+// The caller has already established that the line is monospace.
 func lineAdvance(pieces []piece, emSize float64) float64 {
-	if !lineMono(pieces) {
-		return 0
-	}
 	var deltas, widths []float64
 	for i, p := range pieces {
 		if isSpace(p.text) || p.metrics == nil {
@@ -449,6 +549,20 @@ func splitWordsWithMetrics(pieces []piece, emSize float64) []piece {
 	})
 }
 
+// syntheticWordBreak builds the space piece inserted at a word break. When
+// the next piece is already a real space glyph, the synthetic piece is marked
+// redundant: it stays in the measurement sequence so baseline and FontSize
+// match the base, but styled output omits it because two adjacent space pieces
+// disagree with the collapsed line text and would make blocksFromLines drop
+// spans (and real links) on lines with a wide gap before a space.
+func syntheticWordBreak(prev, p piece) piece {
+	return piece{
+		text:      " ",
+		box:       idm.Rect{X0: prev.box.X1, Y0: p.box.Y0, X1: p.box.X0, Y1: p.box.Y1},
+		redundant: isSpace(p.text),
+	}
+}
+
 // splitWordsBy inserts a synthetic space between adjacent non-space pieces
 // whenever the gap rule says the two belong to separate words.
 func splitWordsBy(pieces []piece, breaks func(prev, p piece) bool) []piece {
@@ -456,10 +570,8 @@ func splitWordsBy(pieces []piece, breaks func(prev, p piece) bool) []piece {
 	for i, p := range pieces {
 		if i > 0 {
 			prev := pieces[i-1]
-			if !isSpace(prev.text) && !isSpace(p.text) && breaks(prev, p) {
-				out = append(out, piece{text: " ", box: idm.Rect{
-					X0: prev.box.X1, Y0: p.box.Y0, X1: p.box.X0, Y1: p.box.Y1,
-				}})
+			if !isSpace(prev.text) && breaks(prev, p) {
+				out = append(out, syntheticWordBreak(prev, p))
 			}
 		}
 		out = append(out, p)

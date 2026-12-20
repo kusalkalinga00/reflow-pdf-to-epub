@@ -205,28 +205,41 @@ func TestLoadPageMetricsAlignsChars(t *testing.T) {
 		math.Abs(got[0].loose.Y1-wantBox.Y1) > 1e-5 {
 		t.Errorf("metrics[0].loose = %+v, want %+v", got[0].loose, wantBox)
 	}
-	if got[0].fontName != "CourierStd" || got[0].flags != 0x80004 ||
-		got[0].renderedSize != 7.98 || !got[0].mono {
-		t.Errorf("metrics[0] font = %+v, want CourierStd mono at 7.98", got[0])
+	if got[0].renderedSize != 7.98 || !got[0].mono {
+		t.Errorf("metrics[0] = %+v, want mono at 7.98", got[0])
 	}
 	if got[1].originX != 14.8 {
 		t.Errorf("metrics[1].originX = %v, want 14.8", got[1].originX)
 	}
 }
 
+func TestLoadPageMetricsHandlesNilChar(t *testing.T) {
+	chars := structuredChars("ab")
+	chars[1] = nil
+	api := &fakeTextPage{count: 2}
+	got := loadPageMetrics(api, requests.Page{}, chars)
+	if len(got) != 2 {
+		t.Fatalf("got %d metrics, want 2", len(got))
+	}
+	if got[0].mono == false || got[1].mono == true {
+		t.Errorf("mono flags = %v/%v, want true/false", got[0].mono, got[1].mono)
+	}
+}
+
 func TestLoadPageMetricsFailsClosed(t *testing.T) {
 	chars := structuredChars("ab")
 	tests := []struct {
-		name string
-		api  *fakeTextPage
+		name       string
+		api        *fakeTextPage
+		wantClosed int
 	}{
-		{name: "experimental unsupported", api: &fakeTextPage{count: 2, looseErr: errors.New("experimental unsupported")}},
-		{name: "load fails", api: &fakeTextPage{loadErr: errors.New("load failed")}},
-		{name: "count fails", api: &fakeTextPage{countErr: errors.New("count failed")}},
-		{name: "count mismatch", api: &fakeTextPage{count: 3}},
-		{name: "origin fails", api: &fakeTextPage{count: 2, originErr: errors.New("origin failed")}},
-		{name: "loose box fails", api: &fakeTextPage{count: 2, looseErr: errors.New("loose failed")}},
-		{name: "short count", api: &fakeTextPage{count: 1}},
+		{name: "experimental unsupported", api: &fakeTextPage{count: 2, looseErr: errors.New("experimental unsupported")}, wantClosed: 1},
+		{name: "load fails", api: &fakeTextPage{loadErr: errors.New("load failed")}, wantClosed: 0},
+		{name: "count fails", api: &fakeTextPage{countErr: errors.New("count failed")}, wantClosed: 1},
+		{name: "count mismatch", api: &fakeTextPage{count: 3}, wantClosed: 1},
+		{name: "origin fails", api: &fakeTextPage{count: 2, originErr: errors.New("origin failed")}, wantClosed: 1},
+		{name: "loose box fails", api: &fakeTextPage{count: 2, looseErr: errors.New("loose failed")}, wantClosed: 1},
+		{name: "short count", api: &fakeTextPage{count: 1}, wantClosed: 1},
 	}
 
 	for _, tc := range tests {
@@ -234,10 +247,20 @@ func TestLoadPageMetricsFailsClosed(t *testing.T) {
 			if got := loadPageMetrics(tc.api, requests.Page{}, chars); got != nil {
 				t.Errorf("loadPageMetrics = %+v, want nil fallback", got)
 			}
-			if tc.api.closed > 1 {
-				t.Errorf("text page closed %d times, want at most 1", tc.api.closed)
+			if tc.api.closed != tc.wantClosed {
+				t.Errorf("text page closed %d times, want exactly %d", tc.api.closed, tc.wantClosed)
 			}
 		})
+	}
+}
+
+func TestLineEmSizeIgnoresSpaceRenderedSize(t *testing.T) {
+	pieces := []piece{
+		{text: "a", box: idm.Rect{X0: 0, Y0: 0, X1: 5, Y1: 10}, metrics: &charMetrics{renderedSize: 10}},
+		{text: " ", box: idm.Rect{X0: 5, Y0: 0, X1: 10, Y1: 10}, metrics: &charMetrics{renderedSize: 100}},
+	}
+	if got := lineEmSize(pieces, 10); got != 10 {
+		t.Errorf("lineEmSize = %v, want 10 (space rendered size must be ignored)", got)
 	}
 }
 
@@ -254,8 +277,8 @@ func TestLineCarriesGlyphMetrics(t *testing.T) {
 		}
 	}
 	metrics := []charMetrics{
-		{originX: 10, originY: 100, loose: idm.Rect{X0: 10, Y0: 100, X1: 15, Y1: 110}, fontName: "CourierStd", renderedSize: 10, mono: true},
-		{originX: 15, originY: 100, loose: idm.Rect{X0: 15, Y0: 100, X1: 20, Y1: 110}, fontName: "CourierStd", renderedSize: 10, mono: true},
+		{originX: 10, originY: 100, loose: idm.Rect{X0: 10, Y0: 100, X1: 15, Y1: 110}, renderedSize: 10, mono: true},
+		{originX: 15, originY: 100, loose: idm.Rect{X0: 15, Y0: 100, X1: 20, Y1: 110}, renderedSize: 10, mono: true},
 	}
 
 	lines := buildLinesWithMetrics(chars, metrics)
@@ -287,7 +310,6 @@ func makeMetricLine(text string, startX, advance, rendered float64, ink func(run
 		metrics[i] = charMetrics{
 			originX: x, originY: 100,
 			loose:        idm.Rect{X0: x, Y0: 100, X1: x + advance, Y1: 100 + h},
-			fontName:     "CourierStd",
 			renderedSize: rendered,
 			mono:         mono,
 		}
@@ -349,6 +371,9 @@ func TestWordBreakMetricsUsesEmScale(t *testing.T) {
 		want string
 	}{
 		{name: "tight", gap: 1.5, want: "ab"},
+		{name: "just under boundary", gap: 2 - 0.01, want: "ab"},
+		{name: "exactly boundary", gap: 2, want: "ab"},
+		{name: "just over boundary", gap: 2 + 0.01, want: "a b"},
 		{name: "over threshold", gap: 2.5, want: "a b"},
 		{name: "real word gap", gap: 6, want: "a b"},
 	}
@@ -385,23 +410,112 @@ func TestWordBreakFallsBackToInkRuleWithoutTrustedEmSize(t *testing.T) {
 	}
 }
 
-func TestMetricsFallbackMatchesOldOutput(t *testing.T) {
-	// A plain PDFium build fails the experimental loose-box call. The loader
-	// must yield no metrics and the lines must be identical to the old path.
-	var chars []*responses.GetPageTextStructuredChar
-	chars = append(chars, run("Hello from a PDF.", 17, 763, 10)...)
-	chars = append(chars, char("\n", 17, 763, 17, 763))
-	chars = append(chars, run("second line", 72, 700, 10)...)
+func TestBuildLinesWithMetricsIgnoresMisalignedMetrics(t *testing.T) {
+	chars, metrics := placedRun("x  =  1", 72, 700, 5.5, 7.98, 4.8, "CourierStd", 0x80004)
+	longer := append(append([]charMetrics{}, metrics...), metrics[0])
+	for name, bad := range map[string][]charMetrics{
+		"nil":     nil,
+		"shorter": metrics[:len(metrics)-1],
+		"longer":  longer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := buildLinesWithMetrics(chars, bad)
+			if len(lines) != 1 {
+				t.Fatalf("got %d lines, want 1", len(lines))
+			}
+			l := lines[0]
+			if l.mono || l.emSize != 0 || l.advance != 0 {
+				t.Errorf("misaligned metrics were used: mono=%v em=%v advance=%v", l.mono, l.emSize, l.advance)
+			}
+			if want := "x = 1"; l.text != want {
+				t.Errorf("text = %q, want old-path %q", l.text, want)
+			}
+		})
+	}
+}
+
+// TestMetricsFallbackMatchesBaseGolden pins the no-metrics output against
+// values captured from base 72e8ef7. The first line has a synthetic word-break
+// space whose box shifts the baseline-mode tie; FontSize must be computed
+// after that space is inserted, exactly as the base did.
+func TestMetricsFallbackMatchesBaseGolden(t *testing.T) {
+	chars := []*responses.GetPageTextStructuredChar{
+		char("a", 72, 700, 77, 710),
+		char("b", 84, 703, 89, 713),
+		char("\n", 89, 703, 89, 703),
+		char("w", 17, 763, 22, 773),
+		char("o", 22, 763, 27, 773),
+		char("r", 27, 763, 32, 773),
+		char("d", 32, 763, 37, 773),
+		char("\u201d", 42, 769, 47, 773),
+	}
 
 	api := &fakeTextPage{count: len(chars), looseErr: errors.New("experimental unsupported")}
 	metrics := loadPageMetrics(api, requests.Page{}, chars)
 	if metrics != nil {
 		t.Fatalf("metrics = %+v, want nil", metrics)
 	}
-
 	got := buildLinesWithMetrics(chars, metrics)
-	want := buildLines(chars)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("fallback output differs from old path:\n got: %+v\nwant: %+v", got, want)
+
+	type wantLine struct {
+		text       string
+		box        idm.Rect
+		fontSize   float64
+		confidence float64
+		words      []word
+		styled     []styledPiece
+	}
+	want := []wantLine{
+		{
+			text:       "a b",
+			box:        idm.Rect{X0: 72, Y0: 700, X1: 89, Y1: 713},
+			fontSize:   10,
+			confidence: 1,
+			words: []word{
+				{text: "a", box: idm.Rect{X0: 72, Y0: 700, X1: 77, Y1: 710}},
+				{text: "b", box: idm.Rect{X0: 84, Y0: 703, X1: 89, Y1: 713}},
+			},
+			styled: []styledPiece{
+				{text: "a", box: idm.Rect{X0: 72, Y0: 700, X1: 77, Y1: 710}},
+				{text: " ", box: idm.Rect{X0: 77, Y0: 703, X1: 84, Y1: 713}},
+				{text: "b", box: idm.Rect{X0: 84, Y0: 703, X1: 89, Y1: 713}},
+			},
+		},
+		{
+			text:       "word\u201d",
+			box:        idm.Rect{X0: 17, Y0: 763, X1: 47, Y1: 773},
+			fontSize:   10,
+			confidence: 1,
+			words: []word{
+				{text: "word\u201d", box: idm.Rect{X0: 17, Y0: 763, X1: 47, Y1: 773}},
+			},
+			styled: []styledPiece{
+				{text: "w", box: idm.Rect{X0: 17, Y0: 763, X1: 22, Y1: 773}},
+				{text: "o", box: idm.Rect{X0: 22, Y0: 763, X1: 27, Y1: 773}},
+				{text: "r", box: idm.Rect{X0: 27, Y0: 763, X1: 32, Y1: 773}},
+				{text: "d", box: idm.Rect{X0: 32, Y0: 763, X1: 37, Y1: 773}},
+				{text: "\u201d", box: idm.Rect{X0: 42, Y0: 769, X1: 47, Y1: 773}},
+			},
+		},
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines, want %d", len(got), len(want))
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.text != w.text || g.box != w.box || g.fontSize != w.fontSize || g.confidence != w.confidence {
+			t.Errorf("line %d = %q %+v size %v conf %v, want %q %+v size %v conf %v",
+				i, g.text, g.box, g.fontSize, g.confidence, w.text, w.box, w.fontSize, w.confidence)
+		}
+		if !reflect.DeepEqual(g.words, w.words) {
+			t.Errorf("line %d words = %+v, want %+v", i, g.words, w.words)
+		}
+		if !reflect.DeepEqual(g.styled, w.styled) {
+			t.Errorf("line %d styled = %+v, want %+v", i, g.styled, w.styled)
+		}
+		if g.emSize != 0 || g.mono || g.advance != 0 {
+			t.Errorf("line %d carried metrics on fallback: em=%v mono=%v advance=%v", i, g.emSize, g.mono, g.advance)
+		}
 	}
 }

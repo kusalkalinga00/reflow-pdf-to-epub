@@ -43,8 +43,6 @@ type charMetrics struct {
 	originX      float64
 	originY      float64
 	loose        idm.Rect
-	fontName     string
-	flags        int
 	renderedSize float64
 	mono         bool
 }
@@ -109,11 +107,11 @@ func loadPageMetrics(api textPageAPI, page requests.Page, chars []*responses.Get
 				Y1: float64(loose.Rect.Top),
 			},
 		}
-		if fi := chars[i].FontInformation; fi != nil {
-			m.fontName = fi.Name
-			m.flags = fi.Flags
-			m.renderedSize = fi.RenderedSize
-			m.mono = isMonoFont(fi.Name, fi.Flags)
+		if chars[i] != nil {
+			if fi := chars[i].FontInformation; fi != nil {
+				m.renderedSize = fi.RenderedSize
+				m.mono = isMonoFont(fi.Name, fi.Flags)
+			}
 		}
 		out[i] = m
 	}
