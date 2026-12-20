@@ -48,6 +48,16 @@ type placedImage struct {
 	form   bool
 }
 
+func imagesInPageRange(images []placedImage, pages int) []placedImage {
+	kept := make([]placedImage, 0, len(images))
+	for _, img := range images {
+		if img.page >= 1 && img.page <= pages {
+			kept = append(kept, img)
+		}
+	}
+	return kept
+}
+
 // LineRule is one stroked line drawn on the first page, for table fixtures.
 type LineRule struct {
 	X0, Y0, X1, Y1 float64
@@ -275,6 +285,7 @@ func Build(pages int, opts ...Option) []byte {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	cfg.images = imagesInPageRange(cfg.images, pages)
 
 	const (
 		catalog   = 1
