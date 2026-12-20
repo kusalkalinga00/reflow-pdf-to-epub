@@ -23,7 +23,19 @@ func Apply(doc idm.Document) idm.Document {
 
 	for i, b := range doc.Blocks {
 		blocks[i] = b
-		blocks[i].Text = Text(b.Text)
+		verbatim := b.Kind == idm.KindCode || b.Mono
+		if verbatim {
+			blocks[i].Text = verbatimText(b.Text)
+		} else {
+			blocks[i].Text = Text(b.Text)
+		}
+
+		if b.Kind == idm.KindCode {
+			// Code blocks must not carry spans; drop any that arrived rather
+			// than leave the normalized document failing validation.
+			blocks[i].Spans = nil
+			continue
+		}
 
 		if len(b.Spans) == 0 {
 			continue
@@ -39,7 +51,11 @@ func Apply(doc idm.Document) idm.Document {
 		var joined strings.Builder
 		for j, s := range b.Spans {
 			spans[j] = s
-			spans[j].Text = spanText(s.Text)
+			if verbatim {
+				spans[j].Text = verbatimText(s.Text)
+			} else {
+				spans[j].Text = spanText(s.Text)
+			}
 			joined.WriteString(spans[j].Text)
 		}
 		if joined.String() != blocks[i].Text {
@@ -112,6 +128,21 @@ func keepLineEndHyphen(s string) string {
 		return s
 	}
 	return trimmed[:len(trimmed)-size] + "-" + s[len(trimmed):]
+}
+
+// verbatimText normalizes code and monospace blocks line by line. Whitespace
+// is significant there: leading indentation and interior runs of spaces are
+// column alignment, so only character-level cleanup is applied and line breaks
+// and spaced capitals are left alone.
+func verbatimText(s string) string {
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = cleanChars(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // stripControl removes control characters.

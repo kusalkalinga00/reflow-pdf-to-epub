@@ -311,6 +311,105 @@ func TestApplyKeepsLineEndHyphenForParagraphJoin(t *testing.T) {
 	}
 }
 
+func TestApplyPreservesVerbatimWhitespace(t *testing.T) {
+	tests := []struct {
+		name string
+		kind idm.Kind
+		mono bool
+		in   string
+		want string
+	}{
+		{"mono keeps interior spaces", idm.KindParagraph, true, "x  =  1", "x  =  1"},
+		{"mono keeps leading spaces", idm.KindParagraph, true, "  x  =  1", "  x  =  1"},
+		{"code keeps indentation and newlines", idm.KindCode, true, "def f():\n    return 1", "def f():\n    return 1"},
+		{"code keeps spaced caps", idm.KindCode, true, "C O N T E N T S", "C O N T E N T S"},
+		{"mono keeps spaced caps", idm.KindParagraph, true, "C O N T E N T S", "C O N T E N T S"},
+		{"code trailing control hyphen", idm.KindCode, true, "x = 1\x02", "x = 1-"},
+		{"mono trailing control hyphen", idm.KindParagraph, true, "x = 1\x02", "x = 1-"},
+		{"code cleans ligatures and controls", idm.KindCode, true, "ef\ufb01cient\x07  x\u00ad", "efficient  x-"},
+		{"code composes unicode", idm.KindCode, true, "e\u0301", "\u00e9"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := idm.Document{
+				Meta: idm.Metadata{Title: "Test", Language: "en"},
+				Pages: []idm.Page{{
+					Number: 1, Width: 595, Height: 842,
+					Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+				}},
+				Blocks: []idm.Block{{
+					Kind: tt.kind, Mono: tt.mono, Text: tt.in,
+					Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+					Confidence: 1, FontSize: 12,
+				}},
+			}
+
+			out := Apply(doc)
+			if got := out.Blocks[0].Text; got != tt.want {
+				t.Errorf("text = %q, want %q", got, tt.want)
+			}
+			if err := out.Validate(); err != nil {
+				t.Errorf("normalized document is invalid: %v", err)
+			}
+		})
+	}
+}
+
+func TestApplyKeepsVerbatimSpansValid(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{{
+			Kind: idm.KindParagraph, Mono: true, Text: "x  =  1",
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+			Confidence: 1, FontSize: 12,
+			Spans: []idm.Span{
+				{Text: "x  "},
+				{Text: "=  1", Bold: true},
+			},
+		}},
+	}
+
+	out := Apply(doc)
+	if got, want := out.Blocks[0].Text, "x  =  1"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("spans no longer reconstruct the text: %v", err)
+	}
+	if len(out.Blocks[0].Spans) != 2 {
+		t.Fatalf("spans = %+v, want both runs kept", out.Blocks[0].Spans)
+	}
+}
+
+func TestApplyDropsSpansOnCodeBlocks(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{{
+			Kind: idm.KindCode, Mono: true, Text: "x  =  1",
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+			Confidence: 1, FontSize: 12,
+			Spans: []idm.Span{{Text: "x  "}, {Text: "=  1"}},
+		}},
+	}
+
+	out := Apply(doc)
+	if out.Blocks[0].Spans != nil {
+		t.Errorf("code spans = %+v, want nil", out.Blocks[0].Spans)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("normalized code block is invalid: %v", err)
+	}
+}
+
 func TestJoinLinesKeepsASeparatorDash(t *testing.T) {
 	// A dash with a space before it separates words; gluing it to the next
 	// word ("2026 -Present") changes the text a reader sees.
