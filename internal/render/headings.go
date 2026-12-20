@@ -2,7 +2,6 @@ package render
 
 import (
 	"math"
-	"regexp"
 	"strings"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -11,12 +10,6 @@ import (
 // outlineDemotionPercent is the percentage of positioned outline entries that
 // must match before the outline is trusted to override font-size headings.
 const outlineDemotionPercent = 60
-
-// pureSectionNumber matches a paragraph that holds only a section number, such
-// as "2", "2.2", "A.1" or "3.6.1.". Split headings keep the number and title in
-// separate blocks, and the number alone is not a title.
-// mirrors idm.IsSectionNumber; replaced by it at merge
-var pureSectionNumber = regexp.MustCompile(`^(\d+|[A-Za-z]\.\d+)(\.\d+)*\.?$`)
 
 // workItem tracks the fate of one paragraph while the outline is applied.
 // Items are marked removed rather than deleted so indexes stay stable.
@@ -161,7 +154,7 @@ func splitPieces(matched, sibling Paragraph, entry idm.OutlineEntry) bool {
 }
 
 func isSectionNumber(text string) bool {
-	return pureSectionNumber.MatchString(strings.TrimSpace(text))
+	return idm.IsSectionNumber(text)
 }
 
 // joinSplitHeading merges two adjacent paragraphs into one and removes the

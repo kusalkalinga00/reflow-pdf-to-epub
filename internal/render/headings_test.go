@@ -181,8 +181,7 @@ func TestSplitHeadingAppendixNumber(t *testing.T) {
 			}
 			entry := idm.OutlineEntry{Title: tt.outline, Page: 1, Level: 2, Y: 712}
 
-			// On this branch idm.TitleMatches cannot strip "A.1" from the
-			// outline title yet; the joined text matches it exactly.
+			// The joined text matches the numbered outline title exactly.
 			if !splitPieces(title, number, entry) {
 				t.Fatalf("splitPieces refused %q + %q for %q", number.Text, title.Text, entry.Title)
 			}
@@ -205,6 +204,32 @@ func TestSplitHeadingAppendixNumber(t *testing.T) {
 				t.Error("consumed number piece was not removed")
 			}
 		})
+	}
+}
+
+func TestApplyOutlineHeadingsJoinsAnAppendixHeadingFromItsTitlePiece(t *testing.T) {
+	// The outline title "A.1 What is PyTorch?" matches the title piece alone
+	// once idm strips appendix numbers; the number piece, a heading of a
+	// smaller size, is then joined in front of it.
+	number := Paragraph{
+		Kind: idm.KindHeading, Level: 3, Text: "A.1", Page: 1,
+		Box: idm.Rect{X0: 72, Y0: 700, X1: 90, Y1: 711}, FontSize: 9,
+	}
+	title := Paragraph{
+		Kind: idm.KindParagraph, Text: "What is PyTorch?", Page: 1,
+		Box: idm.Rect{X0: 96, Y0: 699, X1: 220, Y1: 713}, FontSize: 11,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1 What is PyTorch?", Page: 1, Level: 2, Y: 712}}
+
+	got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+	if len(got) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %+v", len(got), got)
+	}
+	if p := got[0]; p.Text != "A.1 What is PyTorch?" || p.Kind != idm.KindHeading || p.Level != 2 {
+		t.Errorf("got %q %q/%d, want \"A.1 What is PyTorch?\" heading/2", p.Text, p.Kind, p.Level)
+	}
+	if got[0].FontSize != 11 {
+		t.Errorf("font size = %v, want the larger piece's 11", got[0].FontSize)
 	}
 }
 
