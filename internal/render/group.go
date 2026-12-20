@@ -16,7 +16,7 @@ import (
 // piece of structure the reader actually notices: a book rendered as one
 // paragraph per line is technically readable and unpleasant to read.
 type Paragraph struct {
-	Kind     idm.Kind // KindParagraph, KindHeading or KindFigure
+	Kind     idm.Kind // KindParagraph, KindHeading, KindCode or KindFigure
 	Level    int      // 1..3, headings only
 	Text     string
 	Page     int
@@ -49,6 +49,18 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 
 	for _, b := range blocks {
 		if b.Kind.IsFurniture() {
+			continue
+		}
+		if b.Kind == idm.KindCode {
+			// Code is already verbatim: keep its indentation and line breaks
+			// exactly as layout grouped them, and never merge it into prose.
+			out = append(out, Paragraph{
+				Kind:     idm.KindCode,
+				Text:     b.Text,
+				Page:     b.Page,
+				Box:      b.BBox,
+				FontSize: b.FontSize,
+			})
 			continue
 		}
 		if b.Kind == idm.KindFigure && b.Image != nil {
@@ -280,6 +292,9 @@ func classifyHeadings(paras []Paragraph) {
 
 	for i := range paras {
 		p := &paras[i]
+		if p.Kind == idm.KindCode {
+			continue
+		}
 		if p.FontSize < 1.2*body {
 			continue
 		}
@@ -305,13 +320,14 @@ func classifyHeadings(paras []Paragraph) {
 // A plain median over paragraphs is wrong on short documents: one 20pt title
 // and one 10pt paragraph give a median of 15, which makes the title look
 // ordinary. Weighting by characters answers the actual question - what size is
-// the body text - and stays stable as a book grows.
+// the body text - and stays stable as a book grows. Code is excluded: a
+// listing's small face is not prose and must not move the body size.
 func bodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0
 
 	for _, p := range paras {
-		if p.FontSize <= 0 {
+		if p.Kind == idm.KindCode || p.FontSize <= 0 {
 			continue
 		}
 		n := len([]rune(p.Text))
