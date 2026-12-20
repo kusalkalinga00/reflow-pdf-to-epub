@@ -168,8 +168,7 @@ func (c *Converter) Run(ctx context.Context, src io.ReaderAt, size int64, doc Do
 	document = layout.Apply(document)
 	document = c.applyTables(document)
 
-	paras := render.GroupParagraphs(document.Body())
-	render.MarkFootnotes(paras, document.Pages)
+	paras := render.BuildParagraphs(document)
 	text := render.ParagraphText(paras)
 
 	// A document with no text at all but with something to show is a scan: a

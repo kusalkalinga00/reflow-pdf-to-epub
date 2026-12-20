@@ -36,11 +36,10 @@ type Options struct {
 
 // Render produces the book the EPUB writer packages.
 func Render(doc idm.Document, opts Options) (epub.Book, error) {
-	paras := GroupParagraphs(doc.Body())
+	paras := BuildParagraphs(doc)
 	if len(paras) == 0 {
 		return epub.Book{}, ErrNoText
 	}
-	markFootnotes(paras, doc.Pages)
 
 	title := titleOf(doc, opts)
 	chapters := buildChapters(paras, title, doc.Outline)
