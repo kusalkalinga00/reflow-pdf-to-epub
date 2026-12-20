@@ -63,6 +63,14 @@ func TestApplyOutlineHeadingsMatches(t *testing.T) {
 			wantText:  "Understanding word embeddings",
 		},
 		{
+			name:      "above the upper heading window is left untouched",
+			paras:     []Paragraph{bodyPara("Understanding word embeddings", 1, 704, 10)},
+			outline:   []idm.OutlineEntry{{Title: "Understanding word embeddings", Page: 1, Level: 2, Y: 700}},
+			wantKind:  idm.KindParagraph,
+			wantLevel: 0,
+			wantText:  "Understanding word embeddings",
+		},
+		{
 			name:      "no title match is left untouched",
 			paras:     []Paragraph{bodyPara("A different paragraph", 1, 700, 10)},
 			outline:   []idm.OutlineEntry{{Title: "Understanding word embeddings", Page: 1, Level: 2, Y: 700}},
@@ -395,6 +403,53 @@ func TestApplyOutlineHeadingsDemotion(t *testing.T) {
 	}
 }
 
+func TestApplyOutlineHeadingsDemotionRatioIgnoresUnpositionedEntries(t *testing.T) {
+	paras := []Paragraph{
+		bodyPara("One", 1, 700, 10),
+		bodyPara("Two", 1, 680, 10),
+		bodyPara("Body text that sets the body size for the page.", 1, 600, 10),
+		headingCandidate("Small callout", 1, 500, 14),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "One", Page: 1, Level: 2, Y: 700},
+		{Title: "Two", Page: 1, Level: 2, Y: 680},
+		{Title: "Missing positioned", Page: 1, Level: 2, Y: 400},
+		{Title: "No page", Page: 0, Level: 2, Y: 300},
+		{Title: "Negative page", Page: -1, Level: 2, Y: 300},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[3].Kind != idm.KindParagraph {
+		t.Errorf("2 of 3 positioned entries matched (66%%), want demotion; kind = %q", got[3].Kind)
+	}
+}
+
+func TestApplyOutlineHeadingsDemotionFactorBoundary(t *testing.T) {
+	paras := []Paragraph{
+		bodyPara("One", 1, 700, 10),
+		bodyPara("Two", 1, 680, 10),
+		bodyPara("Body text that sets the body size for the page and keeps it at ten points.", 1, 600, 10),
+		headingCandidate("Below factor", 1, 500, 17.9),
+		headingCandidate("At factor", 1, 460, 18.0),
+		headingCandidate("Above factor", 1, 420, 18.1),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "One", Page: 1, Level: 2, Y: 700},
+		{Title: "Two", Page: 1, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[3].Kind != idm.KindParagraph {
+		t.Errorf("17.9pt heading (body 10, 1.8x = 18) was not demoted: %q", got[3].Kind)
+	}
+	if got[4].Kind != idm.KindHeading {
+		t.Errorf("18.0pt heading at exactly 1.8x body was demoted: %q", got[4].Kind)
+	}
+	if got[5].Kind != idm.KindHeading {
+		t.Errorf("18.1pt heading above 1.8x body was demoted: %q", got[5].Kind)
+	}
+}
+
 func TestApplyOutlineHeadingsLeavesNonTextKindsUntouched(t *testing.T) {
 	kinds := []idm.Kind{idm.KindCode, idm.KindFigure, idm.KindTable, idm.KindFootnote}
 	for _, kind := range kinds {
@@ -459,6 +514,106 @@ func TestApplyOutlineHeadingsIsIdempotent(t *testing.T) {
 				if p.Kind == idm.KindHeading && p.Level < 1 || p.Kind == idm.KindHeading && p.Level > 6 {
 					t.Errorf("heading %q has out-of-range level %d", p.Text, p.Level)
 				}
+			}
+		})
+	}
+}
+
+func TestApplyOutlineHeadingsDropsMismatchedSpansOnJoin(t *testing.T) {
+	number := Paragraph{
+		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+		Box:      idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712},
+		FontSize: 10,
+		Spans:    []idm.Span{{Text: "wrong"}},
+	}
+	title := Paragraph{
+		Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+		Box:      idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713},
+		FontSize: 10,
+	}
+	outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+
+	got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+	if len(got) != 1 || got[0].Text != "2.2 Tokenizing text" {
+		t.Fatalf("got %+v, want one joined heading", got)
+	}
+	if got[0].Spans != nil {
+		t.Errorf("mismatched spans = %+v, want nil", got[0].Spans)
+	}
+}
+
+func TestApplyOutlineHeadingsJoinPreservesSpanStyle(t *testing.T) {
+	newPieces := func(numberFirst bool) []Paragraph {
+		number := Paragraph{
+			Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+			Box:      idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712},
+			FontSize: 10,
+			Spans:    []idm.Span{{Text: "2.2", Bold: true}},
+		}
+		title := Paragraph{
+			Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+			Box:      idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713},
+			FontSize: 10,
+			Spans:    []idm.Span{{Text: "Tokenizing text", Bold: true, Italic: true, Href: "https://example.com"}},
+		}
+		if numberFirst {
+			return []Paragraph{number, title}
+		}
+		return []Paragraph{title, number}
+	}
+
+	tests := []struct {
+		name        string
+		numberFirst bool
+	}{
+		{name: "number then title", numberFirst: true},
+		{name: "title then number", numberFirst: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+			got := ApplyOutlineHeadings(newPieces(tt.numberFirst), outline)
+			if len(got) != 1 {
+				t.Fatalf("got %d paragraphs, want 1", len(got))
+			}
+			spans := got[0].Spans
+			if len(spans) != 2 {
+				t.Fatalf("spans = %+v, want 2 runs", spans)
+			}
+			if spans[0].Text != "2.2 " || !spans[0].Bold {
+				t.Errorf("number span = %+v, want bold %q", spans[0], "2.2 ")
+			}
+			if spans[1].Text != "Tokenizing text" || !spans[1].Bold || !spans[1].Italic || spans[1].Href != "https://example.com" {
+				t.Errorf("title span = %+v, want preserved bold/italic/href", spans[1])
+			}
+		})
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotJoinNonTextNumberSibling(t *testing.T) {
+	kinds := []idm.Kind{idm.KindCode, idm.KindFigure, idm.KindTable, idm.KindFootnote}
+	for _, kind := range kinds {
+		t.Run(string(kind), func(t *testing.T) {
+			number := Paragraph{
+				Kind: kind, Text: "2.2", Page: 1,
+				Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10,
+			}
+			title := Paragraph{
+				Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+				Box: idm.Rect{X0: 100, Y0: 699, X1: 300, Y1: 713}, FontSize: 10,
+			}
+			outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+
+			got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+			if len(got) != 2 {
+				t.Fatalf("got %d paragraphs, want the %s sibling left separate: %+v", len(got), kind, got)
+			}
+			if got[0].Kind != kind || got[0].Text != "2.2" {
+				t.Errorf("number sibling = %q/%q, want %q/%q", got[0].Kind, got[0].Text, kind, "2.2")
+			}
+			if got[1].Kind != idm.KindHeading || got[1].Text != "Tokenizing text" {
+				t.Errorf("title = %q/%q, want heading/Tokenizing text", got[1].Kind, got[1].Text)
 			}
 		})
 	}
