@@ -1,12 +1,145 @@
 package testpdf_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/klippa-app/go-pdfium"
+	"github.com/klippa-app/go-pdfium/references"
+	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/klippa-app/go-pdfium/responses"
+	"github.com/klippa-app/go-pdfium/single_threaded"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
 )
+
+// openPDF starts a single-threaded PDFium instance and opens data in it. Both
+// are closed when the test finishes.
+func openPDF(t *testing.T, data []byte) (pdfium.Pdfium, references.FPDF_DOCUMENT) {
+	t.Helper()
+
+	pool := single_threaded.Init(single_threaded.Config{})
+	t.Cleanup(func() { _ = pool.Close() })
+
+	instance, err := pool.GetInstance(10 * time.Second)
+	if err != nil {
+		t.Fatalf("start pdfium: %v", err)
+	}
+	doc, err := instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))),
+		FileReaderSize: int64(len(data)),
+	})
+	if err != nil {
+		t.Fatalf("open document: %v", err)
+	}
+	t.Cleanup(func() {
+		instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	})
+	return instance, doc.Document
+}
+
+func pageAt(doc references.FPDF_DOCUMENT, index int) requests.Page {
+	return requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
+}
+
+func structuredChars(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) []*responses.GetPageTextStructuredChar {
+	t.Helper()
+
+	text, err := instance.GetPageTextStructured(&requests.GetPageTextStructured{
+		Page:                   pageAt(doc, index),
+		Mode:                   requests.GetPageTextStructuredModeChars,
+		CollectFontInformation: true,
+	})
+	if err != nil {
+		t.Fatalf("structured text on page %d: %v", index+1, err)
+	}
+	return text.Chars
+}
+
+func fontNames(chars []*responses.GetPageTextStructuredChar) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, c := range chars {
+		if c == nil || c.FontInformation == nil {
+			continue
+		}
+		name := c.FontInformation.Name
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
+func hasFont(namePart string, names []string) bool {
+	for _, name := range names {
+		if strings.Contains(name, namePart) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMonoLineUsesCourier(t *testing.T) {
+	t.Run("mono", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "if x := 1 {}", Size: 12, X: 72, Y: 700, Font: "mono"},
+		}))
+		instance, doc := openPDF(t, pdf)
+		names := fontNames(structuredChars(t, instance, doc, 0))
+		if !hasFont("Courier", names) {
+			t.Errorf("fonts = %v, want one containing Courier", names)
+		}
+		if hasFont("Helvetica", names) {
+			t.Errorf("fonts = %v, do not want Helvetica on a mono-only page", names)
+		}
+	})
+
+	t.Run("default", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "Helvetica line", Size: 12, X: 72, Y: 700},
+		}))
+		instance, doc := openPDF(t, pdf)
+		names := fontNames(structuredChars(t, instance, doc, 0))
+		if !hasFont("Helvetica", names) {
+			t.Errorf("fonts = %v, want one containing Helvetica", names)
+		}
+		if hasFont("Courier", names) {
+			t.Errorf("fonts = %v, do not want Courier on a Helvetica-only page", names)
+		}
+	})
+}
+
+// TestHelveticaLineEndHyphenDocumentsPDFiumQuirk pins how PDFium reports a
+// line-end hyphen in the non-embedded base-14 Helvetica face: when a line
+// ending in "-" is followed by another line, PDFium replaces the hyphen and
+// line break with a single U+0002 (STX). A lone final line still extracts the
+// literal "-". Later regression tests rely on this exact behaviour when they
+// build hyphenated line-end fixtures.
+func TestHelveticaLineEndHyphenDocumentsPDFiumQuirk(t *testing.T) {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		{Text: "broken-", Size: 12, X: 72, Y: 700},
+		{Text: "next", Size: 12, X: 72, Y: 660},
+	}))
+	instance, doc := openPDF(t, pdf)
+	chars := structuredChars(t, instance, doc, 0)
+
+	var got strings.Builder
+	for _, c := range chars {
+		got.WriteString(c.Text)
+	}
+	const want = "broken\u0002next"
+	if got.String() != want {
+		t.Errorf("extracted text = %q, want %q", got.String(), want)
+	}
+}
 
 // TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
 // options that predate monospace lines, paths and placed images. Later tasks
