@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"math"
 	"strings"
@@ -138,6 +141,33 @@ func approx(t *testing.T, name string, got, want, tolerance float64) {
 	}
 }
 
+func makeJPEG(t *testing.T) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			img.Set(x, y, color.RGBA{R: 200, G: 30, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func objectMatrix(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) [6]float64 {
+	t.Helper()
+
+	matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
+	if err != nil {
+		t.Fatalf("object matrix: %v", err)
+	}
+	m := matrix.Matrix
+	return [6]float64{float64(m.A), float64(m.B), float64(m.C), float64(m.D), float64(m.E), float64(m.F)}
+}
+
 func TestMonoLineUsesCourier(t *testing.T) {
 	t.Run("mono", func(t *testing.T) {
 		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
@@ -258,6 +288,123 @@ func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
 	approx(t, "curve bottom", float64(curve.Bottom), 100, 2)
 	approx(t, "curve right", float64(curve.Right), 450, 2)
 	approx(t, "curve top", float64(curve.Top), 200, 1)
+}
+
+func TestWithImageAtPlacesImagesOnRequestedPages(t *testing.T) {
+	jpegData := makeJPEG(t)
+	pdf := testpdf.Build(3,
+		testpdf.WithPages(nil, nil, nil),
+		testpdf.WithImageAt(1,
+			testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2),
+			[6]float64{60, 0, 0, 40, 100, 500},
+		),
+		testpdf.WithImageAt(1,
+			testpdf.JPEGImage(jpegData, 2, 2),
+			[6]float64{50, 0, 0, -50, 200, 400},
+		),
+		testpdf.WithImageAt(3,
+			testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2),
+			[6]float64{30, 0, 0, 30, 150, 250},
+		),
+	)
+
+	instance, doc := openPDF(t, pdf)
+
+	page1 := pageObjects(t, instance, doc, 0)
+	if len(page1) != 2 {
+		t.Fatalf("page 1 has %d objects, want 2 images", len(page1))
+	}
+	for i, obj := range page1 {
+		if got := objectType(t, instance, obj); got != enums.FPDF_PAGEOBJ_IMAGE {
+			t.Errorf("page 1 object %d type = %v, want image", i, got)
+		}
+	}
+
+	meta, err := instance.FPDFImageObj_GetImageMetadata(&requests.FPDFImageObj_GetImageMetadata{
+		ImageObject: page1[0],
+		Page:        pageAt(doc, 0),
+	})
+	if err != nil {
+		t.Fatalf("image metadata: %v", err)
+	}
+	if meta.ImageMetadata.Width != 2 || meta.ImageMetadata.Height != 2 {
+		t.Errorf("page 1 image 0 pixel size = %dx%d, want 2x2",
+			meta.ImageMetadata.Width, meta.ImageMetadata.Height)
+	}
+
+	upright := objectMatrix(t, instance, page1[0])
+	for i, want := range [6]float64{60, 0, 0, 40, 100, 500} {
+		approx(t, "upright matrix component", upright[i], want, 0.01)
+	}
+
+	flipped := objectMatrix(t, instance, page1[1])
+	for i, want := range [6]float64{50, 0, 0, -50, 200, 400} {
+		approx(t, "flipped matrix component", flipped[i], want, 0.01)
+	}
+	if flipped[3] >= 0 {
+		t.Errorf("flipped image d = %v, want a negative value", flipped[3])
+	}
+	flippedBounds := objectBounds(t, instance, page1[1])
+	approx(t, "flipped image left", float64(flippedBounds.Left), 200, 0.5)
+	approx(t, "flipped image bottom", float64(flippedBounds.Bottom), 350, 0.5)
+	approx(t, "flipped image right", float64(flippedBounds.Right), 250, 0.5)
+	approx(t, "flipped image top", float64(flippedBounds.Top), 400, 0.5)
+
+	if got := len(pageObjects(t, instance, doc, 1)); got != 0 {
+		t.Errorf("page 2 has %d objects, want 0", got)
+	}
+
+	page3 := pageObjects(t, instance, doc, 2)
+	if len(page3) != 1 {
+		t.Fatalf("page 3 has %d objects, want 1 image", len(page3))
+	}
+	if got := objectType(t, instance, page3[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+		t.Errorf("page 3 object type = %v, want image", got)
+	}
+	page3Matrix := objectMatrix(t, instance, page3[0])
+	for i, want := range [6]float64{30, 0, 0, 30, 150, 250} {
+		approx(t, "page 3 matrix component", page3Matrix[i], want, 0.01)
+	}
+}
+
+func TestImageSpecsAreReadableByPDFium(t *testing.T) {
+	cases := []struct {
+		name string
+		spec testpdf.ImageSpec
+	}{
+		{name: "jpeg", spec: testpdf.JPEGImage(makeJPEG(t), 2, 2)},
+		{name: "flate-rgb", spec: testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2)},
+		{name: "flate-gray", spec: testpdf.FlateGrayImage([]byte{0, 85, 170, 255}, 2, 2)},
+		{name: "indexed", spec: testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithPages(nil),
+				testpdf.WithImageAt(1, tc.spec, [6]float64{40, 0, 0, 40, 50, 400}),
+			)
+			instance, doc := openPDF(t, pdf)
+			objects := pageObjects(t, instance, doc, 0)
+			if len(objects) != 1 {
+				t.Fatalf("objects = %d, want 1 image", len(objects))
+			}
+			if got := objectType(t, instance, objects[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+				t.Fatalf("object type = %v, want image", got)
+			}
+			meta, err := instance.FPDFImageObj_GetImageMetadata(&requests.FPDFImageObj_GetImageMetadata{
+				ImageObject: objects[0],
+				Page:        pageAt(doc, 0),
+			})
+			if err != nil {
+				t.Fatalf("image metadata: %v", err)
+			}
+			if meta.ImageMetadata.Width != 2 || meta.ImageMetadata.Height != 2 {
+				t.Errorf("pixel size = %dx%d, want 2x2",
+					meta.ImageMetadata.Width, meta.ImageMetadata.Height)
+			}
+		})
+	}
 }
 
 // TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
