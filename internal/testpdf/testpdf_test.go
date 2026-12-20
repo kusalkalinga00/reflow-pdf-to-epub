@@ -574,6 +574,11 @@ func TestWithFormImageWrapsImageInFormXObject(t *testing.T) {
 			[6]float64{50, 0, 0, 40, 250, 100},
 		),
 	)
+	// PDFium reports a form's bounds from its matrix whatever the /BBox says,
+	// so the unit-square clip is pinned on the dictionary itself.
+	if !bytes.Contains(pdf, []byte("/Subtype /Form /FormType 1 /BBox [0 0 1 1] /Resources")) {
+		t.Fatal("form XObject does not declare the unit-square /BBox")
+	}
 	instance, doc := openPDF(t, pdf)
 
 	objects := pageObjects(t, instance, doc, 0)
