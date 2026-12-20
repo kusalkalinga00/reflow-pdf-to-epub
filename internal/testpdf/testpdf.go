@@ -22,6 +22,14 @@ type config struct {
 	image         *ImageSpec
 	imageDisplayW float64
 	imageDisplayH float64
+	images        []placedImage
+}
+
+type placedImage struct {
+	page   int
+	spec   ImageSpec
+	matrix [6]float64
+	form   bool
 }
 
 // LineRule is one stroked line drawn on the first page, for table fixtures.
@@ -206,6 +214,15 @@ func WithIndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight
 	}
 }
 
+// WithImageAt places an image on the given 1-based page. The matrix is written
+// as "a b c d e f cm" before invoking the image XObject, so a negative d flips
+// it vertically. It may be called repeatedly for multiple images and pages.
+func WithImageAt(page int, img ImageSpec, matrix [6]float64) Option {
+	return func(c *config) {
+		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix})
+	}
+}
+
 // WithOutline writes a PDF outline (bookmarks) pointing at pages.
 func WithOutline(marks ...Bookmark) Option {
 	return func(c *config) { c.outline = marks }
@@ -253,22 +270,58 @@ func Build(pages int, opts ...Option) []byte {
 		}
 	}
 
-	// The Courier face is appended after every object that existed before
-	// monospace support, so documents without mono lines keep the same bytes.
-	lastFixedObj := firstPage + 2*pages - 1
-	newObjects := 0
+	// Object numbers are assigned before the page loop because page resources
+	// point at images and fonts. The layout keeps every object that existed
+	// before the newer features in the same place, so old output bytes match.
+	nextObj := firstPage + 2*pages
+	legacyImageObj := 0
 	if hasLegacyImage {
-		newObjects++
+		legacyImageObj = nextObj
+		nextObj++
 	}
+
+	type placedObject struct {
+		placedImage
+		imageObj int
+		formObj  int
+		name     string
+	}
+	placed := make([]placedObject, len(cfg.images))
+	nextIm, nextFm := 1, 0
+	if hasLegacyImage {
+		nextIm = 2
+	}
+	for i, img := range cfg.images {
+		p := placedObject{placedImage: img}
+		if img.form {
+			nextFm++
+			p.name = fmt.Sprintf("Fm%d", nextFm)
+			p.imageObj = nextObj
+			nextObj++
+			p.formObj = nextObj
+			nextObj++
+		} else {
+			p.name = fmt.Sprintf("Im%d", nextIm)
+			nextIm++
+			p.imageObj = nextObj
+			nextObj++
+		}
+		placed[i] = p
+	}
+
+	outlinesNum := 0
 	if len(cfg.outline) > 0 {
-		newObjects += 1 + len(cfg.outline)
+		outlinesNum = nextObj
+		nextObj += 1 + len(cfg.outline)
 	}
 	courierFont := 0
 	if hasMono {
-		courierFont = lastFixedObj + newObjects + 1
+		courierFont = nextObj
+		nextObj++
 	}
+	maxObj := nextObj - 1
 
-	objects := make(map[int]string, 4+2*pages)
+	objects := make(map[int]string, maxObj+1)
 
 	kids := make([]string, 0, pages)
 	for i := 0; i < pages; i++ {
@@ -295,13 +348,42 @@ func Build(pages int, opts ...Option) []byte {
 			stream += fmt.Sprintf("\nq %.2f 0 0 %.2f 150 300 cm /Im1 Do Q\n",
 				cfg.imageDisplayW, cfg.imageDisplayH)
 		}
+		for _, p := range placed {
+			if p.page != i+1 {
+				continue
+			}
+			m := p.matrix
+			stream += fmt.Sprintf("\nq %s %s %s %s %s %s cm /%s Do Q\n",
+				fmtNum(m[0]), fmtNum(m[1]), fmtNum(m[2]),
+				fmtNum(m[3]), fmtNum(m[4]), fmtNum(m[5]), p.name)
+		}
 		resources := fmt.Sprintf("/Font << /F1 %d 0 R", font)
 		if monoPages[i] {
 			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
 		}
 		resources += " >>"
-		if hasLegacyImage {
-			resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", firstPage+2*pages)
+		if len(placed) == 0 {
+			if hasLegacyImage {
+				resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", legacyImageObj)
+			}
+		} else {
+			var xobjects []string
+			if hasLegacyImage {
+				xobjects = append(xobjects, fmt.Sprintf("/Im1 %d 0 R", legacyImageObj))
+			}
+			for _, p := range placed {
+				if p.page != i+1 {
+					continue
+				}
+				ref := p.imageObj
+				if p.form {
+					ref = p.formObj
+				}
+				xobjects = append(xobjects, fmt.Sprintf("/%s %d 0 R", p.name, ref))
+			}
+			if len(xobjects) > 0 {
+				resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
+			}
 		}
 		objects[pageNum] = fmt.Sprintf(
 			"<< /Type /Page /Parent %d 0 R /MediaBox %s /Resources << %s >> /Contents %d 0 R >>",
@@ -317,21 +399,14 @@ func Build(pages int, opts ...Option) []byte {
 	objects[font] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 	objects[info] = "<< /Title (Test Document) /Author (Test Author) /Producer (testpdf) >>"
 
-	// The last page object is firstPage+2*(pages-1), and its content stream is
-	// the object after it; everything else starts at the next free number.
-	maxObj := firstPage + 2*pages - 1
-
 	if hasLegacyImage {
-		objects[maxObj+1] = fmt.Sprintf(
-			"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
-			cfg.image.PixelWidth, cfg.image.PixelHeight, cfg.image.ColorSpace, cfg.image.BitsPerComponent,
-			cfg.image.Filter, len(cfg.image.Data), string(cfg.image.Data),
-		)
-		maxObj++
+		objects[legacyImageObj] = imageObject(*cfg.image)
+	}
+	for _, p := range placed {
+		objects[p.imageObj] = imageObject(p.spec)
 	}
 
 	if len(cfg.outline) > 0 {
-		outlinesNum := maxObj + 1
 		kids := make([]int, 0, len(cfg.outline))
 
 		for i, mark := range cfg.outline {
@@ -357,12 +432,10 @@ func Build(pages int, opts ...Option) []byte {
 		objects[outlinesNum] = fmt.Sprintf("<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>",
 			kids[0], kids[len(kids)-1], len(kids))
 		catalogBody = fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /Outlines %d 0 R >>", pagesObj, outlinesNum)
-		maxObj = outlinesNum + len(cfg.outline)
 	}
 
 	if hasMono {
 		objects[courierFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
-		maxObj = courierFont
 	}
 
 	objects[catalog] = catalogBody
@@ -386,6 +459,14 @@ func Build(pages int, opts ...Option) []byte {
 		maxObj+1, catalog, info, xrefAt)
 
 	return buf.Bytes()
+}
+
+func imageObject(spec ImageSpec) string {
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
+		spec.PixelWidth, spec.PixelHeight, spec.ColorSpace, spec.BitsPerComponent,
+		spec.Filter, len(spec.Data), string(spec.Data),
+	)
 }
 
 func contentStream(lines []Line) string {
