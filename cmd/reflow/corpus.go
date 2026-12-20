@@ -18,11 +18,12 @@ func corpusCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("corpus", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `usage: reflow corpus [-dir folder] [-json]
+		fmt.Fprint(stderr, `usage: reflow corpus [-dir folder [-no-expect | -reference]] [-json]
 
 Run the conversion corpus and report quality metrics.
 With no -dir, the built-in synthetic cases are used. With -dir, every
-name.pdf needs a name.txt holding the text a reader should see.
+name.pdf needs a name.txt holding the text a reader should see, unless
+-no-expect or -reference is used.
 `)
 	}
 

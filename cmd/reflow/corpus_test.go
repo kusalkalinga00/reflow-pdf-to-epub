@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -27,6 +28,10 @@ func TestCorpusPasses(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "0 failed") {
 		t.Errorf("stderr = %q, want a zero failure count", stderr.String())
+	}
+	row := regexp.MustCompile(`(?m)^single-column\s+100\.0%\s+0\.0%\s+yes\s+1\s+T2\s+85\s+pass$`)
+	if !row.MatchString(out) {
+		t.Errorf("output has no single-column row with tier T2 and score 85:\n%s", out)
 	}
 }
 

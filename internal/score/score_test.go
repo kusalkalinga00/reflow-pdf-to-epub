@@ -1,6 +1,7 @@
 package score_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -443,14 +444,14 @@ func TestSplitWordsSignalAndIssue(t *testing.T) {
 
 func TestHeadingsAsTextSignalAndIssue(t *testing.T) {
 	outlineEntry := func(n int) idm.OutlineEntry {
-		return idm.OutlineEntry{Title: "Section " + string(rune('A'+n)), Page: 1, Level: 2, Y: 700}
+		return idm.OutlineEntry{Title: fmt.Sprintf("Section %03d", n), Page: 1, Level: 2, Y: 700}
 	}
 	parasFor := func(n int) []render.Paragraph {
 		paras := paragraphs()
 		for i := 0; i < n; i++ {
 			paras = append(paras, render.Paragraph{
 				Kind: idm.KindParagraph,
-				Text: "Section " + string(rune('A'+i)),
+				Text: fmt.Sprintf("Section %03d", i),
 				Page: 1,
 				Box:  idm.Rect{X0: 72, Y0: 650, X1: 300, Y1: 692},
 			})
