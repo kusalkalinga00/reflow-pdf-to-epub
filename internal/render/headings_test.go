@@ -1,6 +1,7 @@
 package render
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -179,5 +180,80 @@ func TestApplyOutlineHeadingsLeavesNonTextKindsUntouched(t *testing.T) {
 		if got[0].Kind != kind || got[0].Level != 0 {
 			t.Errorf("%s paragraph became %q/%d", kind, got[0].Kind, got[0].Level)
 		}
+	}
+}
+
+func TestApplyOutlineHeadingsJoinsSplitHeading(t *testing.T) {
+	number := Paragraph{
+		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+		Box:      idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712},
+		FontSize: 10,
+		Spans:    []idm.Span{{Text: "2.2", Bold: true}},
+	}
+	title := Paragraph{
+		Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+		Box:      idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713},
+		FontSize: 10,
+		Spans:    []idm.Span{{Text: "Tokenizing text", Bold: true}},
+	}
+	outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+
+	got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+	if len(got) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %+v", len(got), got)
+	}
+	p := got[0]
+	if p.Kind != idm.KindHeading || p.Level != 2 {
+		t.Errorf("kind/level = %q/%d, want heading/2", p.Kind, p.Level)
+	}
+	if p.Text != "2.2 Tokenizing text" {
+		t.Errorf("text = %q, want %q", p.Text, "2.2 Tokenizing text")
+	}
+	wantBox := idm.Rect{X0: 72, Y0: 699, X1: 260, Y1: 713}
+	if p.Box != wantBox {
+		t.Errorf("box = %+v, want %+v", p.Box, wantBox)
+	}
+	if spanText(p.Spans) != p.Text {
+		t.Errorf("spans concatenate to %q, want %q", spanText(p.Spans), p.Text)
+	}
+}
+
+func TestApplyOutlineHeadingsJoinsSplitHeadingWithoutSpans(t *testing.T) {
+	number := Paragraph{
+		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+		Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10,
+	}
+	title := Paragraph{
+		Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+		Box: idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713}, FontSize: 10,
+	}
+	outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+
+	got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+	if len(got) != 1 || got[0].Text != "2.2 Tokenizing text" {
+		t.Fatalf("got %+v, want one joined heading", got)
+	}
+	if got[0].Spans != nil {
+		t.Errorf("spans = %+v, want nil", got[0].Spans)
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotJoinDifferentBaselines(t *testing.T) {
+	number := Paragraph{
+		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+		Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10,
+	}
+	title := Paragraph{
+		Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+		Box: idm.Rect{X0: 72, Y0: 660, X1: 260, Y1: 674}, FontSize: 10,
+	}
+	outline := []idm.OutlineEntry{{Title: "Tokenizing text", Page: 1, Level: 2, Y: 674}}
+
+	got := ApplyOutlineHeadings([]Paragraph{number, title}, outline)
+	if len(got) != 2 || strings.TrimSpace(got[0].Text) != "2.2" {
+		t.Fatalf("paragraphs = %+v, want the number left separate", got)
+	}
+	if got[1].Kind != idm.KindHeading {
+		t.Errorf("title kind = %q, want heading", got[1].Kind)
 	}
 }
