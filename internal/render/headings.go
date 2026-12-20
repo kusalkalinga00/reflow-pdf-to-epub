@@ -8,6 +8,10 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
+// outlineDemotionPercent is the fraction of positioned outline entries that
+// must match before the outline is trusted to override font-size headings.
+const outlineDemotionPercent = 60
+
 // pureSectionNumber matches a paragraph that holds only a section number, such
 // as "2", "2.2" or "3.6.1.". Split headings keep the number and title in
 // separate blocks, and the number alone is not a title.
@@ -24,6 +28,9 @@ type workItem struct {
 // ApplyOutlineHeadings uses the PDF's outline as the authoritative heading
 // structure: a paragraph matching an outline entry becomes a heading at that
 // entry's level, and split number + title headings are joined back together.
+//
+// The outline is only trusted when most of its positioned entries actually
+// matched text; otherwise small font-size headings are left alone.
 func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Paragraph {
 	if len(paras) == 0 || len(outline) == 0 {
 		return paras
@@ -33,16 +40,22 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 	for i, p := range paras {
 		items[i] = workItem{p: p}
 	}
+	// Use the same body size grouping used, before any joins change the
+	// character weighting.
+	body := bodySize(paras)
 
+	positioned, matched := 0, 0
 	for _, entry := range outline {
 		if entry.Page <= 0 {
 			continue
 		}
+		positioned++
 
 		index := findOutlineMatch(items, entry)
 		if index < 0 {
 			continue
 		}
+		matched++
 
 		items[index].matched = true
 		items[index].p.Kind = idm.KindHeading
@@ -51,6 +64,10 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 		if sibling := findSplitSibling(items, index, entry); sibling >= 0 {
 			items = joinSplitHeading(items, index, sibling)
 		}
+	}
+
+	if positioned > 0 && matched*100 >= outlineDemotionPercent*positioned && body > 0 {
+		demoteUnmatchedHeadings(items, body)
 	}
 
 	out := make([]Paragraph, 0, len(items))
@@ -89,17 +106,6 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 // outline. Code, figures, tables and footnotes are deliberately excluded.
 func matchableKind(kind idm.Kind) bool {
 	return kind == idm.KindParagraph || kind == idm.KindHeading
-}
-
-func clampLevel(level int) int {
-	switch {
-	case level < 1:
-		return 1
-	case level > 6:
-		return 6
-	default:
-		return level
-	}
 }
 
 // findSplitSibling looks for a same-baseline neighbour that together with the
@@ -212,4 +218,30 @@ func joinOutlineSpans(left, right Paragraph, joined string) []idm.Span {
 		return nil
 	}
 	return out
+}
+
+func clampLevel(level int) int {
+	switch {
+	case level < 1:
+		return 1
+	case level > 6:
+		return 6
+	default:
+		return level
+	}
+}
+
+// demoteUnmatchedHeadings turns small font-size headings back into body text
+// once the outline has proved it describes the document: a heading the
+// outline does not mention is more likely a callout than a real heading.
+func demoteUnmatchedHeadings(items []workItem, body float64) {
+	for i := range items {
+		if items[i].removed || items[i].matched || items[i].p.Kind != idm.KindHeading {
+			continue
+		}
+		if items[i].p.FontSize < 1.8*body {
+			items[i].p.Kind = idm.KindParagraph
+			items[i].p.Level = 0
+		}
+	}
 }
