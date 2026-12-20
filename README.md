@@ -237,25 +237,32 @@ under `make check`.
 and, for truth, a `.txt` transcribed from the visible page. An optional `.expect.json` states what
 "correct" means for that document — order markers, chapter titles, and tolerances. A form has no
 single linear word order across its columns; it says so, and the metrics are still printed in
-full, so a loosened threshold hides nothing.
+full, so a loosened threshold hides nothing. A PDF without a `.txt` still converts as a diagnostic
+case with `-no-expect`, or gets pdftotext output as its reference text with `-reference`:
 
-The five books, as they scored on the day this was written:
+```sh
+./bin/reflow corpus -dir corpus/private -no-expect
+```
+
+The five books in `corpus/private`, measured on this branch with
+`./bin/reflow corpus -dir corpus/private -no-expect` (the corpus's LLM is the older 299-page
+edition, not the 370-page revised edition):
 
 | Book | Pages | Chapters | Tier / score | Truth |
 |---|---|---|---|---|
-| Technical book | 299 | 16 (109 TOC entries, depth 3) | T2 84/100 | reference only |
+| Technical book (299-page edition) | 299 | 16 (109 TOC entries, depth 3) | T1 91/100 | reference only |
 | Slide deck | 233 | 122 | T1 100/100 | reference only |
-| Novel | 250 | 18 | T1 98/100 | reference only |
-| CV | 2 | 7 | T1 98/100 | **99.9% recall, 0.0% WER** |
+| Novel | 250 | 17 | T1 100/100 | reference only |
+| CV | 2 | 7 | T1 97/100 | **99.9% recall, 0.0% WER** |
 | Invoice | 2 | 1 | T1 95/100 | **100.0% recall, 0.7% WER** |
 
 ```text
-case                                   recall  wer   order  chapters  result
-Build-a-large-language-models          —       —     —      16        pass
-Devops+For+Developers+-+Class+Notes    —       —     —      122       pass
-Harry Potter and the Sorcerer's Stone  —       —     —      18        pass
-Invoice 2                              100.0%  0.7%  yes    1         pass
-kusal_kalinga                          99.9%   0.0%  yes    7         pass
+case                                   recall  wer   order  chapters  tier  score  result
+Build-a-large-language-models          —       —     —      16        T1    91     pass
+Devops+For+Developers+-+Class+Notes    —       —     —      122       T1    100    pass
+Harry Potter and the Sorcerer's Stone  —       —     —      17        T1    100    pass
+Invoice 2                              100.0%  0.7%  yes    1         T1    95     pass
+kusal_kalinga                          99.9%   0.0%  yes    7         T1    97     pass
 5 cases, 0 failed
 ```
 
@@ -273,7 +280,8 @@ Tiers mean exactly what they say:
 
 The score is auditable: every deduction is one of a handful of named signals (blank pages, no
 headings, generic chapter titles, low-confidence blocks, flattened tables, dropped figures,
-skipped images), and the report carries the numbers behind it.
+skipped images, code left as prose, split words, headings left as body text), and the report
+carries the numbers behind it.
 
 ---
 
@@ -511,7 +519,7 @@ Default limits live in `internal/ingest`: 100 MB and 1,000 pages. The server's d
 |---|---|
 | Does everything compile and pass, with the race detector? | `make check` |
 | Do the synthetic failure modes still pass? | `./bin/reflow corpus` |
-| Do the real books still score what they scored? | `./bin/reflow corpus -dir corpus/private` |
+| Do the real books still score what they scored? | `./bin/reflow corpus -dir corpus/private -no-expect` |
 | Is the output valid EPUB 3? | `java -jar "$EPUBCHECK_JAR" book.epub` |
 | Did extraction find the text it should? | `./bin/reflow extract -layout book.pdf` |
 | Does the container actually work? | `docker run --rm reflow:latest version` |
