@@ -1,12 +1,18 @@
 package corpus_test
 
 import (
+	"archive/zip"
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/corpus"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/score"
 )
@@ -40,12 +46,78 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"headings",
 		"running-heads",
 		"spaced-heading",
+		"code-listing",
+		"hyphenated-break",
 		"scanned",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)
 		}
 	}
+}
+
+func TestCodeListingRendersAsOnePreformattedBlock(t *testing.T) {
+	var c corpus.Case
+	for _, candidate := range corpus.Synthetic() {
+		if candidate.Name == "code-listing" {
+			c = candidate
+		}
+	}
+	if c.PDF == nil {
+		t.Fatal("corpus has no code-listing case")
+	}
+
+	converter, err := convert.New(convert.Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer converter.Close()
+
+	result, err := converter.Run(context.Background(), bytes.NewReader(c.PDF), int64(len(c.PDF)),
+		convert.DocOptions{Name: c.Name + ".pdf"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	chapter := chapterXHTML(t, result.EPUB)
+	const wantCode = "<pre><code>def scale(values):\n    total = 0\n    for value in values:\n        total += value\n\n    return total</code></pre>"
+	if got := strings.Count(chapter, "<pre><code>"); got != 1 {
+		t.Fatalf("pre count = %d, want 1:\n%s", got, chapter)
+	}
+	if !strings.Contains(chapter, wantCode) {
+		t.Errorf("chapter is missing exact code block:\nwant: %q\ngot:\n%s", wantCode, chapter)
+	}
+	if strings.Count(chapter, "</code></pre>") != 1 {
+		t.Errorf("closing code tag count = %d, want 1:\n%s", strings.Count(chapter, "</code></pre>"), chapter)
+	}
+}
+
+func chapterXHTML(t *testing.T, data []byte) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("epub is not a zip: %v", err)
+	}
+	var bodies []string
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "OEBPS/text/chapter-") || !strings.HasSuffix(f.Name, ".xhtml") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open chapter: %v", err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read chapter: %v", err)
+		}
+		bodies = append(bodies, string(b))
+	}
+	if len(bodies) == 0 {
+		t.Fatal("no chapter XHTML found")
+	}
+	return strings.Join(bodies, "\n")
 }
 
 func TestExpectationSidecarIsLoaded(t *testing.T) {

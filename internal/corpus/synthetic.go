@@ -10,6 +10,10 @@ func line(text string, size, x, y float64) testpdf.Line {
 	return testpdf.Line{Text: text, Size: size, X: x, Y: y}
 }
 
+func monoLine(text string, size, x, y float64) testpdf.Line {
+	return testpdf.Line{Text: text, Size: size, X: x, Y: y, Font: "mono"}
+}
+
 // Synthetic returns the built-in corpus.
 //
 // The PDFs are generated rather than committed: it keeps the repository free of
@@ -23,7 +27,59 @@ func Synthetic() []Case {
 		headingChapters(),
 		runningHeads(),
 		spacedHeading(),
+		codeListing(),
+		hyphenatedBreak(),
 		scanned(),
+	}
+}
+
+const listingText = "def scale(values):\n    total = 0\n    for value in values:\n        total += value\n\n    return total"
+
+// codeListing has a Courier listing between two prose paragraphs. The lines are
+// positioned on a 6pt advance grid so four columns of indentation work out to
+// 24 points, and the gap before the final line stands for a blank line.
+func codeListing() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("The listing below sums the values.", 12, 72, 760),
+		monoLine("def scale(values):", 10, 72, 730),
+		monoLine("total = 0", 10, 96, 716),
+		monoLine("for value in values:", 10, 96, 702),
+		monoLine("total += value", 10, 120, 688),
+		monoLine("return total", 10, 96, 660),
+		line("The function returns the total.", 12, 72, 620),
+	}))
+
+	return Case{
+		Name:      "code-listing",
+		PDF:       pdf,
+		WantText:  "The listing below sums the values. " + listingText + " The function returns the total.",
+		WantOrder: []string{"The listing below", "def scale(values):", "return total", "The function returns"},
+	}
+}
+
+// hyphenatedBreak covers both sides of the line-end hyphen decision: a plain
+// word split across lines loses its hyphen ("effi-" + "cient"), while a
+// compound the document writes with a hyphen mid-line keeps it ("self-" +
+// "attention"). PDFium maps the base-14 Helvetica hyphen to U+0002 at a line
+// end, which normalize turns back into a hyphen before joining.
+func hyphenatedBreak() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("This method is effi-", 12, 72, 760),
+		line("cient for large inputs.", 12, 72, 746),
+		line("We use self-attention to compare tokens.", 12, 72, 710),
+		line("The model uses self-", 12, 72, 696),
+		line("attention over the sequence.", 12, 72, 682),
+	}))
+
+	return Case{
+		Name:     "hyphenated-break",
+		PDF:      pdf,
+		WantText: "This method is efficient for large inputs. We use self-attention to compare tokens. The model uses self-attention over the sequence.",
+		WantOrder: []string{
+			"efficient",
+			"self-attention to",
+			"self-attention over",
+		},
 	}
 }
 
@@ -99,11 +155,6 @@ func runningHeads() Case {
 	}
 }
 
-// Hyphenated line breaks are covered by unit tests in internal/normalize, not
-// here: PDFium maps the hyphen of a non-embedded base-14 font to a control
-// character, so a generated fixture cannot exercise the real path. Real PDFs
-// embed their fonts and get the hyphen; the external corpus is where that shows
-// up.
 func spacedHeading() Case {
 	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
 		line("C O N T E N T S", 20, 72, 700),
