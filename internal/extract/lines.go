@@ -56,6 +56,14 @@ type piece struct {
 // things: separating columns inside a line, and clustering when a document
 // emits no newline markers at all.
 func buildLines(chars []*responses.GetPageTextStructuredChar) []line {
+	return buildLinesWithMetrics(chars, nil)
+}
+
+// buildLinesWithMetrics is buildLines with the page's per-character glyph
+// metrics, aligned by index with chars. A nil or short metrics slice keeps
+// the ink-geometry path exactly as it was.
+func buildLinesWithMetrics(chars []*responses.GetPageTextStructuredChar, metrics []charMetrics) []line {
+	_ = metrics
 	runs, sawNewline := splitRuns(chars)
 	if len(runs) == 0 {
 		return nil
