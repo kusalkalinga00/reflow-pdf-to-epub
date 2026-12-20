@@ -67,6 +67,10 @@ type Signals struct {
 	ExternalLinks   int     `json:"externalLinks"`
 	LinksSkipped    int     `json:"linksSkipped"`
 	MeanCoverage    float64 `json:"meanCoverage"`
+	CodeAsText      int     `json:"codeAsText"`
+	CodeBlocks      int     `json:"codeBlocks"`
+	SplitWords      int     `json:"splitWords"`
+	HeadingsAsText  int     `json:"headingsAsText"`
 }
 
 // Report is the verdict for one conversion.
@@ -146,6 +150,24 @@ func Evaluate(doc idm.Document, paras []render.Paragraph, chapters []string) Rep
 			s.ImagesSkipped, plural(s.ImagesSkipped))
 	}
 
+	if s.CodeAsText >= 5 {
+		deduct(min(10, 1+s.CodeAsText/20), "CODE_AS_TEXT",
+			"%d line%s set in a monospace font were left as prose instead of code.",
+			s.CodeAsText, plural(s.CodeAsText))
+	}
+
+	if s.SplitWords >= 1 {
+		deduct(min(5, 1+s.SplitWords/50), "WORDS_SPLIT",
+			"Left %d split word%s in the text; a soft hyphen or control character was not joined.",
+			s.SplitWords, plural(s.SplitWords))
+	}
+
+	if s.HeadingsAsText >= 3 {
+		deduct(min(8, 1+s.HeadingsAsText/10), "HEADINGS_AS_TEXT",
+			"%d heading%s matching the PDF outline were left as body text.",
+			s.HeadingsAsText, plural(s.HeadingsAsText))
+	}
+
 	if s.Footnotes > 0 {
 		r.Issues = append(r.Issues, Issue{
 			Severity: SeverityInfo,
@@ -219,11 +241,27 @@ func gather(doc idm.Document, paras []render.Paragraph, chapters []string) Signa
 	}
 
 	for _, p := range paras {
+		s.SplitWords += splitWordMarkers(p.Text)
 		switch p.Kind {
 		case idm.KindHeading:
 			s.Headings++
 		case idm.KindFootnote:
 			s.Footnotes++
+		case idm.KindCode:
+			s.CodeBlocks++
+		case idm.KindParagraph:
+			if matchesOutlineHeading(doc.Outline, p) {
+				s.HeadingsAsText++
+			}
+		}
+	}
+
+	// A monospace block that was never classified as code is a listing that
+	// reached the reader as prose. Furniture is excluded: a monospaced footer
+	// is not code the reader lost.
+	for _, b := range doc.Body() {
+		if b.Mono && b.Kind != idm.KindCode {
+			s.CodeAsText++
 		}
 	}
 
@@ -337,6 +375,28 @@ func Facsimile(pages, rendered, chapters int) Report {
 	r.Score = clamp(score, 1, 100)
 	r.Summary = fmt.Sprintf("Page images: %d pages rendered. The layout is faithful; the text is not selectable.", rendered)
 	return r
+}
+
+// splitWordMarkers counts the control and soft-hyphen runes the normalizer
+// leaves behind when a line-end word could not be joined. It is exact on
+// purpose: no dictionary guesses which spaces are broken words.
+func splitWordMarkers(text string) int {
+	return strings.Count(text, "\u0002") + strings.Count(text, "\u00ad")
+}
+
+// matchesOutlineHeading reports whether p is a body paragraph whose text is an
+// outline title at that title's position. A matching title on another page or
+// far down the page is a cross-reference, not a missed heading.
+func matchesOutlineHeading(outline []idm.OutlineEntry, p render.Paragraph) bool {
+	for _, e := range outline {
+		if e.Page != p.Page || !idm.TitleMatches(p.Text, e.Title) {
+			continue
+		}
+		if e.Y <= 0 || idm.InHeadingWindow(e, p.Box.Y1) {
+			return true
+		}
+	}
+	return false
 }
 
 func isGenericTitle(title string) bool {
