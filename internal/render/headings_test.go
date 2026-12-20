@@ -235,6 +235,49 @@ func TestApplyOutlineHeadingsJoinsSplitHeading(t *testing.T) {
 	}
 }
 
+func TestApplyOutlineHeadingsJoinsSplitHeadingInNumberFirstOrder(t *testing.T) {
+	tests := []struct {
+		name  string
+		paras []Paragraph
+	}{
+		{
+			name: "number then title",
+			paras: []Paragraph{
+				{Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+					Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10},
+				{Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+					Box: idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713}, FontSize: 10},
+			},
+		},
+		{
+			name: "title then number",
+			paras: []Paragraph{
+				{Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+					Box: idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713}, FontSize: 10},
+				{Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+					Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
+			got := ApplyOutlineHeadings(tt.paras, outline)
+			if len(got) != 1 {
+				t.Fatalf("got %d paragraphs, want 1: %+v", len(got), got)
+			}
+			if got[0].Text != "2.2 Tokenizing text" {
+				t.Errorf("text = %q, want %q", got[0].Text, "2.2 Tokenizing text")
+			}
+			wantBox := idm.Rect{X0: 72, Y0: 699, X1: 260, Y1: 713}
+			if got[0].Box != wantBox {
+				t.Errorf("box = %+v, want %+v", got[0].Box, wantBox)
+			}
+		})
+	}
+}
+
 func TestApplyOutlineHeadingsJoinsSplitHeadingWithoutSpans(t *testing.T) {
 	number := Paragraph{
 		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
@@ -370,41 +413,54 @@ func TestApplyOutlineHeadingsLeavesNonTextKindsUntouched(t *testing.T) {
 }
 
 func TestApplyOutlineHeadingsIsIdempotent(t *testing.T) {
-	paras := []Paragraph{
-		bodyPara("One", 1, 700, 10),
-		bodyPara("Two", 1, 680, 10),
-		bodyPara("Three", 1, 660, 10),
-		bodyPara("Body text that sets the body size for the page.", 1, 600, 10),
-		headingCandidate("Small callout", 1, 500, 14),
-		{
-			Kind: idm.KindParagraph, Text: "2.2", Page: 1,
-			Box: idm.Rect{X0: 72, Y0: 400, X1: 94, Y1: 412}, FontSize: 10,
-		},
-		{
-			Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
-			Box: idm.Rect{X0: 100, Y0: 399, X1: 260, Y1: 413}, FontSize: 10,
-		},
-	}
-	outline := []idm.OutlineEntry{
-		{Title: "One", Page: 1, Level: 1, Y: 700},
-		{Title: "Two", Page: 1, Level: 2, Y: 680},
-		{Title: "Three", Page: 1, Level: 2, Y: 660},
-		{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 412},
-		{Title: "Missing", Page: 1, Level: 2, Y: 300},
+	number := Paragraph{Kind: idm.KindParagraph, Text: "2.2", Page: 1,
+		Box: idm.Rect{X0: 72, Y0: 400, X1: 94, Y1: 412}, FontSize: 10}
+	title := Paragraph{Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
+		Box: idm.Rect{X0: 100, Y0: 399, X1: 260, Y1: 413}, FontSize: 10}
+
+	tests := []struct {
+		name   string
+		pieces []Paragraph
+	}{
+		{name: "number then title", pieces: []Paragraph{number, title}},
+		{name: "title then number", pieces: []Paragraph{title, number}},
 	}
 
-	first := ApplyOutlineHeadings(paras, outline)
-	second := ApplyOutlineHeadings(first, outline)
-	if !reflect.DeepEqual(second, first) {
-		t.Errorf("second call changed paragraphs:\nfirst  %+v\nsecond %+v", first, second)
-	}
-	if first[len(first)-1].Text != "2.2 Tokenizing text" {
-		t.Errorf("split heading = %q, want %q", first[len(first)-1].Text, "2.2 Tokenizing text")
-	}
-	for _, p := range first {
-		if p.Kind == idm.KindHeading && p.Level < 1 || p.Kind == idm.KindHeading && p.Level > 6 {
-			t.Errorf("heading %q has out-of-range level %d", p.Text, p.Level)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paras := []Paragraph{
+				bodyPara("One", 1, 700, 10),
+				bodyPara("Two", 1, 680, 10),
+				bodyPara("Three", 1, 660, 10),
+				bodyPara("Body text that sets the body size for the page.", 1, 600, 10),
+				headingCandidate("Small callout", 1, 500, 14),
+			}
+			paras = append(paras, tt.pieces...)
+			outline := []idm.OutlineEntry{
+				{Title: "One", Page: 1, Level: 1, Y: 700},
+				{Title: "Two", Page: 1, Level: 2, Y: 680},
+				{Title: "Three", Page: 1, Level: 2, Y: 660},
+				{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 412},
+				{Title: "Missing", Page: 1, Level: 2, Y: 300},
+			}
+
+			first := ApplyOutlineHeadings(paras, outline)
+			second := ApplyOutlineHeadings(first, outline)
+			if !reflect.DeepEqual(second, first) {
+				t.Errorf("second call changed paragraphs:\nfirst  %+v\nsecond %+v", first, second)
+			}
+			if first[len(first)-1].Text != "2.2 Tokenizing text" {
+				t.Errorf("split heading = %q, want %q", first[len(first)-1].Text, "2.2 Tokenizing text")
+			}
+			if first[4].Kind != idm.KindParagraph {
+				t.Errorf("unmatched small heading was not demoted on first call: %q", first[4].Kind)
+			}
+			for _, p := range first {
+				if p.Kind == idm.KindHeading && p.Level < 1 || p.Kind == idm.KindHeading && p.Level > 6 {
+					t.Errorf("heading %q has out-of-range level %d", p.Text, p.Level)
+				}
+			}
+		})
 	}
 }
 

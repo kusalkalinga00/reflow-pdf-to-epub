@@ -175,20 +175,25 @@ func joinSplitHeading(items []workItem, index, sibling int) []workItem {
 	a, b := items[left].p, items[right].p
 	matched := items[index].p
 
-	merged := a
+	// Order the text by role: the section number goes before its title even
+	// when extraction emitted the title piece first.
+	first, second := a, b
+	if isSectionNumber(second.Text) && !isSectionNumber(first.Text) {
+		first, second = second, first
+	}
+
+	merged := first
 	merged.Kind = matched.Kind
 	merged.Level = matched.Level
-	merged.Text = strings.TrimSpace(a.Text) + " " + strings.TrimSpace(b.Text)
-	merged.Spans = joinOutlineSpans(a, b, merged.Text)
+	merged.Text = strings.TrimSpace(first.Text) + " " + strings.TrimSpace(second.Text)
+	merged.Spans = joinOutlineSpans(first, second, merged.Text)
 	merged.Box = idm.Rect{
 		X0: math.Min(a.Box.X0, b.Box.X0),
 		Y0: math.Min(a.Box.Y0, b.Box.Y0),
 		X1: math.Max(a.Box.X1, b.Box.X1),
 		Y1: math.Max(a.Box.Y1, b.Box.Y1),
 	}
-	if b.FontSize > merged.FontSize {
-		merged.FontSize = b.FontSize
-	}
+	merged.FontSize = math.Max(a.FontSize, b.FontSize)
 
 	items[left] = workItem{p: merged, matched: true}
 	items[right] = workItem{p: items[right].p, removed: true}
