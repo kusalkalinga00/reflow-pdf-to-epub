@@ -673,6 +673,71 @@ func TestJoinedRowKeepsStyleOnlyWhenAllPartsAgree(t *testing.T) {
 	}
 }
 
+func TestJoinedRowKeepsStyleWhenAllPartsAgree(t *testing.T) {
+	row := []idm.Block{
+		{Kind: idm.KindParagraph, Text: "Chapter One", Page: 1, BBox: idm.Rect{X0: 60, Y0: 500, X1: 140, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ".", Page: 1, BBox: idm.Rect{X0: 148, Y0: 505, X1: 150, Y1: 506}, FontSize: 1, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ". 12", Page: 1, BBox: idm.Rect{X0: 160, Y0: 502, X1: 190, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+	}
+
+	got := joinRow(append([]idm.Block(nil), row...))
+	if len(got) != 1 {
+		t.Fatalf("rows = %d, want 1: %v", len(got), texts(got))
+	}
+	if !got[0].Mono || got[0].EmSize != 10 || got[0].Advance != 6 {
+		t.Errorf("style = Mono:%v EmSize:%v Advance:%v, want preserved when all parts agree",
+			got[0].Mono, got[0].EmSize, got[0].Advance)
+	}
+}
+
+func TestJoinRowDoesNotMergeFiguresOrEmptyBlocks(t *testing.T) {
+	textBlock := block("Chapter One", 1, 60, 500, 140, 510)
+	tests := []struct {
+		name  string
+		other idm.Block
+	}{
+		{
+			name: "figure",
+			other: idm.Block{
+				Kind: idm.KindFigure, Text: "Fig", Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+			},
+		},
+		{
+			name: "image",
+			other: idm.Block{
+				Kind: idm.KindParagraph, Text: "Pic", Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+				Image: &idm.Image{MediaType: "image/png"},
+			},
+		},
+		{
+			name: "empty text",
+			other: idm.Block{
+				Kind: idm.KindParagraph, Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The gap is 8pt, inside 1.75 * 10pt, so only the block guard
+			// prevents a merge.
+			got := joinRow([]idm.Block{textBlock, tt.other})
+			if len(got) != 2 {
+				t.Fatalf("rows = %d, want 2: %q", len(got), texts(got))
+			}
+			if got[0].Text != "Chapter One" {
+				t.Errorf("first row = %q, want untouched text block", got[0].Text)
+			}
+			if !reflect.DeepEqual(got[1], tt.other) {
+				t.Errorf("other block changed: got %+v, want %+v", got[1], tt.other)
+			}
+		})
+	}
+}
+
 func TestSectionHeadingInsideTopBandSurvivesItsRunningHead(t *testing.T) {
 	// Manning geometry: the printed "2.2 Tokenizing text" heading sits at
 	// Y1=612 on a 666pt page, inside the top furniture band, while the running
