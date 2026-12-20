@@ -223,6 +223,15 @@ func WithImageAt(page int, img ImageSpec, matrix [6]float64) Option {
 	}
 }
 
+// WithFormImage places an image on the given 1-based page through a Form
+// XObject with its own resources and a unit-square bounding box, invoked with
+// the supplied "a b c d e f cm" matrix.
+func WithFormImage(page int, img ImageSpec, matrix [6]float64) Option {
+	return func(c *config) {
+		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix, form: true})
+	}
+}
+
 // WithOutline writes a PDF outline (bookmarks) pointing at pages.
 func WithOutline(marks ...Bookmark) Option {
 	return func(c *config) { c.outline = marks }
@@ -404,6 +413,9 @@ func Build(pages int, opts ...Option) []byte {
 	}
 	for _, p := range placed {
 		objects[p.imageObj] = imageObject(p.spec)
+		if p.form {
+			objects[p.formObj] = formObject(p.imageObj)
+		}
 	}
 
 	if len(cfg.outline) > 0 {
@@ -466,6 +478,14 @@ func imageObject(spec ImageSpec) string {
 		"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
 		spec.PixelWidth, spec.PixelHeight, spec.ColorSpace, spec.BitsPerComponent,
 		spec.Filter, len(spec.Data), string(spec.Data),
+	)
+}
+
+func formObject(imageObj int) string {
+	const content = "q\n/Im1 Do\nQ\n"
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 1 1] /Resources << /XObject << /Im1 %d 0 R >> >> /Length %d >>\nstream\n%s\nendstream",
+		imageObj, len(content), content,
 	)
 }
 
