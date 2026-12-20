@@ -13,20 +13,15 @@ import (
 )
 
 type config struct {
-	mediaBox        func(page int) string
-	pages           [][]Line
-	hasPages        bool
-	rules           []LineRule
-	paths           map[int][]Path
-	outline         []Bookmark
-	image           []byte
-	imageW          int
-	imageH          int
-	imageDisplayW   float64
-	imageDisplayH   float64
-	imageFilter     string
-	imageColorspace string
-	imageBPC        int
+	mediaBox      func(page int) string
+	pages         [][]Line
+	hasPages      bool
+	rules         []LineRule
+	paths         map[int][]Path
+	outline       []Bookmark
+	image         *ImageSpec
+	imageDisplayW float64
+	imageDisplayH float64
 }
 
 // LineRule is one stroked line drawn on the first page, for table fixtures.
@@ -105,18 +100,88 @@ func WithLines(lines ...Line) Option {
 	}
 }
 
+// ImageSpec is one image XObject's encoded samples and pixel dimensions.
+type ImageSpec struct {
+	Data             []byte
+	PixelWidth       int
+	PixelHeight      int
+	Filter           string
+	ColorSpace       string
+	BitsPerComponent int
+}
+
+// JPEGImage wraps JPEG bytes as a DCTDecode RGB image.
+func JPEGImage(jpeg []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             jpeg,
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "DCTDecode",
+		ColorSpace:       "/DeviceRGB",
+		BitsPerComponent: 8,
+	}
+}
+
+// FlateImage compresses RGB samples with /FlateDecode, which is what a PNG
+// embedded in a PDF looks like once its samples are compressed.
+func FlateImage(rgb []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             flateBytes(rgb),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       "/DeviceRGB",
+		BitsPerComponent: 8,
+	}
+}
+
+// FlateGrayImage compresses one-byte-per-pixel grayscale samples with
+// /FlateDecode.
+func FlateGrayImage(gray []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             flateBytes(gray),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       "/DeviceGray",
+		BitsPerComponent: 8,
+	}
+}
+
+// IndexedImage stores one byte per pixel selecting an entry in palette, with
+// /FlateDecode. It is the shape a producer uses for line art, and the one whose
+// samples cannot be read without the palette.
+func IndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight int) ImageSpec {
+	hex := make([]byte, 0, len(palette)*6)
+	for _, entry := range palette {
+		hex = append(hex, fmt.Sprintf("%02x%02x%02x", entry[0], entry[1], entry[2])...)
+	}
+	return ImageSpec{
+		Data:             flateBytes(indices),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       fmt.Sprintf("[/Indexed /DeviceRGB %d <%s>]", len(palette)-1, hex),
+		BitsPerComponent: 8,
+	}
+}
+
+func flateBytes(data []byte) []byte {
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	zw.Write(data)
+	zw.Close()
+	return compressed.Bytes()
+}
+
 // WithImage draws a JPEG on the first page. The bytes must already be a JPEG;
 // displayWidth and displayHeight are in points.
 func WithImage(jpeg []byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		c.image = jpeg
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := JPEGImage(jpeg, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "DCTDecode"
-		c.imageColorspace = "/DeviceRGB"
-		c.imageBPC = 8
 	}
 }
 
@@ -124,46 +189,20 @@ func WithImage(jpeg []byte, pixelWidth, pixelHeight int, displayWidth, displayHe
 // PNG embedded in a PDF looks like once its samples are compressed.
 func WithFlateImage(rgb []byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		var compressed bytes.Buffer
-		zw := zlib.NewWriter(&compressed)
-		zw.Write(rgb)
-		zw.Close()
-
-		c.image = compressed.Bytes()
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := FlateImage(rgb, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "FlateDecode"
-		c.imageColorspace = "/DeviceRGB"
-		c.imageBPC = 8
 	}
 }
 
-// WithIndexedImage draws a palette image on the first page: one byte per pixel
-// selecting an entry in palette, stored with /FlateDecode. It is the shape a
-// producer uses for line art, and the one whose samples cannot be read without
-// the palette.
+// WithIndexedImage draws a palette image on the first page.
 func WithIndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		var compressed bytes.Buffer
-		zw := zlib.NewWriter(&compressed)
-		zw.Write(indices)
-		zw.Close()
-
-		hex := make([]byte, 0, len(palette)*6)
-		for _, entry := range palette {
-			hex = append(hex, fmt.Sprintf("%02x%02x%02x", entry[0], entry[1], entry[2])...)
-		}
-
-		c.image = compressed.Bytes()
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := IndexedImage(indices, palette, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "FlateDecode"
-		c.imageColorspace = fmt.Sprintf("[/Indexed /DeviceRGB %d <%s>]", len(palette)-1, hex)
-		c.imageBPC = 8
 	}
 }
 
@@ -203,6 +242,8 @@ func Build(pages int, opts ...Option) []byte {
 		firstPage = 5
 	)
 
+	hasLegacyImage := cfg.image != nil && len(cfg.image.Data) > 0
+
 	monoPages := make([]bool, pages)
 	hasMono := false
 	if cfg.hasPages {
@@ -216,7 +257,7 @@ func Build(pages int, opts ...Option) []byte {
 	// monospace support, so documents without mono lines keep the same bytes.
 	lastFixedObj := firstPage + 2*pages - 1
 	newObjects := 0
-	if len(cfg.image) > 0 {
+	if hasLegacyImage {
 		newObjects++
 	}
 	if len(cfg.outline) > 0 {
@@ -250,7 +291,7 @@ func Build(pages int, opts ...Option) []byte {
 		if paths := cfg.paths[i+1]; len(paths) > 0 {
 			stream += pathsContent(paths)
 		}
-		if i == 0 && len(cfg.image) > 0 {
+		if i == 0 && hasLegacyImage {
 			stream += fmt.Sprintf("\nq %.2f 0 0 %.2f 150 300 cm /Im1 Do Q\n",
 				cfg.imageDisplayW, cfg.imageDisplayH)
 		}
@@ -259,7 +300,7 @@ func Build(pages int, opts ...Option) []byte {
 			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
 		}
 		resources += " >>"
-		if len(cfg.image) > 0 {
+		if hasLegacyImage {
 			resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", firstPage+2*pages)
 		}
 		objects[pageNum] = fmt.Sprintf(
@@ -280,11 +321,11 @@ func Build(pages int, opts ...Option) []byte {
 	// the object after it; everything else starts at the next free number.
 	maxObj := firstPage + 2*pages - 1
 
-	if len(cfg.image) > 0 {
+	if hasLegacyImage {
 		objects[maxObj+1] = fmt.Sprintf(
 			"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
-			cfg.imageW, cfg.imageH, cfg.imageColorspace, cfg.imageBPC,
-			cfg.imageFilter, len(cfg.image), string(cfg.image),
+			cfg.image.PixelWidth, cfg.image.PixelHeight, cfg.image.ColorSpace, cfg.image.BitsPerComponent,
+			cfg.image.Filter, len(cfg.image.Data), string(cfg.image.Data),
 		)
 		maxObj++
 	}
