@@ -1,0 +1,738 @@
+package testpdf_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/klippa-app/go-pdfium"
+	"github.com/klippa-app/go-pdfium/enums"
+	"github.com/klippa-app/go-pdfium/references"
+	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/klippa-app/go-pdfium/responses"
+	"github.com/klippa-app/go-pdfium/single_threaded"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
+)
+
+// openPDF starts a single-threaded PDFium instance and opens data in it. Both
+// are closed when the test finishes.
+func openPDF(t *testing.T, data []byte) (pdfium.Pdfium, references.FPDF_DOCUMENT) {
+	t.Helper()
+
+	pool := single_threaded.Init(single_threaded.Config{})
+	t.Cleanup(func() { _ = pool.Close() })
+
+	instance, err := pool.GetInstance(10 * time.Second)
+	if err != nil {
+		t.Fatalf("start pdfium: %v", err)
+	}
+	doc, err := instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))),
+		FileReaderSize: int64(len(data)),
+	})
+	if err != nil {
+		t.Fatalf("open document: %v", err)
+	}
+	t.Cleanup(func() {
+		instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	})
+	return instance, doc.Document
+}
+
+func pageAt(doc references.FPDF_DOCUMENT, index int) requests.Page {
+	return requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
+}
+
+func structuredChars(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) []*responses.GetPageTextStructuredChar {
+	t.Helper()
+
+	text, err := instance.GetPageTextStructured(&requests.GetPageTextStructured{
+		Page:                   pageAt(doc, index),
+		Mode:                   requests.GetPageTextStructuredModeChars,
+		CollectFontInformation: true,
+	})
+	if err != nil {
+		t.Fatalf("structured text on page %d: %v", index+1, err)
+	}
+	return text.Chars
+}
+
+func fontNames(chars []*responses.GetPageTextStructuredChar) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, c := range chars {
+		if c == nil || c.FontInformation == nil {
+			continue
+		}
+		name := c.FontInformation.Name
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
+func hasFont(namePart string, names []string) bool {
+	for _, name := range names {
+		if strings.Contains(name, namePart) {
+			return true
+		}
+	}
+	return false
+}
+
+func pageObjects(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) []references.FPDF_PAGEOBJECT {
+	t.Helper()
+
+	count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: pageAt(doc, index)})
+	if err != nil {
+		t.Fatalf("count objects on page %d: %v", index+1, err)
+	}
+	objects := make([]references.FPDF_PAGEOBJECT, 0, count.Count)
+	for i := 0; i < count.Count; i++ {
+		obj, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{
+			Page:  pageAt(doc, index),
+			Index: i,
+		})
+		if err != nil {
+			t.Fatalf("object %d on page %d: %v", i, index+1, err)
+		}
+		objects = append(objects, obj.PageObject)
+	}
+	return objects
+}
+
+func objectType(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) enums.FPDF_PAGEOBJ {
+	t.Helper()
+
+	kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object})
+	if err != nil {
+		t.Fatalf("object type: %v", err)
+	}
+	return kind.Type
+}
+
+func objectBounds(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) *responses.FPDFPageObj_GetBounds {
+	t.Helper()
+
+	bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object})
+	if err != nil {
+		t.Fatalf("object bounds: %v", err)
+	}
+	return bounds
+}
+
+func approx(t *testing.T, name string, got, want, tolerance float64) {
+	t.Helper()
+
+	if math.Abs(got-want) > tolerance {
+		t.Errorf("%s = %v, want %v (±%v)", name, got, want, tolerance)
+	}
+}
+
+func makeJPEG(t *testing.T) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			img.Set(x, y, color.RGBA{R: 200, G: 30, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func objectMatrix(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) [6]float64 {
+	t.Helper()
+
+	matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
+	if err != nil {
+		t.Fatalf("object matrix: %v", err)
+	}
+	m := matrix.Matrix
+	return [6]float64{float64(m.A), float64(m.B), float64(m.C), float64(m.D), float64(m.E), float64(m.F)}
+}
+
+func fillColor(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) [4]int {
+	t.Helper()
+
+	color, err := instance.FPDFPageObj_GetFillColor(&requests.FPDFPageObj_GetFillColor{PageObject: object})
+	if err != nil {
+		t.Fatalf("fill color: %v", err)
+	}
+	c := color.FillColor
+	return [4]int{int(c.R), int(c.G), int(c.B), int(c.A)}
+}
+
+func strokeColor(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) [4]int {
+	t.Helper()
+
+	color, err := instance.FPDFPageObj_GetStrokeColor(&requests.FPDFPageObj_GetStrokeColor{PageObject: object})
+	if err != nil {
+		t.Fatalf("stroke color: %v", err)
+	}
+	c := color.StrokeColor
+	return [4]int{int(c.R), int(c.G), int(c.B), int(c.A)}
+}
+
+func strokeWidth(t *testing.T, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) float64 {
+	t.Helper()
+
+	width, err := instance.FPDFPageObj_GetStrokeWidth(&requests.FPDFPageObj_GetStrokeWidth{PageObject: object})
+	if err != nil {
+		t.Fatalf("stroke width: %v", err)
+	}
+	return float64(width.StrokeWidth)
+}
+
+func TestMonoLineUsesCourier(t *testing.T) {
+	t.Run("mono", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "if x := 1 {}", Size: 12, X: 72, Y: 700, Font: "mono"},
+		}))
+		instance, doc := openPDF(t, pdf)
+		names := fontNames(structuredChars(t, instance, doc, 0))
+		if !hasFont("Courier", names) {
+			t.Errorf("fonts = %v, want one containing Courier", names)
+		}
+		if hasFont("Helvetica", names) {
+			t.Errorf("fonts = %v, do not want Helvetica on a mono-only page", names)
+		}
+	})
+
+	t.Run("default", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "Helvetica line", Size: 12, X: 72, Y: 700},
+		}))
+		instance, doc := openPDF(t, pdf)
+		names := fontNames(structuredChars(t, instance, doc, 0))
+		if !hasFont("Helvetica", names) {
+			t.Errorf("fonts = %v, want one containing Helvetica", names)
+		}
+		if hasFont("Courier", names) {
+			t.Errorf("fonts = %v, do not want Courier on a Helvetica-only page", names)
+		}
+	})
+}
+
+// TestHelveticaLineEndHyphenDocumentsPDFiumQuirk pins how PDFium reports a
+// line-end hyphen in the non-embedded base-14 Helvetica face: when a line
+// ending in "-" is followed by another line, PDFium replaces the hyphen and
+// line break with a single U+0002 (STX). A lone final line still extracts the
+// literal "-". Later regression tests rely on this exact behaviour when they
+// build hyphenated line-end fixtures.
+func TestHelveticaLineEndHyphenDocumentsPDFiumQuirk(t *testing.T) {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		{Text: "broken-", Size: 12, X: 72, Y: 700},
+		{Text: "next", Size: 12, X: 72, Y: 660},
+	}))
+	instance, doc := openPDF(t, pdf)
+	chars := structuredChars(t, instance, doc, 0)
+
+	var got strings.Builder
+	for _, c := range chars {
+		got.WriteString(c.Text)
+	}
+	const want = "broken\u0002next"
+	if got.String() != want {
+		t.Errorf("extracted text = %q, want %q", got.String(), want)
+	}
+}
+
+func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
+	pdf := testpdf.Build(2,
+		testpdf.WithPages(nil, nil),
+		testpdf.WithPaths(2,
+			testpdf.Path{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{50, 60, 100, 40}}},
+				Fill:    true,
+				FillRGB: [3]float64{0.8, 0.1, 0.1},
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{40, 300}},
+					{Op: "l", Args: []float64{140, 300}},
+				},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0.1, 0.2, 0.8},
+				LineWidth: 2,
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{300, 100}},
+					{Op: "c", Args: []float64{350, 200, 400, 200, 450, 100}},
+				},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0, 0, 0},
+				LineWidth: 1,
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{200, 400}},
+					{Op: "l", Args: []float64{260, 400}},
+					{Op: "l", Args: []float64{260, 460}},
+					{Op: "l", Args: []float64{200, 460}},
+					{Op: "h"},
+				},
+				Fill:      true,
+				Stroke:    true,
+				FillRGB:   [3]float64{1, 0, 0},
+				StrokeRGB: [3]float64{0, 0, 1},
+				LineWidth: 3,
+			},
+		),
+	)
+
+	if !bytes.Contains(pdf, []byte("\nh\nB\n")) {
+		t.Error("content stream is missing the closepath and fill+stroke operators")
+	}
+
+	instance, doc := openPDF(t, pdf)
+	if got := len(pageObjects(t, instance, doc, 0)); got != 0 {
+		t.Errorf("page 1 has %d objects, want 0", got)
+	}
+
+	objects := pageObjects(t, instance, doc, 1)
+	if len(objects) != 4 {
+		t.Fatalf("page 2 has %d objects, want 4", len(objects))
+	}
+	for i, obj := range objects {
+		if got := objectType(t, instance, obj); got != enums.FPDF_PAGEOBJ_PATH {
+			t.Errorf("object %d type = %v, want path", i, got)
+		}
+	}
+
+	rect := objectBounds(t, instance, objects[0])
+	approx(t, "rect left", float64(rect.Left), 50, 0.5)
+	approx(t, "rect bottom", float64(rect.Bottom), 60, 0.5)
+	approx(t, "rect right", float64(rect.Right), 150, 0.5)
+	approx(t, "rect top", float64(rect.Top), 100, 0.5)
+
+	// PDFium expands a stroked path's bounds by its line width, so allow the
+	// 2-point stroke on each side of the segment's geometry.
+	line := objectBounds(t, instance, objects[1])
+	approx(t, "line left", float64(line.Left), 40, 2.5)
+	approx(t, "line bottom", float64(line.Bottom), 300, 2.5)
+	approx(t, "line right", float64(line.Right), 140, 2.5)
+	approx(t, "line top", float64(line.Top), 300, 2.5)
+
+	// PDFium's curve bounds include the control points, so the reported top is
+	// the control-point y of 200 rather than the tight Bezier top of 175.
+	curve := objectBounds(t, instance, objects[2])
+	approx(t, "curve left", float64(curve.Left), 300, 2)
+	approx(t, "curve bottom", float64(curve.Bottom), 100, 2)
+	approx(t, "curve right", float64(curve.Right), 450, 2)
+	approx(t, "curve top", float64(curve.Top), 200, 1)
+
+	closed := objectBounds(t, instance, objects[3])
+	approx(t, "closed path left", float64(closed.Left), 200, 4)
+	approx(t, "closed path bottom", float64(closed.Bottom), 400, 4)
+	approx(t, "closed path right", float64(closed.Right), 260, 4)
+	approx(t, "closed path top", float64(closed.Top), 460, 4)
+
+	gradient := fillColor(t, instance, objects[3])
+	if gradient[0] != 255 || gradient[1] != 0 || gradient[2] != 0 {
+		t.Errorf("closed path fill = %v, want red", gradient)
+	}
+	stroke := strokeColor(t, instance, objects[3])
+	if stroke[0] != 0 || stroke[1] != 0 || stroke[2] != 255 {
+		t.Errorf("closed path stroke = %v, want blue", stroke)
+	}
+	approx(t, "closed path line width", strokeWidth(t, instance, objects[3]), 3, 0.01)
+}
+
+func TestDefaultPageSeparatesPathsFromText(t *testing.T) {
+	pdf := testpdf.Build(1, testpdf.WithPaths(1, testpdf.Path{
+		Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{50, 60, 100, 40}}},
+		Fill:    true,
+		FillRGB: [3]float64{0.8, 0.1, 0.1},
+	}))
+
+	if bytes.Contains(pdf, []byte("ETq")) {
+		t.Fatal("content stream joins the default text end to the path start")
+	}
+	if !bytes.Contains(pdf, []byte("Tj ET\nq\n")) {
+		t.Error("content stream does not separate the default text from the path")
+	}
+
+	instance, doc := openPDF(t, pdf)
+	objects := pageObjects(t, instance, doc, 0)
+	if len(objects) != 2 {
+		t.Fatalf("page has %d objects, want text and path", len(objects))
+	}
+	var paths []references.FPDF_PAGEOBJECT
+	for _, obj := range objects {
+		if objectType(t, instance, obj) == enums.FPDF_PAGEOBJ_PATH {
+			paths = append(paths, obj)
+		}
+	}
+	if len(paths) != 1 {
+		t.Fatalf("page has %d path objects, want 1", len(paths))
+	}
+	bounds := objectBounds(t, instance, paths[0])
+	approx(t, "path left", float64(bounds.Left), 50, 0.5)
+	approx(t, "path bottom", float64(bounds.Bottom), 60, 0.5)
+	approx(t, "path right", float64(bounds.Right), 150, 0.5)
+	approx(t, "path top", float64(bounds.Top), 100, 0.5)
+}
+
+func TestDefaultPageSeparatesRulesFromText(t *testing.T) {
+	pdf := testpdf.Build(1, testpdf.WithRules(testpdf.LineRule{X0: 45, Y0: 680, X1: 549, Y1: 680}))
+
+	if bytes.Contains(pdf, []byte("ET45.00")) {
+		t.Fatal("content stream joins the default text end to the rule start")
+	}
+	if !bytes.Contains(pdf, []byte("Tj ET\n45.00 680.00 m 549.00 680.00 l S\n")) {
+		t.Error("content stream does not separate the default text from the rule")
+	}
+}
+
+func TestNonFiniteNumbersBecomeZero(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithPaths(1, testpdf.Path{
+			Ops: []testpdf.PathOp{
+				{Op: "m", Args: []float64{math.NaN(), math.Inf(1)}},
+				{Op: "l", Args: []float64{math.Inf(-1), 100}},
+			},
+			Fill:      true,
+			FillRGB:   [3]float64{math.NaN(), math.Inf(1), math.Inf(-1)},
+			LineWidth: math.Inf(1),
+		}),
+		testpdf.WithImageAt(1,
+			testpdf.JPEGImage([]byte("x"), 1, 1),
+			[6]float64{math.NaN(), 0, 0, 50, 100, 300},
+		),
+	)
+
+	for _, bad := range []string{"NaN", "+Inf", "-Inf"} {
+		if bytes.Contains(pdf, []byte(bad)) {
+			t.Errorf("PDF contains invalid numeric token %q", bad)
+		}
+	}
+	for _, want := range []string{"0 w\n", "0 0 0 rg\n", "0 0 m\n0 100 l\n", "0 0 0 50 100 300 cm"} {
+		if !bytes.Contains(pdf, []byte(want)) {
+			t.Errorf("content stream is missing %q", want)
+		}
+	}
+}
+
+func TestOutOfRangeImagesAreIgnored(t *testing.T) {
+	base := testpdf.Build(1, testpdf.WithPages(nil))
+	withIgnored := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithImageAt(0, testpdf.FlateImage([]byte{1, 2, 3, 4, 5, 6}, 2, 1), [6]float64{10, 0, 0, 10, 0, 0}),
+		testpdf.WithImageAt(2, testpdf.FlateImage([]byte{1, 2, 3, 4, 5, 6}, 2, 1), [6]float64{10, 0, 0, 10, 0, 0}),
+		testpdf.WithFormImage(5, testpdf.FlateImage([]byte{1, 2, 3, 4, 5, 6}, 2, 1), [6]float64{10, 0, 0, 10, 0, 0}),
+	)
+	if !bytes.Equal(base, withIgnored) {
+		t.Error("out-of-range images changed the output PDF")
+	}
+}
+
+func TestWithImageAtPlacesImagesOnRequestedPages(t *testing.T) {
+	jpegData := makeJPEG(t)
+	pdf := testpdf.Build(3,
+		testpdf.WithPages(nil, nil, nil),
+		testpdf.WithImageAt(1,
+			testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2),
+			[6]float64{60, 0, 0, 40, 100, 500},
+		),
+		testpdf.WithImageAt(1,
+			testpdf.JPEGImage(jpegData, 2, 2),
+			[6]float64{50, 0, 0, -50, 200, 400},
+		),
+		testpdf.WithImageAt(3,
+			testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2),
+			[6]float64{30, 0, 0, 30, 150, 250},
+		),
+	)
+
+	instance, doc := openPDF(t, pdf)
+
+	page1 := pageObjects(t, instance, doc, 0)
+	if len(page1) != 2 {
+		t.Fatalf("page 1 has %d objects, want 2 images", len(page1))
+	}
+	for i, obj := range page1 {
+		if got := objectType(t, instance, obj); got != enums.FPDF_PAGEOBJ_IMAGE {
+			t.Errorf("page 1 object %d type = %v, want image", i, got)
+		}
+	}
+
+	meta, err := instance.FPDFImageObj_GetImageMetadata(&requests.FPDFImageObj_GetImageMetadata{
+		ImageObject: page1[0],
+		Page:        pageAt(doc, 0),
+	})
+	if err != nil {
+		t.Fatalf("image metadata: %v", err)
+	}
+	if meta.ImageMetadata.Width != 2 || meta.ImageMetadata.Height != 2 {
+		t.Errorf("page 1 image 0 pixel size = %dx%d, want 2x2",
+			meta.ImageMetadata.Width, meta.ImageMetadata.Height)
+	}
+
+	upright := objectMatrix(t, instance, page1[0])
+	for i, want := range [6]float64{60, 0, 0, 40, 100, 500} {
+		approx(t, "upright matrix component", upright[i], want, 0.01)
+	}
+
+	flipped := objectMatrix(t, instance, page1[1])
+	for i, want := range [6]float64{50, 0, 0, -50, 200, 400} {
+		approx(t, "flipped matrix component", flipped[i], want, 0.01)
+	}
+	if flipped[3] >= 0 {
+		t.Errorf("flipped image d = %v, want a negative value", flipped[3])
+	}
+	flippedBounds := objectBounds(t, instance, page1[1])
+	approx(t, "flipped image left", float64(flippedBounds.Left), 200, 0.5)
+	approx(t, "flipped image bottom", float64(flippedBounds.Bottom), 350, 0.5)
+	approx(t, "flipped image right", float64(flippedBounds.Right), 250, 0.5)
+	approx(t, "flipped image top", float64(flippedBounds.Top), 400, 0.5)
+
+	if got := len(pageObjects(t, instance, doc, 1)); got != 0 {
+		t.Errorf("page 2 has %d objects, want 0", got)
+	}
+
+	page3 := pageObjects(t, instance, doc, 2)
+	if len(page3) != 1 {
+		t.Fatalf("page 3 has %d objects, want 1 image", len(page3))
+	}
+	if got := objectType(t, instance, page3[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+		t.Errorf("page 3 object type = %v, want image", got)
+	}
+	page3Matrix := objectMatrix(t, instance, page3[0])
+	for i, want := range [6]float64{30, 0, 0, 30, 150, 250} {
+		approx(t, "page 3 matrix component", page3Matrix[i], want, 0.01)
+	}
+}
+
+func TestImageSpecsAreReadableByPDFium(t *testing.T) {
+	cases := []struct {
+		name string
+		spec testpdf.ImageSpec
+	}{
+		{name: "jpeg", spec: testpdf.JPEGImage(makeJPEG(t), 2, 2)},
+		{name: "flate-rgb", spec: testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2)},
+		{name: "flate-gray", spec: testpdf.FlateGrayImage([]byte{0, 85, 170, 255}, 2, 2)},
+		{name: "indexed", spec: testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithPages(nil),
+				testpdf.WithImageAt(1, tc.spec, [6]float64{40, 0, 0, 40, 50, 400}),
+			)
+			instance, doc := openPDF(t, pdf)
+			objects := pageObjects(t, instance, doc, 0)
+			if len(objects) != 1 {
+				t.Fatalf("objects = %d, want 1 image", len(objects))
+			}
+			if got := objectType(t, instance, objects[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+				t.Fatalf("object type = %v, want image", got)
+			}
+			meta, err := instance.FPDFImageObj_GetImageMetadata(&requests.FPDFImageObj_GetImageMetadata{
+				ImageObject: objects[0],
+				Page:        pageAt(doc, 0),
+			})
+			if err != nil {
+				t.Fatalf("image metadata: %v", err)
+			}
+			if meta.ImageMetadata.Width != 2 || meta.ImageMetadata.Height != 2 {
+				t.Errorf("pixel size = %dx%d, want 2x2",
+					meta.ImageMetadata.Width, meta.ImageMetadata.Height)
+			}
+		})
+	}
+}
+
+func TestWithFormImageWrapsImageInFormXObject(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithFormImage(1,
+			testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2),
+			[6]float64{80, 0, 0, 60, 100, 300},
+		),
+		testpdf.WithFormImage(1,
+			testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2),
+			[6]float64{50, 0, 0, 40, 250, 100},
+		),
+	)
+	instance, doc := openPDF(t, pdf)
+
+	objects := pageObjects(t, instance, doc, 0)
+	if len(objects) != 2 {
+		t.Fatalf("page 1 has %d objects, want 2 forms", len(objects))
+	}
+
+	cases := []struct {
+		name   string
+		matrix [6]float64
+		bounds [4]float64 // left, bottom, right, top
+	}{
+		{
+			name:   "flate",
+			matrix: [6]float64{80, 0, 0, 60, 100, 300},
+			bounds: [4]float64{100, 300, 180, 360},
+		},
+		{
+			name:   "indexed",
+			matrix: [6]float64{50, 0, 0, 40, 250, 100},
+			bounds: [4]float64{250, 100, 300, 140},
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			form := objects[i]
+			if got := objectType(t, instance, form); got != enums.FPDF_PAGEOBJ_FORM {
+				t.Fatalf("page object type = %v, want form", got)
+			}
+
+			count, err := instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: form})
+			if err != nil {
+				t.Fatalf("form object count: %v", err)
+			}
+			if count.Count != 1 {
+				t.Fatalf("form has %d objects, want 1", count.Count)
+			}
+
+			child, err := instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: form, Index: 0})
+			if err != nil {
+				t.Fatalf("form child: %v", err)
+			}
+			if got := objectType(t, instance, child.PageObject); got != enums.FPDF_PAGEOBJ_IMAGE {
+				t.Errorf("form child type = %v, want image", got)
+			}
+
+			formMatrix := objectMatrix(t, instance, form)
+			for j, want := range tc.matrix {
+				approx(t, "form matrix component", formMatrix[j], want, 0.01)
+			}
+			bounds := objectBounds(t, instance, form)
+			approx(t, "form left", float64(bounds.Left), tc.bounds[0], 0.5)
+			approx(t, "form bottom", float64(bounds.Bottom), tc.bounds[1], 0.5)
+			approx(t, "form right", float64(bounds.Right), tc.bounds[2], 0.5)
+			approx(t, "form top", float64(bounds.Top), tc.bounds[3], 0.5)
+		})
+	}
+}
+
+// TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
+// options that predate monospace lines, paths and placed images. Later tasks
+// rely on testpdf being deterministic, and the claims in the package docs are
+// about the file as a whole, not just its rendered text.
+func TestExistingOptionOutputBytesUnchanged(t *testing.T) {
+	cases := []struct {
+		name string
+		pdf  []byte
+		want string
+	}{
+		{
+			name: "default1",
+			pdf:  testpdf.Build(1),
+			want: "289f8b7795df917dcdb2100c092416c47a2ebdf66adc34994e00903de5f02edc",
+		},
+		{
+			name: "default3",
+			pdf:  testpdf.Build(3),
+			want: "525a3c11db12cdfba8297acea9937bfe3d384e5a8e437b6c187c269631458d07",
+		},
+		{
+			name: "mediabox2",
+			pdf: testpdf.Build(2, testpdf.WithMediaBox(func(page int) string {
+				return "[0 0 612 792]"
+			})),
+			want: "25848f76ebb839d2ba7bca6315670e941fc9ce843704ff82ae59a429399826c8",
+		},
+		{
+			name: "lines1",
+			pdf: testpdf.Build(1, testpdf.WithLines(
+				testpdf.Line{Text: "Chapter One", Size: 24, X: 72, Y: 700},
+				testpdf.Line{Text: "Body (text).", Size: 10, X: 72, Y: 660},
+			)),
+			want: "2638cbccf871737cd87626f5fef8b66cafce37ddbe8c16fd5392edef0d4f3a4c",
+		},
+		{
+			name: "pages2",
+			pdf: testpdf.Build(2, testpdf.WithPages(
+				[]testpdf.Line{{Text: "First", Size: 12, X: 72, Y: 700}},
+				[]testpdf.Line{{Text: "Second", Size: 12, X: 72, Y: 700}},
+			)),
+			want: "57212363f953107922d206f54260dda7541b356a6323edd5c570ac9d3bb91567",
+		},
+		{
+			name: "rules1",
+			pdf: testpdf.Build(1,
+				testpdf.WithPages([]testpdf.Line{{Text: "Table", Size: 12, X: 72, Y: 700}}),
+				testpdf.WithRules(
+					testpdf.LineRule{X0: 45, Y0: 680, X1: 549, Y1: 680},
+					testpdf.LineRule{X0: 45, Y0: 600, X1: 549, Y1: 600},
+				),
+			),
+			want: "9ac98a0fad9ddee870ccb0f90bdfebfe747d817da68da7b9c12f824e4a2134e1",
+		},
+		{
+			name: "outline2",
+			pdf: testpdf.Build(2, testpdf.WithOutline(
+				testpdf.Bookmark{Title: "Chapter One", Page: 1},
+				testpdf.Bookmark{Title: "Chapter Two", Page: 2, Y: 400},
+			)),
+			want: "cd32cdc3ab79cb285b73d9470c9d641f0c58ec42bfb110fdb669675509da0d5f",
+		},
+		{
+			name: "image1",
+			pdf:  testpdf.Build(1, testpdf.WithImage([]byte("jpegdata"), 2, 3, 10, 20)),
+			want: "d828e88fc337326521a18e3fe3bdbc340522d33d35a4515bca3a9fb17b6ea3c1",
+		},
+		{
+			name: "flate1",
+			pdf:  testpdf.Build(1, testpdf.WithFlateImage([]byte{1, 2, 3, 4, 5, 6}, 2, 1, 10, 20)),
+			want: "d65f7df44353eaca154711dc6047ee944d22ce28281b8d8e75ae71e67183ad08",
+		},
+		{
+			name: "indexed1",
+			pdf: testpdf.Build(1, testpdf.WithIndexedImage(
+				[]byte{0, 1, 1, 0},
+				[][3]byte{{10, 20, 30}, {40, 50, 60}},
+				2, 2, 30, 40,
+			)),
+			want: "1d74c0deb126e31f48f3cee2bf871c3992f01a65e07ac3ca09528002142305e3",
+		},
+		{
+			name: "combined2",
+			pdf: testpdf.Build(2,
+				testpdf.WithLines(testpdf.Line{Text: "One", Size: 12, X: 72, Y: 700}),
+				testpdf.WithRules(testpdf.LineRule{X0: 0, Y0: 0, X1: 100, Y1: 100}),
+				testpdf.WithImage([]byte("jpegdata"), 2, 2, 10, 20),
+				testpdf.WithOutline(testpdf.Bookmark{Title: "One", Page: 1}),
+			),
+			want: "45c753dfeb9b9ee0947ce38356d478a561f7eaa201de0ee565537f13f712795e",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sum := sha256.Sum256(tc.pdf)
+			if got := hex.EncodeToString(sum[:]); got != tc.want {
+				t.Errorf("sha256 = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
