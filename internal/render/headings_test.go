@@ -120,6 +120,86 @@ func TestApplyOutlineHeadingsUnpositionedTakesFirstMatch(t *testing.T) {
 	}
 }
 
+func TestIsSectionNumber(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"A.1", true},
+		{"a.1", true},
+		{"A.7", true},
+		{"D.2", true},
+		{"E.4", true},
+		{"2", true},
+		{"2.2", true},
+		{"3.6.1.", true},
+		{" A.1 ", true},
+		{"A.1.2", true},
+		{"A Tale", false},
+		{"A.", false},
+		{"AA.1", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := isSectionNumber(tt.text); got != tt.want {
+			t.Errorf("isSectionNumber(%q) = %v, want %v", tt.text, got, tt.want)
+		}
+	}
+}
+
+func TestSplitHeadingAppendixNumber(t *testing.T) {
+	tests := []struct {
+		name       string
+		outline    string
+		number     string
+		title      string
+		numberKind idm.Kind
+	}{
+		{"A.1 number as heading", "A.1 What is PyTorch?", "A.1", "What is PyTorch?", idm.KindHeading},
+		{"A.1 number as paragraph", "A.1 What is PyTorch?", "A.1", "What is PyTorch?", idm.KindParagraph},
+		{"A.7 number as heading", "A.7 A typical training loop", "A.7", "A typical training loop", idm.KindHeading},
+		{"A.7 number as paragraph", "A.7 A typical training loop", "A.7", "A typical training loop", idm.KindParagraph},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			number := Paragraph{
+				Kind: tt.numberKind, Text: tt.number, Page: 1,
+				Box: idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712}, FontSize: 10,
+			}
+			title := Paragraph{
+				Kind: idm.KindParagraph, Text: tt.title, Page: 1,
+				Box: idm.Rect{X0: 100, Y0: 699, X1: 300, Y1: 713}, FontSize: 10,
+			}
+			entry := idm.OutlineEntry{Title: tt.outline, Page: 1, Level: 2, Y: 712}
+
+			// On this branch idm.TitleMatches cannot strip "A.1" from the
+			// outline title yet; the joined text matches it exactly.
+			if !splitPieces(title, number, entry) {
+				t.Fatalf("splitPieces refused %q + %q for %q", number.Text, title.Text, entry.Title)
+			}
+			items := []workItem{{p: number}, {p: title}}
+			items[1].matched = true
+			items[1].p.Kind = idm.KindHeading
+			items[1].p.Level = 2
+			sibling := findSplitSibling(items, 1, entry)
+			if sibling != 0 {
+				t.Fatalf("findSplitSibling() = %d, want 0", sibling)
+			}
+			items = joinSplitHeading(items, 1, sibling)
+			if items[0].p.Text != tt.outline {
+				t.Errorf("joined text = %q, want %q", items[0].p.Text, tt.outline)
+			}
+			if items[0].p.Kind != idm.KindHeading || items[0].p.Level != 2 {
+				t.Errorf("joined kind/level = %q/%d, want heading/2", items[0].p.Kind, items[0].p.Level)
+			}
+			if !items[1].removed {
+				t.Error("consumed number piece was not removed")
+			}
+		})
+	}
+}
+
 func TestApplyOutlineHeadingsJoinsSplitHeading(t *testing.T) {
 	number := Paragraph{
 		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
