@@ -8,7 +8,7 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
-// outlineDemotionPercent is the fraction of positioned outline entries that
+// outlineDemotionPercent is the percentage of positioned outline entries that
 // must match before the outline is trusted to override font-size headings.
 const outlineDemotionPercent = 60
 
