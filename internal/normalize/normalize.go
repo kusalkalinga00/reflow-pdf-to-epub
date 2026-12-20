@@ -95,15 +95,15 @@ func CollectHyphenEvidence(blocks []idm.Block) *HyphenEvidence {
 	prevEndedHyphen := false
 	for _, b := range blocks {
 		if b.Kind == idm.KindCode || b.Mono {
+			prevEndedHyphen = false
 			continue
 		}
-		skipFirst := prevEndedHyphen
-		for _, line := range strings.Split(b.Text, "\n") {
-			for _, tok := range lineTokens(line) {
-				if skipFirst {
-					skipFirst = false
-					continue
-				}
+		for i, line := range strings.Split(b.Text, "\n") {
+			toks := lineTokens(line)
+			if i == 0 && prevEndedHyphen && len(toks) > 0 {
+				toks = toks[1:]
+			}
+			for _, tok := range toks {
 				low := strings.ToLower(normalizeHyphens(tok))
 				if strings.Contains(low, "-") {
 					ev.hyphenated[low]++
@@ -490,7 +490,7 @@ func opensAfterHyphen(r rune) bool {
 	if strings.ContainsRune("#*\u00a7\u2022\u25e6\u25aa\u25ad", r) {
 		return true
 	}
-	return unicode.Is(unicode.Ps, r) || unicode.IsSymbol(r)
+	return unicode.Is(unicode.Ps, r) || unicode.Is(unicode.Pi, r) || unicode.IsSymbol(r)
 }
 
 // hyphenInsideWord reports whether the line's final hyphen follows a letter,

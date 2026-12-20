@@ -176,6 +176,7 @@ func TestJoinLines(t *testing.T) {
 		{"mark before hyphen", "\u0915\u0902-", "\u092a\u094d\u092f\u0942\u091f\u0930", "\u0915\u0902\u092a\u094d\u092f\u0942\u091f\u0930"},
 		{"hyphen before marker", "instruction-", "### Response", "instruction- ### Response"},
 		{"hyphen before closing paren", "exam-", ")", "exam-)"},
+		{"hyphen before opening quote", "instruction-", "\u201cquoted\u201d", "instruction- \u201cquoted\u201d"},
 		{"line-broken double dash", "Yes-", "-quite", "Yes--quite"},
 		{"digits keep hyphen", "2020-", "2021", "2020-2021"},
 	}
@@ -660,6 +661,62 @@ func TestCollectHyphenEvidenceIgnoresMonoAndCode(t *testing.T) {
 	ev := CollectHyphenEvidence(blocks)
 	if got, want := ev.JoinLines("self-", "attention now."), "selfattention now."; got != want {
 		t.Errorf("JoinLines() = %q, want %q (mono/code evidence must be ignored)", got, want)
+	}
+}
+
+func TestCollectHyphenEvidenceContinuationSkipStopsAtCodeAndFirstLine(t *testing.T) {
+	tests := []struct {
+		name   string
+		blocks []idm.Block
+		word   string
+	}{
+		{
+			name: "code block between",
+			blocks: []idm.Block{
+				proseBlock("foo-", idm.KindParagraph, false),
+				proseBlock("code line", idm.KindCode, true),
+				proseBlock("attention now", idm.KindParagraph, false),
+			},
+			word: "attention",
+		},
+		{
+			name: "mono block between",
+			blocks: []idm.Block{
+				proseBlock("foo-", idm.KindParagraph, false),
+				proseBlock("x = 1", idm.KindParagraph, true),
+				proseBlock("attention now", idm.KindParagraph, false),
+			},
+			word: "attention",
+		},
+		{
+			name: "first line has no mid-line token",
+			blocks: []idm.Block{
+				proseBlock("foo-", idm.KindParagraph, false),
+				proseBlock("bar\nalpha beta gamma", idm.KindParagraph, false),
+			},
+			word: "alpha",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := CollectHyphenEvidence(tt.blocks)
+			if got := ev.plain[tt.word]; got != 1 {
+				t.Errorf("plain[%q] = %d, want 1", tt.word, got)
+			}
+		})
+	}
+}
+
+func TestCollectHyphenEvidenceDropsTheLastTokenOfEveryLine(t *testing.T) {
+	ev := CollectHyphenEvidence(proseBlocks("mid hyphen-word end\nother second"))
+	for word, want := range map[string]int{"mid": 1, "other": 1, "end": 0, "second": 0} {
+		if got := ev.plain[word]; got != want {
+			t.Errorf("plain[%q] = %d, want %d", word, got, want)
+		}
+	}
+	if got := ev.hyphenated["hyphen-word"]; got != 1 {
+		t.Errorf("hyphenated[hyphen-word] = %d, want 1", got)
 	}
 }
 
