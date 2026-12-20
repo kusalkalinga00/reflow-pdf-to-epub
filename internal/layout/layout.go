@@ -173,10 +173,10 @@ func joinRow(row []idm.Block) []idm.Block {
 	return out
 }
 
-// joinableRowBlock reports whether a block may be part of a joined row. The
-// TOC leaders pass through this stage before furniture is marked, so the
-// check covers figures, images, already-marked furniture and blocks with no
-// text (figures and recovered tables carry their content elsewhere).
+// joinableRowBlock reports whether a block may be part of a joined row.
+// Furniture is marked before leaders join, so running heads and folios are
+// never swept into a row; figures, images and blocks with no text are
+// rejected too because their content lives elsewhere.
 func joinableRowBlock(b idm.Block) bool {
 	if b.Kind == idm.KindFigure || b.Image != nil || b.Kind.IsFurniture() {
 		return false
