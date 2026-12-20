@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,6 +41,26 @@ type Metrics struct {
 	X02              int    `json:"x02"`
 	DurationMs       int64  `json:"durationMs"`
 }
+
+// Baseline for llm.pdf (Manning, "Build a Large Language Model", 370 pages),
+// measured at 05dedf1:
+//
+//	{"score":94,"tier":"T1","pages":370,"chapters":21,"pre":1161,
+//	 "figures":29,"images":29,"h1":58,"h2":120,"h3":49,"h4plus":0,
+//	 "notePara":0,"splitExamples":0,"spaceBeforePunct":16,"x02":0}
+//
+// Thresholds allow a small drop in the structural counts while locking in the
+// milestone's gains (no split examples, no leftover control hyphens).
+const (
+	goldenChapters         = 21
+	goldenPages            = 370
+	goldenPre              = 1161
+	goldenH2               = 120
+	goldenH3               = 49
+	goldenScore            = 94
+	goldenTier             = "T1"
+	goldenSpaceBeforePunct = 16
+)
 
 var splitExamplePhrases = []string{
 	"spe cial",
@@ -101,6 +122,45 @@ func TestGoldenLLM(t *testing.T) {
 		if err := os.WriteFile(outPath, append(out, '\n'), 0o600); err != nil {
 			t.Fatalf("write %s: %v", outPath, err)
 		}
+	}
+
+	// Without the experimental PDFium bindings, extraction falls back to ink
+	// geometry and cannot see monospace fonts, so no code blocks are found.
+	// Fail loudly rather than reporting a misleading regression.
+	if m.Pre == 0 {
+		t.Fatalf("no <pre> blocks were emitted: build with GOFLAGS=-tags=pdfium_experimental so PDFium exposes font metrics")
+	}
+
+	if m.Pages != goldenPages {
+		t.Errorf("pages = %d, want %d", m.Pages, goldenPages)
+	}
+	if m.Chapters != goldenChapters {
+		t.Errorf("chapters = %d, want %d", m.Chapters, goldenChapters)
+	}
+	if m.SplitExamples != 0 {
+		t.Errorf("splitExamples = %d, want 0", m.SplitExamples)
+	}
+	if m.X02 != 0 {
+		t.Errorf("x02 = %d, want 0", m.X02)
+	}
+	if float64(m.Pre) < 0.9*float64(goldenPre) {
+		t.Errorf("pre = %d, want >= %.0f (90%% of %d)", m.Pre, 0.9*float64(goldenPre), goldenPre)
+	}
+	if float64(m.H2) < 0.9*float64(goldenH2) {
+		t.Errorf("h2 = %d, want >= %.0f (90%% of %d)", m.H2, 0.9*float64(goldenH2), goldenH2)
+	}
+	if float64(m.H3) < 0.9*float64(goldenH3) {
+		t.Errorf("h3 = %d, want >= %.0f (90%% of %d)", m.H3, 0.9*float64(goldenH3), goldenH3)
+	}
+	if m.Score < goldenScore-2 {
+		t.Errorf("score = %d, want >= %d", m.Score, goldenScore-2)
+	}
+	if m.Tier != goldenTier {
+		t.Errorf("tier = %q, want %q", m.Tier, goldenTier)
+	}
+	maxSpaceBeforePunct := math.Max(1.1*float64(goldenSpaceBeforePunct), float64(goldenSpaceBeforePunct+5))
+	if float64(m.SpaceBeforePunct) > maxSpaceBeforePunct {
+		t.Errorf("spaceBeforePunct = %d, want <= %.0f", m.SpaceBeforePunct, maxSpaceBeforePunct)
 	}
 }
 
