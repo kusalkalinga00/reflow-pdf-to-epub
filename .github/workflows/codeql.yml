@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The pinned PDFium exports its experimental API; the tag binds it (see Makefile).
+  GOFLAGS: -tags=pdfium_experimental
+
 jobs:
   analyze:
     name: analyze (go)

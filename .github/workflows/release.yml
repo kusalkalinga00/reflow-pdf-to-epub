@@ -11,6 +11,8 @@ permissions:
 
 env:
   MODULE: github.com/kusalkalinga00/reflow-pdf-to-epub
+  # The pinned PDFium exports its experimental API; the tag binds it (see Makefile).
+  GOFLAGS: -tags=pdfium_experimental
 
 jobs:
   binaries:
