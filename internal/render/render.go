@@ -336,6 +336,11 @@ func inlineXHTML(text string, spans []idm.Span, ref *noteref, resolve func(strin
 
 	var b strings.Builder
 	for _, s := range spans {
+		inner := escape(s.Text)
+		if s.Mono {
+			inner = "<code>" + inner + "</code>"
+		}
+
 		href := ""
 		if s.Href != "" {
 			if target, ok := resolve(s.Href); ok {
@@ -345,9 +350,9 @@ func inlineXHTML(text string, spans []idm.Span, ref *noteref, resolve func(strin
 				// styling, drop only the link. A link to nowhere is worse than
 				// plain text.
 				if s.Super {
-					b.WriteString("<sup>" + escape(s.Text) + "</sup>")
+					b.WriteString("<sup>" + inner + "</sup>")
 				} else {
-					b.WriteString(escape(s.Text))
+					b.WriteString(inner)
 				}
 				continue
 			}
@@ -361,25 +366,25 @@ func inlineXHTML(text string, spans []idm.Span, ref *noteref, resolve func(strin
 		switch {
 		case s.Super && ref != nil && strings.TrimSpace(s.Text) == ref.marker:
 			fmt.Fprintf(&b, `<a class="noteref" epub:type="noteref" role="doc-noteref" id="%s" href="#%s"><sup>%s</sup></a>`,
-				ref.refID, ref.noteID, escape(s.Text))
+				ref.refID, ref.noteID, inner)
 		case href != "" && s.Super:
-			b.WriteString(open + "<sup>" + escape(s.Text) + "</sup></a>")
+			b.WriteString(open + "<sup>" + inner + "</sup></a>")
 		case href != "":
-			b.WriteString(open + escape(s.Text) + "</a>")
+			b.WriteString(open + inner + "</a>")
 		case s.Super:
 			b.WriteString("<sup>")
-			b.WriteString(escape(s.Text))
+			b.WriteString(inner)
 			b.WriteString("</sup>")
 		case s.Bold:
 			b.WriteString("<strong>")
-			b.WriteString(escape(s.Text))
+			b.WriteString(inner)
 			b.WriteString("</strong>")
 		case s.Italic:
 			b.WriteString("<em>")
-			b.WriteString(escape(s.Text))
+			b.WriteString(inner)
 			b.WriteString("</em>")
 		default:
-			b.WriteString(escape(s.Text))
+			b.WriteString(inner)
 		}
 	}
 	return b.String()
@@ -899,7 +904,7 @@ func hasHeadings(paras []Paragraph) bool {
 }
 
 // ParagraphText joins grouped paragraphs the way a reader reads them: in
-// order, separated by a single space.
+// order, separated by a single space. Code keeps its own line breaks.
 func ParagraphText(paras []Paragraph) string {
 	var b strings.Builder
 	for _, p := range paras {
@@ -990,6 +995,8 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 			b.WriteString("</p>\n</aside>\n")
 		case p.Kind == idm.KindHeading:
 			fmt.Fprintf(&b, "<h%d>%s</h%d>\n", p.Level, escape(p.Text), p.Level)
+		case p.Kind == idm.KindCode:
+			fmt.Fprintf(&b, "<pre><code>%s</code></pre>\n", escapeCode(p.Text))
 		case p.Kind == idm.KindTable && p.Table != nil:
 			b.WriteString(tableXHTML(p.Table))
 		case p.Kind == idm.KindFigure && p.Image != nil:
@@ -1066,3 +1073,16 @@ func escape(s string) string {
 	}
 	return b.String()
 }
+
+// escapeCode makes verbatim code safe for XHTML while preserving its bytes:
+// only the characters that can start markup are escaped, so indentation,
+// quotes and line breaks pass through literally.
+func escapeCode(s string) string {
+	return codeEscaper.Replace(s)
+}
+
+var codeEscaper = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+)
