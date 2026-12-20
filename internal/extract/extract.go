@@ -1164,9 +1164,11 @@ func blocksFromLines(lines []line, page int, links []idm.Link) []idm.Block {
 		}
 
 		// OCR lines carry whole-line text without per-word boxes; digital
-		// lines carry words. Both must produce their own text.
+		// lines carry words. Both must produce their own text. A mono line
+		// keeps the exact interior spacing in l.text, which joining words
+		// with single spaces would destroy.
 		text := l.text
-		if len(words) > 0 {
+		if len(words) > 0 && !l.mono {
 			text = strings.Join(wordTexts(l.words), " ")
 		}
 

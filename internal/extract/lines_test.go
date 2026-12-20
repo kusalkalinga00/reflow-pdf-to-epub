@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"math"
 	"testing"
 
 	"github.com/klippa-app/go-pdfium/responses"
@@ -187,6 +188,117 @@ func TestBuildLinesKeepsSingleSpaces(t *testing.T) {
 		t.Fatalf("got %d lines, want 1", len(lines))
 	}
 	if want := "two words here"; lines[0].text != want {
+		t.Errorf("text = %q, want %q", lines[0].text, want)
+	}
+}
+
+func TestMonoLineKeepsDoubleSpaces(t *testing.T) {
+	chars, metrics := placedRun("x  =  1", 72, 700, 5.5, 7.98, 4.8, "CourierStd", 0x80004)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	if l.text != "x  =  1" {
+		t.Errorf("text = %q, want %q", l.text, "x  =  1")
+	}
+	if !l.mono || l.emSize != 7.98 {
+		t.Errorf("mono/em = %v/%v, want true/7.98", l.mono, l.emSize)
+	}
+	if math.Abs(l.advance-4.8) > 1e-6 {
+		t.Errorf("advance = %v, want 4.8", l.advance)
+	}
+
+	blocks := blocksFromLines(lines, 1, nil)
+	if len(blocks) != 1 {
+		t.Fatalf("got %d blocks, want 1", len(blocks))
+	}
+	b := blocks[0]
+	if b.Text != "x  =  1" {
+		t.Errorf("block text = %q, want %q (blocksFromLines must not collapse mono spacing)", b.Text, "x  =  1")
+	}
+	if !b.Mono || b.EmSize != 7.98 || math.Abs(b.Advance-4.8) > 1e-6 {
+		t.Errorf("block metrics = mono %v em %v advance %v", b.Mono, b.EmSize, b.Advance)
+	}
+	if len(b.Words) != 3 {
+		t.Errorf("words = %d, want 3: %+v", len(b.Words), b.Words)
+	}
+}
+
+func TestMonoLineFromPositionedGapsKeepsDoubleSpaces(t *testing.T) {
+	// No space glyphs: PDFium reports x, =, 1 positioned two advances apart.
+	pieces := makeMetricLine("x=1", 72, 4.8, 7.98, func(rune) (float64, float64) { return 3.5, 5.5 }, true)
+	// Move '=' and '1' to leave two and one space widths.
+	pieces[1].box.X0, pieces[1].box.X1 = 72+3*4.8, 72+3*4.8+3.5
+	pieces[1].metrics.originX = 72 + 3*4.8
+	pieces[1].metrics.loose.X0 = pieces[1].metrics.originX
+	pieces[1].metrics.loose.X1 = pieces[1].metrics.originX + 4.8
+	pieces[2].box.X0, pieces[2].box.X1 = 72+5*4.8, 72+5*4.8+3.5
+	pieces[2].metrics.originX = 72 + 5*4.8
+	pieces[2].metrics.loose.X0 = pieces[2].metrics.originX
+	pieces[2].metrics.loose.X1 = pieces[2].metrics.originX + 4.8
+
+	chars := make([]*responses.GetPageTextStructuredChar, len(pieces))
+	metrics := make([]charMetrics, len(pieces))
+	for i, p := range pieces {
+		chars[i] = &responses.GetPageTextStructuredChar{
+			Text:          p.text,
+			PointPosition: responses.CharPosition{Left: p.box.X0, Bottom: p.box.Y0, Right: p.box.X1, Top: p.box.Y1},
+			FontInformation: &responses.FontInformation{
+				Size: 7.98, RenderedSize: 7.98, Name: "CourierStd", Flags: 0x80004,
+			},
+		}
+		metrics[i] = *p.metrics
+	}
+
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if want := "x  = 1"; lines[0].text != want {
+		t.Errorf("text = %q, want %q", lines[0].text, want)
+	}
+}
+
+func TestMonoLineWithoutAdvanceKeepsSingleSpaces(t *testing.T) {
+	// EmSize is untrusted (1pt) and the loose boxes have no width, so Advance
+	// stays 0; the mono line must still keep one space for the word gap.
+	chars := []*responses.GetPageTextStructuredChar{
+		char("a", 72, 700, 76, 706),
+		char(" ", 76, 700, 76, 706),
+		char("b", 80, 700, 84, 706),
+	}
+	font := &responses.FontInformation{Size: 1, RenderedSize: 1, Name: "CourierStd", Flags: 0x80004}
+	for _, c := range chars {
+		c.FontInformation = font
+	}
+	metrics := []charMetrics{
+		{originX: 72, originY: 700, loose: idm.Rect{X0: 72, Y0: 700, X1: 72, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
+		{originX: 76, originY: 700, loose: idm.Rect{X0: 76, Y0: 700, X1: 76, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
+		{originX: 80, originY: 700, loose: idm.Rect{X0: 80, Y0: 700, X1: 80, Y1: 706}, fontName: "CourierStd", renderedSize: 1, mono: true},
+	}
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	if lines[0].advance != 0 {
+		t.Errorf("advance = %v, want 0", lines[0].advance)
+	}
+	if lines[0].text != "a b" {
+		t.Errorf("text = %q, want %q", lines[0].text, "a b")
+	}
+}
+
+func TestProseLineStillCollapsesSpacesWithMetrics(t *testing.T) {
+	chars, metrics := placedRun("two  words", 72, 700, 8.68, 10, 5, "Helvetica", 0)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1", len(lines))
+	}
+	if lines[0].mono {
+		t.Error("prose line marked mono")
+	}
+	if want := "two words"; lines[0].text != want {
 		t.Errorf("text = %q, want %q", lines[0].text, want)
 	}
 }

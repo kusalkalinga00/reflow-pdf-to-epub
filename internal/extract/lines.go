@@ -229,36 +229,46 @@ func joinPieces(pieces []piece) line {
 		return line{}
 	}
 
-	box := pieces[0].box
-	var b strings.Builder
-
-	for i, p := range pieces {
-		if i > 0 {
-			box = union(box, p.box)
-		}
-		b.WriteString(p.text)
-	}
-
-	text := strings.Join(strings.Fields(b.String()), " ")
-	if text == "" {
-		return line{}
-	}
-
-	baseline, _ := baselineOf(pieces)
-	super := pieceStyles(pieces, size, baseline)
 	mono := lineMono(pieces)
 	advance := 0.0
 	if mono {
 		advance = lineAdvance(pieces, emSize)
 	}
+	box := piecesBox(pieces)
+	baseline, _ := baselineOf(pieces)
+	if mono {
+		pieces = monoSpacedPieces(pieces, advance)
+		if len(pieces) == 0 {
+			return line{}
+		}
+	}
+
+	var b strings.Builder
+	for _, p := range pieces {
+		b.WriteString(p.text)
+	}
+
+	text := b.String()
+	if !mono {
+		text = strings.Join(strings.Fields(text), " ")
+	}
+	if text == "" {
+		return line{}
+	}
+
+	super := pieceStyles(pieces, size, baseline)
 
 	styled := make([]styledPiece, len(pieces))
 	for i, p := range pieces {
+		pieceMono := p.metrics != nil && p.metrics.mono
+		if mono && isSpace(p.text) {
+			pieceMono = true
+		}
 		styled[i] = styledPiece{
 			text:  p.text,
 			box:   p.box,
 			super: super[i],
-			mono:  p.metrics != nil && p.metrics.mono,
+			mono:  pieceMono,
 		}
 	}
 
@@ -336,6 +346,71 @@ func lineAdvance(pieces []piece, emSize float64) float64 {
 		}
 	}
 	return monoAdvance(deltas, widths, emSize)
+}
+
+// monoSpacedPieces rebuilds a mono line's whitespace from geometry: each run
+// of space pieces between two words becomes one piece whose text has as many
+// spaces as the gap is wide in character advances. Leading and trailing spaces
+// are dropped; layout recovers indentation from the line's x position.
+func monoSpacedPieces(pieces []piece, advance float64) []piece {
+	first, last := -1, -1
+	for i, p := range pieces {
+		if !isSpace(p.text) {
+			if first == -1 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if first < 0 {
+		return nil
+	}
+
+	out := make([]piece, 0, len(pieces))
+	for i := first; i <= last; {
+		p := pieces[i]
+		if !isSpace(p.text) {
+			out = append(out, p)
+			i++
+			continue
+		}
+		j := i
+		for j <= last && isSpace(pieces[j].text) {
+			j++
+		}
+		prev, next := pieces[i-1], pieces[j]
+		width := wordSpaceCount(prev, next, advance)
+		box := idm.Rect{X0: prev.box.X1, Y0: next.box.Y0, X1: next.box.X0, Y1: next.box.Y1}
+		if !box.Valid() {
+			box = idm.Rect{X0: next.box.X0, Y0: next.box.Y0, X1: next.box.X0, Y1: next.box.Y1}
+		}
+		out = append(out, piece{text: strings.Repeat(" ", width), box: box})
+		i = j
+	}
+	return out
+}
+
+// wordSpaceCount is how many spaces a gap between two words stands for.
+// Monospace positioning makes it one advance per space, so a two-space gap
+// stays two spaces; with no known advance there is at least one space.
+func wordSpaceCount(prev, next piece, advance float64) int {
+	if advance <= 0 {
+		return 1
+	}
+	var gap float64
+	if prev.metrics != nil && next.metrics != nil {
+		gap = next.metrics.originX - prev.metrics.loose.X1
+	} else {
+		gap = prev.box.HorizontalGap(next.box)
+	}
+	if gap <= 0 || math.IsNaN(gap) || math.IsInf(gap, 0) {
+		return 1
+	}
+	n := int(math.Round(gap / advance))
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // withWordBreaks makes the gap rule explicit: a break is a space piece between
