@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -606,7 +607,13 @@ func writePathOp(b *strings.Builder, op PathOp) {
 	}
 }
 
+// fmtNum formats a finite number for a PDF content stream. Non-finite values
+// (NaN and ±Inf) are written as "0" so bad matrix or path values cannot produce
+// invalid PDF tokens.
 func fmtNum(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "0"
+	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
