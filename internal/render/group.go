@@ -38,6 +38,12 @@ type Paragraph struct {
 // stage will replace this with a rule that uses position and surrounding
 // context as well; until then, a conservative rule beats no structure at all.
 func GroupParagraphs(blocks []idm.Block) []Paragraph {
+	return groupParagraphs(blocks, nil)
+}
+
+// groupParagraphs is GroupParagraphs with hyphenation evidence; nil evidence
+// joins lines with normalize.JoinLines.
+func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragraph {
 	pitch := pagePitch(blocks)
 	var out []Paragraph
 
@@ -64,7 +70,7 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 		}
 
 		if n := len(out); n > 0 && shouldMerge(out[n-1], b, pitch[b.Page]) {
-			out[n-1] = merge(out[n-1], b)
+			out[n-1] = merge(out[n-1], b, ev)
 			continue
 		}
 
@@ -178,10 +184,10 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	return pitch <= limit
 }
 
-func merge(prev Paragraph, next idm.Block) Paragraph {
+func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
-	prev.Text = normalize.JoinLines(prev.Text, next.Text)
+	prev.Text = ev.JoinLines(prev.Text, next.Text)
 	prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),

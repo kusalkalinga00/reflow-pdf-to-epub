@@ -39,3 +39,24 @@ func TestBuildParagraphsAgreesWithRenderedBook(t *testing.T) {
 		t.Errorf("chapter XHTML omitted the note text:\n%s", body)
 	}
 }
+
+func TestBuildParagraphsKeepsCompoundHyphensTheDocumentUses(t *testing.T) {
+	doc := idm.Document{
+		Meta:  idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{Number: 1, Width: 595, Height: 842, Provenance: idm.ProvenanceDigital, TextCoverage: 0.4}},
+		Blocks: []idm.Block{
+			line("We use self-attention in every layer.", 1, 700, 710, 10),
+			line("Then each self-", 1, 600, 610, 10),
+			line("attention head and each effi-", 1, 588, 598, 10),
+			line("cient kernel run.", 1, 576, 586, 10),
+		},
+	}
+
+	paras := BuildParagraphs(doc)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %q", len(paras), texts(paras))
+	}
+	if want := "Then each self-attention head and each efficient kernel run."; paras[1].Text != want {
+		t.Errorf("text = %q, want %q", paras[1].Text, want)
+	}
+}
