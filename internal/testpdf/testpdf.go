@@ -70,7 +70,8 @@ func WithRules(rules ...LineRule) Option {
 
 // PathOp is one path-construction operator: "m" (moveto, 2 args), "l" (lineto,
 // 2 args), "c" (curveto, 6 args), "h" (closepath, no args) or "re" (rectangle,
-// 4 args: x y width height).
+// 4 args: x y width height). Unknown operators and operators with too few
+// arguments are ignored.
 type PathOp struct {
 	Op   string
 	Args []float64
@@ -88,8 +89,8 @@ type Path struct {
 	LineWidth float64
 }
 
-// WithPaths draws paths on the given 1-based page. Repeated calls for the same
-// page append in order.
+// WithPaths draws paths on the given 1-based page. Pages outside 1..Build's
+// page count are ignored, and repeated calls for the same page append in order.
 func WithPaths(page int, paths ...Path) Option {
 	return func(c *config) {
 		if c.paths == nil {
@@ -242,7 +243,8 @@ func WithIndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight
 
 // WithImageAt places an image on the given 1-based page. The matrix is written
 // as "a b c d e f cm" before invoking the image XObject, so a negative d flips
-// it vertically. It may be called repeatedly for multiple images and pages.
+// it vertically. It may be called repeatedly for multiple images and pages;
+// pages outside 1..Build's page count are ignored.
 func WithImageAt(page int, img ImageSpec, matrix [6]float64) Option {
 	return func(c *config) {
 		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix})
@@ -251,7 +253,8 @@ func WithImageAt(page int, img ImageSpec, matrix [6]float64) Option {
 
 // WithFormImage places an image on the given 1-based page through a Form
 // XObject with its own resources and a unit-square bounding box, invoked with
-// the supplied "a b c d e f cm" matrix.
+// the supplied "a b c d e f cm" matrix. Pages outside 1..Build's page count are
+// ignored.
 func WithFormImage(page int, img ImageSpec, matrix [6]float64) Option {
 	return func(c *config) {
 		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix, form: true})
@@ -272,8 +275,9 @@ func WithPages(pages ...[]Line) Option {
 	}
 }
 
-// Build returns a PDF with the given number of pages, each carrying a single
-// line of text.
+// Build returns a PDF with the given number of pages. By default each page
+// carries a single line of text; WithPages or WithLines replace that content,
+// and the other options add rules, paths, images and outline entries.
 func Build(pages int, opts ...Option) []byte {
 	if pages < 1 {
 		pages = 1
