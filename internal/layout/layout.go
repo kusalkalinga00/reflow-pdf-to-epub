@@ -35,14 +35,17 @@ func Apply(doc idm.Document) idm.Document {
 		byPage[b.Page-1] = append(byPage[b.Page-1], b)
 	}
 
+	// Mark furniture before joining leaders: a running head that shares a
+	// page with dot leaders would otherwise be merged into the leader row, and
+	// joinRow refuses to merge furniture.
+	markFurniture(byPage, doc.Pages, doc.Outline)
+
 	// Dot leaders arrive as separate text runs, one per dot. Joining them
-	// before anything else keeps a table of contents a table of contents
-	// instead of one paragraph per dot.
+	// keeps a table of contents a table of contents instead of one paragraph
+	// per dot.
 	for i := range byPage {
 		byPage[i] = joinLeaderRuns(byPage[i])
 	}
-
-	markFurniture(byPage, doc.Pages)
 
 	for i := range byPage {
 		byPage[i] = orderPage(byPage[i], doc.Pages[i])
@@ -93,7 +96,10 @@ func joinLeaderRuns(blocks []idm.Block) []idm.Block {
 	return out
 }
 
-// joinRow joins one baseline's blocks into a single contents entry.
+// joinRow joins one baseline's mergeable blocks into contents entries. A
+// block that cannot take part in a row — a figure, an image, furniture, or a
+// block without text — is emitted untouched in place instead of being merged
+// or dropped, so every block on the page survives.
 func joinRow(row []idm.Block) []idm.Block {
 	if len(row) == 0 {
 		return nil
@@ -116,23 +122,66 @@ func joinRow(row []idm.Block) []idm.Block {
 		}
 	}
 
+	var out []idm.Block
 	merged := row[0]
 	leader := leaderOnly(merged.Text)
+	joinable := joinableRowBlock(merged)
+	mono, emSize, advance := merged.Mono, merged.EmSize, merged.Advance
+	sameMono, sameEm, sameAdvance := true, true, true
+
+	flush := func() {
+		if leader && joinable {
+			merged.Kind = idm.KindList
+		}
+		if !sameMono {
+			merged.Mono = false
+		}
+		if !sameEm {
+			merged.EmSize = 0
+		}
+		if !sameAdvance {
+			merged.Advance = 0
+		}
+		out = append(out, merged)
+	}
+
 	for _, b := range row[1:] {
-		if closeTogether(merged, b, font) {
+		if joinable && joinableRowBlock(b) && closeTogether(merged, b, font) {
 			appendText(&merged, " "+b.Text)
 			merged.BBox = unionRect(merged.BBox, b.BBox)
 			merged.FontSize = math.Max(merged.FontSize, b.FontSize)
 			leader = leader || leaderOnly(b.Text)
+			if b.Mono != mono {
+				sameMono = false
+			}
+			if b.EmSize != emSize {
+				sameEm = false
+			}
+			if b.Advance != advance {
+				sameAdvance = false
+			}
 			continue
 		}
-		break
+		flush()
+		merged = b
+		leader = leaderOnly(b.Text)
+		joinable = joinableRowBlock(b)
+		mono, emSize, advance = b.Mono, b.EmSize, b.Advance
+		sameMono, sameEm, sameAdvance = true, true, true
 	}
+	flush()
+	return out
+}
 
-	if leader {
-		merged.Kind = idm.KindList
+// joinableRowBlock reports whether a block may be part of a joined row.
+// Furniture is marked before leaders join, so running heads and folios are
+// never swept into a row; figures, images and blocks with no text are
+// rejected too because their content lives elsewhere.
+func joinableRowBlock(b idm.Block) bool {
+	if b.Kind == idm.KindFigure || b.Image != nil || b.Kind.IsFurniture() {
+		return false
 	}
-	return []idm.Block{merged}
+	return strings.TrimSpace(b.Text) != ""
 }
 
 // sameLine reports whether two blocks sit on one baseline.
@@ -174,12 +223,6 @@ func leaderOnly(text string) bool {
 		}
 	}
 	return sawDot
-}
-
-// endsWithLeader reports whether text ends in a run of leader dots.
-func endsWithLeader(text string) bool {
-	trimmed := strings.TrimRight(text, " \t")
-	return strings.HasSuffix(trimmed, "..") || strings.HasSuffix(trimmed, "\u2026")
 }
 
 func unionRect(a, b idm.Rect) idm.Rect {
@@ -625,22 +668,46 @@ func clampInt(v, lo, hi int) int {
 // deletes content.
 const furnitureZone = 0.90
 
+// furnitureKey identifies repeated edge text: the same masked text in the
+// same edge band.
+type furnitureKey struct {
+	top  bool
+	text string
+}
+
+// titleKey identifies an outline-title running head: the same outline title
+// at the same edge.
+type titleKey struct {
+	top   bool
+	title string
+}
+
+// edgeBlock is one unprotected edge-band occurrence considered for furniture.
+type edgeBlock struct {
+	pageIndex  int
+	blockIndex int
+	top        bool
+	masked     string
+	titleKey   string
+	hasTitle   bool
+	y1         float64
+}
+
+// lineTolerance is how far apart two occurrences of the same furniture line
+// may sit vertically and still count as the same running head.
+const lineTolerance = 3
+
 // markFurniture flags running headers and footers in place.
 //
 // A block is furniture when it sits at the top or bottom of the page and its
-// text, with digits masked, repeats on at least half the pages. Masking is what
-// makes page numbers match the same pattern on every page.
-func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
+// text repeats there as a running head or folio. Printed section headings are
+// protected first: a real heading can sit inside the top furniture band, so
+// outline geometry decides which copy is the heading and which is the running
+// head, and protected blocks never count toward repetition either.
+func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.OutlineEntry) {
 	if len(pages) < 3 {
 		return
 	}
-
-	type key struct {
-		top  bool
-		text string
-	}
-
-	seen := make(map[key]map[int]bool)
 
 	// A third of the pages, not half: books alternate their running heads
 	// ("THE BOOK TITLE" on verso, the author on recto), so each variant covers
@@ -650,9 +717,16 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
 		threshold = 2
 	}
 
+	var occurrences []edgeBlock
+	byText := make(map[furnitureKey][]int)
+	byTitle := make(map[titleKey][]int)
+
 	for pageIndex, blocks := range byPage {
+		if pageIndex >= len(pages) {
+			continue
+		}
 		page := pages[pageIndex]
-		for _, b := range blocks {
+		for blockIndex, b := range blocks {
 			if b.Kind.IsFurniture() || b.BBox.Height() <= 0 {
 				continue
 			}
@@ -662,44 +736,128 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page) {
 			if !top && !bottom {
 				continue
 			}
-
-			k := key{top: top, text: maskDigits(b.Text)}
-			if seen[k] == nil {
-				seen[k] = make(map[int]bool)
+			if isPrintedHeading(b, outline) {
+				continue
 			}
-			seen[k][pageIndex] = true
-		}
-	}
 
-	repeated := make(map[key]bool, len(seen))
-	for k, pageSet := range seen {
-		if len(pageSet) >= threshold || hasConsecutiveRun(pageSet, furnitureRun) {
-			repeated[k] = true
+			oc := edgeBlock{
+				pageIndex:  pageIndex,
+				blockIndex: blockIndex,
+				top:        top,
+				masked:     maskDigits(b.Text),
+				y1:         b.BBox.Y1,
+			}
+			if title, ok := matchingOutlineTitle(b, outline); ok {
+				oc.titleKey, oc.hasTitle = title, true
+			}
+
+			idx := len(occurrences)
+			occurrences = append(occurrences, oc)
+			k := furnitureKey{top: top, text: oc.masked}
+			byText[k] = append(byText[k], idx)
+			if oc.hasTitle {
+				tk := titleKey{top: top, title: oc.titleKey}
+				byTitle[tk] = append(byTitle[tk], idx)
+			}
 		}
 	}
-	if len(repeated) == 0 {
+	if len(occurrences) == 0 {
 		return
 	}
 
-	for pageIndex, blocks := range byPage {
-		page := pages[pageIndex]
-		for i := range blocks {
-			b := &blocks[i]
-			if b.Kind.IsFurniture() || b.BBox.Height() <= 0 {
-				continue
-			}
+	marks := make([]bool, len(occurrences))
 
-			top := b.BBox.Y1 >= furnitureZone*page.Height
-			bottom := b.BBox.Y0 <= (1-furnitureZone)*page.Height
-			if !top && !bottom {
-				continue
+	for _, group := range byText {
+		pageSet := make(map[int]bool)
+		for _, idx := range group {
+			pageSet[occurrences[idx].pageIndex] = true
+		}
+		if len(pageSet) >= threshold || hasConsecutiveRun(pageSet, furnitureRun) {
+			for _, idx := range group {
+				marks[idx] = true
 			}
+			continue
+		}
+		markStrideTwo(occurrences, group, marks)
+	}
 
-			if repeated[key{top: top, text: maskDigits(b.Text)}] {
-				if top {
-					b.Kind = idm.KindHeader
-				} else {
-					b.Kind = idm.KindFooter
+	// Outline-title running heads: a book prints the current section title at
+	// the page edge, and the same title shows up on at least two pages. Only
+	// unprotected edge blocks reach here, so the printed heading itself is safe.
+	for _, group := range byTitle {
+		for i := 0; i < len(group); i++ {
+			a := occurrences[group[i]]
+			for j := i + 1; j < len(group); j++ {
+				b := occurrences[group[j]]
+				if a.pageIndex == b.pageIndex {
+					continue
+				}
+				if math.Abs(a.y1-b.y1) <= lineTolerance {
+					marks[group[i]] = true
+					marks[group[j]] = true
+				}
+			}
+		}
+	}
+
+	for idx, marked := range marks {
+		if !marked {
+			continue
+		}
+		oc := occurrences[idx]
+		b := &byPage[oc.pageIndex][oc.blockIndex]
+		if oc.top {
+			b.Kind = idm.KindHeader
+		} else {
+			b.Kind = idm.KindFooter
+		}
+	}
+}
+
+// isPrintedHeading reports whether b is the printed heading an outline entry
+// points at on its own page: same page, inside the heading window, matching
+// title.
+func isPrintedHeading(b idm.Block, outline []idm.OutlineEntry) bool {
+	for _, e := range outline {
+		if e.Page == b.Page && idm.InHeadingWindow(e, b.BBox.Y1) && idm.TitleMatches(b.Text, e.Title) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchingOutlineTitle returns the normalised title of an outline entry that
+// b can be a running head for: the entry points at this page or an earlier one
+// and its title matches b's text.
+func matchingOutlineTitle(b idm.Block, outline []idm.OutlineEntry) (string, bool) {
+	for _, e := range outline {
+		if e.Page <= b.Page && idm.TitleMatches(b.Text, e.Title) {
+			return idm.NormalizeTitle(e.Title), true
+		}
+	}
+	return "", false
+}
+
+// markStrideTwo flags alternating running heads: the same masked text in the
+// same edge band, at the same height within lineTolerance, on pages p, p+2,
+// p+4 (at least three occurrences of the stride-2 pattern). Books with
+// different even and odd running heads repeat each variant only on every other
+// page, so the consecutive-page run test misses them.
+func markStrideTwo(occurrences []edgeBlock, group []int, marks []bool) {
+	byPage := make(map[int][]int)
+	for _, idx := range group {
+		p := occurrences[idx].pageIndex
+		byPage[p] = append(byPage[p], idx)
+	}
+
+	for _, a := range group {
+		p := occurrences[a].pageIndex
+		for _, b := range byPage[p+2] {
+			for _, c := range byPage[p+4] {
+				lo := math.Min(occurrences[a].y1, math.Min(occurrences[b].y1, occurrences[c].y1))
+				hi := math.Max(occurrences[a].y1, math.Max(occurrences[b].y1, occurrences[c].y1))
+				if hi-lo <= lineTolerance {
+					marks[a], marks[b], marks[c] = true, true, true
 				}
 			}
 		}
@@ -746,12 +904,19 @@ func hasConsecutiveRun(pages map[int]bool, n int) bool {
 }
 
 // maskDigits replaces digit runs with a placeholder so that "Page 42" and
-// "Page 43" are recognised as the same running header.
+// "Page 43" are recognised as the same running header. A whole-block strict
+// roman numeral i..xxxix is a folio too, so it masks to the same placeholder;
+// words that merely contain roman letters ("civil", "mix") are left alone.
 func maskDigits(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if isStrictRomanNumeral(trimmed) {
+		return "#"
+	}
+
 	var b strings.Builder
 	inDigits := false
 
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+	for _, r := range strings.ToLower(trimmed) {
 		if r >= '0' && r <= '9' {
 			if !inDigits {
 				b.WriteByte('#')
@@ -764,4 +929,29 @@ func maskDigits(s string) string {
 	}
 
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// isStrictRomanNumeral reports whether s is a canonical roman numeral for a
+// front-matter folio, i through xxxix, case-insensitive. Canonical form is
+// required so "iiii" and "ic" are not mistaken for page numbers.
+func isStrictRomanNumeral(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return false
+	}
+	for n := 1; n <= 39; n++ {
+		if romanNumeral(n) == s {
+			return true
+		}
+	}
+	return false
+}
+
+func romanNumeral(n int) string {
+	ones := [...]string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}
+	tens := [...]string{"", "x", "xx", "xxx"}
+	if n < 1 || n > 39 {
+		return ""
+	}
+	return tens[n/10] + ones[n%10]
 }

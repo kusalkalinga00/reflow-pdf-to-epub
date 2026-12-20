@@ -276,7 +276,13 @@ func TestMaskDigits(t *testing.T) {
 		{"42", "#"},
 		{"Page 42", "page #"},
 		{"Chapter 7 - The Road", "chapter # - the road"},
-		{"iv", "iv"},
+		{"iv", "#"},
+		{"VII", "#"},
+		{"xxxix", "#"},
+		{"civil", "civil"},
+		{"mix", "mix"},
+		{"iiii", "iiii"},
+		{"xl", "xl"},
 		{"  spaced   out  ", "spaced out"},
 	}
 
@@ -600,6 +606,409 @@ func TestContentsRowJoinsAcrossAWideLeaderGap(t *testing.T) {
 	}
 	t.Fatalf("row was not joined: %v", texts(out.Blocks))
 
+}
+
+func TestLeaderPageKeepsEveryBlockIncludingFiguresOnOneBaseline(t *testing.T) {
+	figure1 := idm.Block{
+		Kind: idm.KindFigure, Page: 1, Confidence: 1,
+		BBox:  idm.Rect{X0: 60, Y0: 400, X1: 270, Y1: 560},
+		Image: &idm.Image{MediaType: "image/png", PixelWidth: 100, PixelHeight: 80},
+	}
+	figure2 := idm.Block{
+		Kind: idm.KindFigure, Page: 1, Confidence: 1,
+		BBox:  idm.Rect{X0: 280, Y0: 401, X1: 430, Y1: 540},
+		Image: &idm.Image{MediaType: "image/png", PixelWidth: 80, PixelHeight: 70},
+	}
+	blocks := []idm.Block{
+		figure1, figure2,
+		block("Chapter One", 1, 60, 500, 140, 510),
+		block(".", 1, 148, 501, 150, 502),
+		block(".", 1, 155, 501, 157, 502),
+		block(". 12", 1, 163, 502, 193, 510),
+	}
+
+	out := Apply(document(1, blocks...))
+
+	var figures []idm.Block
+	var lists []idm.Block
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindFigure {
+			figures = append(figures, b)
+		}
+		if b.Kind == idm.KindList {
+			lists = append(lists, b)
+		}
+	}
+	if len(figures) != 2 {
+		t.Fatalf("figures = %d, want 2: %v", len(figures), texts(out.Blocks))
+	}
+	if !reflect.DeepEqual(figures[0], figure1) || !reflect.DeepEqual(figures[1], figure2) {
+		t.Errorf("figures changed: got %+v, want %+v and %+v", figures, figure1, figure2)
+	}
+	if len(lists) != 1 {
+		t.Fatalf("contents rows = %d, want 1: %v", len(lists), texts(out.Blocks))
+	}
+	if !strings.HasPrefix(lists[0].Text, "Chapter One") || !strings.HasSuffix(lists[0].Text, "12") {
+		t.Errorf("leader row = %q, want text and page number joined", lists[0].Text)
+	}
+	if len(out.Blocks) != 3 {
+		t.Errorf("blocks = %d, want 3 (row plus two figures): %v", len(out.Blocks), texts(out.Blocks))
+	}
+}
+
+func TestJoinedRowKeepsStyleOnlyWhenAllPartsAgree(t *testing.T) {
+	row := []idm.Block{
+		{Kind: idm.KindParagraph, Text: "Chapter One", Page: 1, BBox: idm.Rect{X0: 60, Y0: 500, X1: 140, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ".", Page: 1, BBox: idm.Rect{X0: 148, Y0: 505, X1: 150, Y1: 506}, FontSize: 1, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ". 12", Page: 1, BBox: idm.Rect{X0: 160, Y0: 502, X1: 190, Y1: 510}, FontSize: 10, Mono: false, EmSize: 9, Advance: 5},
+	}
+
+	got := joinRow(append([]idm.Block(nil), row...))
+	if len(got) != 1 {
+		t.Fatalf("rows = %d, want 1: %v", len(got), texts(got))
+	}
+	if got[0].Mono || got[0].EmSize != 0 || got[0].Advance != 0 {
+		t.Errorf("style = Mono:%v EmSize:%v Advance:%v, want all zeroed when parts disagree",
+			got[0].Mono, got[0].EmSize, got[0].Advance)
+	}
+}
+
+func TestJoinedRowKeepsStyleWhenAllPartsAgree(t *testing.T) {
+	row := []idm.Block{
+		{Kind: idm.KindParagraph, Text: "Chapter One", Page: 1, BBox: idm.Rect{X0: 60, Y0: 500, X1: 140, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ".", Page: 1, BBox: idm.Rect{X0: 148, Y0: 505, X1: 150, Y1: 506}, FontSize: 1, Mono: true, EmSize: 10, Advance: 6},
+		{Kind: idm.KindParagraph, Text: ". 12", Page: 1, BBox: idm.Rect{X0: 160, Y0: 502, X1: 190, Y1: 510}, FontSize: 10, Mono: true, EmSize: 10, Advance: 6},
+	}
+
+	got := joinRow(append([]idm.Block(nil), row...))
+	if len(got) != 1 {
+		t.Fatalf("rows = %d, want 1: %v", len(got), texts(got))
+	}
+	if !got[0].Mono || got[0].EmSize != 10 || got[0].Advance != 6 {
+		t.Errorf("style = Mono:%v EmSize:%v Advance:%v, want preserved when all parts agree",
+			got[0].Mono, got[0].EmSize, got[0].Advance)
+	}
+}
+
+func TestJoinRowDoesNotMergeFiguresOrEmptyBlocks(t *testing.T) {
+	textBlock := block("Chapter One", 1, 60, 500, 140, 510)
+	tests := []struct {
+		name  string
+		other idm.Block
+	}{
+		{
+			name: "figure",
+			other: idm.Block{
+				Kind: idm.KindFigure, Text: "Fig", Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+			},
+		},
+		{
+			name: "image",
+			other: idm.Block{
+				Kind: idm.KindParagraph, Text: "Pic", Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+				Image: &idm.Image{MediaType: "image/png"},
+			},
+		},
+		{
+			name: "empty text",
+			other: idm.Block{
+				Kind: idm.KindParagraph, Page: 1, Confidence: 1,
+				BBox: idm.Rect{X0: 148, Y0: 500, X1: 170, Y1: 510}, FontSize: 10,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The gap is 8pt, inside 1.75 * 10pt, so only the block guard
+			// prevents a merge.
+			got := joinRow([]idm.Block{textBlock, tt.other})
+			if len(got) != 2 {
+				t.Fatalf("rows = %d, want 2: %q", len(got), texts(got))
+			}
+			if got[0].Text != "Chapter One" {
+				t.Errorf("first row = %q, want untouched text block", got[0].Text)
+			}
+			if !reflect.DeepEqual(got[1], tt.other) {
+				t.Errorf("other block changed: got %+v, want %+v", got[1], tt.other)
+			}
+		})
+	}
+}
+
+func TestSectionHeadingInsideTopBandSurvivesItsRunningHead(t *testing.T) {
+	// Manning geometry: the printed "2.2 Tokenizing text" heading sits at
+	// Y1=612 on a 666pt page, inside the top furniture band, while the running
+	// head copy sits higher at Y1=635 on the section's odd pages. Pages 44 and
+	// 45 repeat the heading text within 3pt of its Y1 so repetition and the
+	// outline-title rule would mark the heading too if it were not protected
+	// and excluded from repetition counting.
+	doc := document(47,
+		block("Body text.", 43, 72, 400, 460, 410),
+		block("2.2 Tokenizing text", 43, 72, 603, 250, 612),
+		block("2.2 Tokenizing text", 43, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 44, 72, 604, 250, 613),
+		block("2.2 Tokenizing text", 45, 72, 602, 250, 611),
+		block("2.2 Tokenizing text", 45, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 47, 72, 626, 250, 635),
+	)
+	for i := range doc.Pages {
+		doc.Pages[i].Width, doc.Pages[i].Height = 531, 666
+	}
+	doc.Outline = []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 43, Level: 2, Y: 616}}
+
+	out := Apply(doc)
+
+	var headingKept, heads int
+	for _, b := range out.Blocks {
+		if b.Text != "2.2 Tokenizing text" {
+			continue
+		}
+		if b.Page == 43 && b.BBox.Y1 == 612 {
+			if b.Kind.IsFurniture() {
+				t.Error("printed heading at Y1=612 was marked furniture")
+			} else {
+				headingKept++
+			}
+			continue
+		}
+		if b.Kind != idm.KindHeader {
+			t.Errorf("copy on page %d at Y1=%v = %q, want header", b.Page, b.BBox.Y1, b.Kind)
+		} else {
+			heads++
+		}
+	}
+	if headingKept != 1 {
+		t.Errorf("kept headings = %d, want 1", headingKept)
+	}
+	if heads != 5 {
+		t.Errorf("running heads = %d, want 5", heads)
+	}
+}
+
+func TestOutlineTitleRunningHeadsOnTwoPagesAreFurniture(t *testing.T) {
+	// Exactly two running-head copies at the same edge and height, on pages 43
+	// and 45: there is no third stride page and two pages sit below the global
+	// threshold, so only the outline-title rule can mark them. The printed
+	// heading of the same title on page 43 must stay non-furniture.
+	doc := document(47,
+		block("2.2 Tokenizing text", 43, 72, 603, 250, 612),
+		block("2.2 Tokenizing text", 43, 72, 626, 250, 635),
+		block("2.2 Tokenizing text", 45, 72, 626, 250, 635),
+		block("Body text.", 45, 72, 400, 460, 410),
+	)
+	for i := range doc.Pages {
+		doc.Pages[i].Width, doc.Pages[i].Height = 531, 666
+	}
+	doc.Outline = []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 43, Level: 2, Y: 616}}
+
+	out := Apply(doc)
+
+	var headingKept, heads int
+	for _, b := range out.Blocks {
+		if b.Text != "2.2 Tokenizing text" {
+			continue
+		}
+		if b.Page == 43 && b.BBox.Y1 == 612 {
+			if b.Kind.IsFurniture() {
+				t.Error("printed heading at Y1=612 was marked furniture")
+			} else {
+				headingKept++
+			}
+			continue
+		}
+		if b.Kind != idm.KindHeader {
+			t.Errorf("running head on page %d = %q, want header", b.Page, b.Kind)
+		} else {
+			heads++
+		}
+	}
+	if headingKept != 1 {
+		t.Errorf("kept headings = %d, want 1", headingKept)
+	}
+	if heads != 2 {
+		t.Errorf("running heads = %d, want 2", heads)
+	}
+}
+
+func TestAlternatingRunningHeadsOnStrideTwoPages(t *testing.T) {
+	// Ten pages put the global threshold at four, so three occurrences can
+	// only qualify through the stride-2 alternation rule.
+	var blocks []idm.Block
+	for p := 1; p <= 10; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 600, 520, 612))
+	}
+	for _, p := range []int{2, 4, 6} {
+		blocks = append(blocks,
+			block("CHAPTER 2", p, 190, 800, 250, 810),
+			block("Working with text data", p, 235, 800, 420, 810),
+		)
+	}
+
+	out := Apply(document(10, blocks...))
+
+	headers := 0
+	for _, b := range out.Blocks {
+		if b.Text == "CHAPTER 2" || b.Text == "Working with text data" {
+			if b.Kind != idm.KindHeader {
+				t.Errorf("%q on page %d = %q, want header", b.Text, b.Page, b.Kind)
+			} else {
+				headers++
+			}
+		}
+	}
+	if headers != 6 {
+		t.Errorf("headers = %d, want 6", headers)
+	}
+}
+
+func TestTopLineRepeatedTwiceIsNotFurniture(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 10; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 600, 520, 612))
+	}
+	blocks = append(blocks,
+		block("A line near the top", 2, 72, 680, 300, 690),
+		block("A line near the top", 4, 72, 680, 300, 690),
+	)
+
+	out := Apply(document(10, blocks...))
+	for _, b := range out.Blocks {
+		if b.Text == "A line near the top" && b.Kind.IsFurniture() {
+			t.Errorf("line on page %d was removed after appearing only twice", b.Page)
+		}
+	}
+}
+
+func TestRomanFoliosInBottomBandAreRemoved(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 8; p++ {
+		blocks = append(blocks, block("Body text.", p, 72, 400, 520, 412))
+	}
+	for i, folio := range []string{"vii", "viii", "ix"} {
+		blocks = append(blocks, block(folio, i+1, 300, 30, 320, 40))
+	}
+	blocks = append(blocks,
+		block("I", 4, 72, 500, 80, 510),
+		block("civil", 8, 72, 30, 100, 40),
+	)
+	heading := block("V", 5, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+	heading = block("V", 6, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+	heading = block("V", 7, 72, 800, 80, 810)
+	heading.Kind = idm.KindHeading
+	heading.Level = 1
+	blocks = append(blocks, heading)
+
+	doc := document(8, blocks...)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "V", Page: 5, Level: 1, Y: 810},
+		{Title: "V", Page: 6, Level: 1, Y: 810},
+		{Title: "V", Page: 7, Level: 1, Y: 810},
+	}
+	out := Apply(doc)
+
+	footers := 0
+	for _, b := range out.Blocks {
+		switch b.Text {
+		case "vii", "viii", "ix":
+			if b.Kind != idm.KindFooter {
+				t.Errorf("roman folio %q = %q, want footer", b.Text, b.Kind)
+			} else {
+				footers++
+			}
+		case "I", "civil":
+			if b.Kind.IsFurniture() {
+				t.Errorf("body text %q was marked furniture", b.Text)
+			}
+		case "V":
+			if b.Kind.IsFurniture() {
+				t.Errorf("heading V on page %d was marked furniture", b.Page)
+			}
+		}
+	}
+	if footers != 3 {
+		t.Errorf("roman footers = %d, want 3", footers)
+	}
+}
+
+func TestFurnitureIsMarkedBeforeLeaderRowsJoin(t *testing.T) {
+	// Pages with dot leaders must not merge their running head blocks into a
+	// row before furniture is marked: "CHAPTER 2" and the book title share a
+	// baseline and sit close enough for joinRow to combine them.
+	var blocks []idm.Block
+	for p := 1; p <= 3; p++ {
+		blocks = append(blocks,
+			block("CHAPTER 2", p, 100, 800, 160, 810),
+			block("Working with text data", p, 168, 800, 300, 810),
+			block("Body text.", p, 72, 600, 520, 612),
+		)
+	}
+	blocks = append(blocks,
+		block(".", 1, 100, 500, 102, 501),
+		block(".", 1, 108, 500, 110, 501),
+		block(". 12", 1, 116, 500, 140, 508),
+	)
+
+	out := Apply(document(3, blocks...))
+
+	headers := map[string]int{}
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindHeader {
+			headers[b.Text]++
+		}
+		if b.Page == 1 && (strings.Contains(b.Text, "CHAPTER 2 Working") || strings.Contains(b.Text, "Working with text data CHAPTER")) {
+			t.Errorf("running head was merged into a row: %q", b.Text)
+		}
+	}
+	if headers["CHAPTER 2"] != 3 || headers["Working with text data"] != 3 {
+		t.Errorf("headers = %v, want 3 of each running head", headers)
+	}
+}
+
+func TestShortSlideDeckRepeatedTitlesBehaveAsBefore(t *testing.T) {
+	// Under three pages the furniture pass has always returned early; a
+	// two-slide deck's repeated title must stay even with an outline entry.
+	var two []idm.Block
+	for p := 1; p <= 2; p++ {
+		two = append(two,
+			block("Slide Title", p, 72, 800, 300, 810),
+			block("Slide body.", p, 72, 600, 400, 612),
+		)
+	}
+	twoDoc := document(2, two...)
+	twoDoc.Outline = []idm.OutlineEntry{{Title: "Slide Title", Page: 1, Level: 1, Y: 810}}
+	for _, b := range Apply(twoDoc).Blocks {
+		if b.Kind.IsFurniture() {
+			t.Errorf("two-page deck block %q was removed as furniture", b.Text)
+		}
+	}
+
+	// Three slides repeated the title three consecutive times before this
+	// change, and still do.
+	var three []idm.Block
+	for p := 1; p <= 3; p++ {
+		three = append(three,
+			block("Slide Title", p, 72, 800, 300, 810),
+			block("Slide body.", p, 72, 600, 400, 612),
+		)
+	}
+	headers := 0
+	for _, b := range Apply(document(3, three...)).Blocks {
+		if b.Text == "Slide Title" && b.Kind == idm.KindHeader {
+			headers++
+		}
+	}
+	if headers != 3 {
+		t.Errorf("three-slide headers = %d, want 3", headers)
+	}
 }
 
 func TestFoliosBelowTheSixPercentBandAreRemoved(t *testing.T) {
