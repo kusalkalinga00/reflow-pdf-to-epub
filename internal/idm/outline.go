@@ -8,9 +8,11 @@ import (
 )
 
 // sectionNumber matches one leading section number and the whitespace after
-// it: "2.2 ", "3.6.1. ". It requires whitespace so that "1984", "3D Printing"
-// and a bare "2.2" are not treated as numbers.
-var sectionNumber = regexp.MustCompile(`^\d+(\.\d+)*\.?\s+`)
+// it: "2.2 ", "3.6.1. ", and appendix numbers such as "A.2 ". It requires
+// whitespace so that "1984", "3D Printing" and a bare "2.2" are not treated
+// as numbers, and a letter only counts when a dotted number follows it, so
+// "A Tale" keeps its article.
+var sectionNumber = regexp.MustCompile(`^(\d+|[A-Za-z]\.\d+)(\.\d+)*\.?\s+`)
 
 // NormalizeTitle lowercases, applies NFC and collapses whitespace runs to one
 // space, trimmed.
@@ -19,10 +21,10 @@ func NormalizeTitle(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// StripSectionNumber removes one leading section number matching
-// ^\d+(\.\d+)*\.?\s+ ("2.2 Tokenizing text" -> "Tokenizing text",
-// "3.6.1. Foo" -> "Foo"). "1984", "3D Printing", "2.2" alone are returned
-// unchanged.
+// StripSectionNumber removes one leading section number ("2.2 Tokenizing
+// text" -> "Tokenizing text", "3.6.1. Foo" -> "Foo", "A.2 Understanding
+// tensors" -> "Understanding tensors"). "1984", "3D Printing", "A Tale" and
+// "2.2" alone are returned unchanged.
 func StripSectionNumber(s string) string {
 	loc := sectionNumber.FindStringIndex(s)
 	if loc == nil {

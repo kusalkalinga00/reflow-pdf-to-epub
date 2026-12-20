@@ -35,6 +35,10 @@ func TestStripSectionNumber(t *testing.T) {
 		{name: "digit followed by a letter", in: "3D Printing", want: "3D Printing"},
 		{name: "bare number", in: "2.2", want: "2.2"},
 		{name: "extra whitespace", in: "2.2\t  Tokenizing text", want: "Tokenizing text"},
+		{name: "appendix number", in: "A.2 Understanding tensors", want: "Understanding tensors"},
+		{name: "lowercase appendix number", in: "d.1.3 foo", want: "foo"},
+		{name: "article is not a number", in: "A Tale of Two Cities", want: "A Tale of Two Cities"},
+		{name: "letter with dot but no number", in: "A. Smith", want: "A. Smith"},
 	}
 
 	for _, tt := range tests {
@@ -57,6 +61,7 @@ func TestTitleMatches(t *testing.T) {
 		{name: "numbered heading and title", text: "2.2 Tokenizing text", title: "2.2  tokenizing TEXT", want: true},
 		{name: "numbered text with inner and trailing whitespace", text: "2.2 Tokenizing\ttext  ", title: "   tokenizing text", want: true},
 		{name: "numbered title", text: "Tokenizing text", title: "2.2 Tokenizing text", want: true},
+		{name: "appendix title", text: "Understanding tensors", title: "A.2 Understanding tensors", want: true},
 		{name: "year matches year", text: "1984", title: "1984", want: true},
 		{name: "year does not match another year", text: "1984", title: "1985", want: false},
 		{name: "digit prefix is preserved", text: "3D Printing", title: "3D printing", want: true},
