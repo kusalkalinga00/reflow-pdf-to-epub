@@ -163,6 +163,11 @@ func TestValidateRejectsSingleMutations(t *testing.T) {
 			path: "blocks[1].advance",
 		},
 		{
+			name: "infinite advance",
+			mut:  func(d *Document) { d.Blocks[1].Advance = math.Inf(1) },
+			path: "blocks[1].advance",
+		},
+		{
 			name: "advance without mono",
 			mut:  func(d *Document) { d.Blocks[1].Advance = 6 },
 			path: "blocks[1].advance",
@@ -382,6 +387,11 @@ func TestCodeBlocksAreValidated(t *testing.T) {
 		{
 			name: "code must not be empty",
 			mut:  func(b *Block) { b.Text = "" },
+			path: "blocks[3].text",
+		},
+		{
+			name: "code text must not be only whitespace",
+			mut:  func(b *Block) { b.Text = " \t " },
 			path: "blocks[3].text",
 		},
 		{

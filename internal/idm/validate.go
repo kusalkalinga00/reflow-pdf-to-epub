@@ -197,7 +197,7 @@ func (d Document) Validate() error {
 			if block.Spans != nil {
 				add(path+".spans", "code blocks must not carry spans")
 			}
-			if block.Text == "" {
+			if strings.TrimSpace(block.Text) == "" {
 				add(path+".text", "code blocks must not be empty")
 			} else if strings.HasSuffix(block.Text, "\n") {
 				add(path+".text", "code blocks must not end with a newline")
