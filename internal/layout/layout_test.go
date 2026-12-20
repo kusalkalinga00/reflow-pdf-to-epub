@@ -276,7 +276,13 @@ func TestMaskDigits(t *testing.T) {
 		{"42", "#"},
 		{"Page 42", "page #"},
 		{"Chapter 7 - The Road", "chapter # - the road"},
-		{"iv", "iv"},
+		{"iv", "#"},
+		{"VII", "#"},
+		{"xxxix", "#"},
+		{"civil", "civil"},
+		{"mix", "mix"},
+		{"iiii", "iiii"},
+		{"xl", "xl"},
 		{"  spaced   out  ", "spaced out"},
 	}
 

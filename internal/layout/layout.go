@@ -786,12 +786,19 @@ func hasConsecutiveRun(pages map[int]bool, n int) bool {
 }
 
 // maskDigits replaces digit runs with a placeholder so that "Page 42" and
-// "Page 43" are recognised as the same running header.
+// "Page 43" are recognised as the same running header. A whole-block strict
+// roman numeral i..xxxix is a folio too, so it masks to the same placeholder;
+// words that merely contain roman letters ("civil", "mix") are left alone.
 func maskDigits(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if isStrictRomanNumeral(trimmed) {
+		return "#"
+	}
+
 	var b strings.Builder
 	inDigits := false
 
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+	for _, r := range strings.ToLower(trimmed) {
 		if r >= '0' && r <= '9' {
 			if !inDigits {
 				b.WriteByte('#')
@@ -804,4 +811,29 @@ func maskDigits(s string) string {
 	}
 
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// isStrictRomanNumeral reports whether s is a canonical roman numeral for a
+// front-matter folio, i through xxxix, case-insensitive. Canonical form is
+// required so "iiii" and "ic" are not mistaken for page numbers.
+func isStrictRomanNumeral(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return false
+	}
+	for n := 1; n <= 39; n++ {
+		if romanNumeral(n) == s {
+			return true
+		}
+	}
+	return false
+}
+
+func romanNumeral(n int) string {
+	ones := [...]string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}
+	tens := [...]string{"", "x", "xx", "xxx"}
+	if n < 1 || n > 39 {
+		return ""
+	}
+	return tens[n/10] + ones[n%10]
 }
