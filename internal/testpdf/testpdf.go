@@ -45,11 +45,13 @@ type Bookmark struct {
 	Y float64
 }
 
-// Line is one line of text drawn on the first page.
+// Line is one line of text. Font selects the base-14 face: "" draws Helvetica
+// (/F1) and "mono" draws Courier (/F2). Any other value falls back to Helvetica.
 type Line struct {
 	Text string
 	Size float64
 	X, Y float64
+	Font string
 }
 
 // Option customises Build.
@@ -168,6 +170,30 @@ func Build(pages int, opts ...Option) []byte {
 		firstPage = 5
 	)
 
+	monoPages := make([]bool, pages)
+	hasMono := false
+	if cfg.hasPages {
+		for i := 0; i < pages && i < len(cfg.pages); i++ {
+			monoPages[i] = linesUseMono(cfg.pages[i])
+			hasMono = hasMono || monoPages[i]
+		}
+	}
+
+	// The Courier face is appended after every object that existed before
+	// monospace support, so documents without mono lines keep the same bytes.
+	lastFixedObj := firstPage + 2*pages - 1
+	newObjects := 0
+	if len(cfg.image) > 0 {
+		newObjects++
+	}
+	if len(cfg.outline) > 0 {
+		newObjects += 1 + len(cfg.outline)
+	}
+	courierFont := 0
+	if hasMono {
+		courierFont = lastFixedObj + newObjects + 1
+	}
+
 	objects := make(map[int]string, 4+2*pages)
 
 	kids := make([]string, 0, pages)
@@ -192,7 +218,11 @@ func Build(pages int, opts ...Option) []byte {
 			stream += fmt.Sprintf("\nq %.2f 0 0 %.2f 150 300 cm /Im1 Do Q\n",
 				cfg.imageDisplayW, cfg.imageDisplayH)
 		}
-		resources := fmt.Sprintf("/Font << /F1 %d 0 R >>", font)
+		resources := fmt.Sprintf("/Font << /F1 %d 0 R", font)
+		if monoPages[i] {
+			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
+		}
+		resources += " >>"
 		if len(cfg.image) > 0 {
 			resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", firstPage+2*pages)
 		}
@@ -253,6 +283,11 @@ func Build(pages int, opts ...Option) []byte {
 		maxObj = outlinesNum + len(cfg.outline)
 	}
 
+	if hasMono {
+		objects[courierFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
+		maxObj = courierFont
+	}
+
 	objects[catalog] = catalogBody
 
 	var buf bytes.Buffer
@@ -283,9 +318,26 @@ func contentStream(lines []Line) string {
 		if size <= 0 {
 			size = 12
 		}
-		fmt.Fprintf(&b, "BT /F1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n", size, l.X, l.Y, escapeText(l.Text))
+		fmt.Fprintf(&b, "BT %s %.2f Tf %.2f %.2f Td (%s) Tj ET\n",
+			fontResource(l.Font), size, l.X, l.Y, escapeText(l.Text))
 	}
 	return b.String()
+}
+
+func fontResource(font string) string {
+	if font == "mono" {
+		return "/F2"
+	}
+	return "/F1"
+}
+
+func linesUseMono(lines []Line) bool {
+	for _, l := range lines {
+		if l.Font == "mono" {
+			return true
+		}
+	}
+	return false
 }
 
 // escapeText escapes the three characters that are special inside a PDF string.
