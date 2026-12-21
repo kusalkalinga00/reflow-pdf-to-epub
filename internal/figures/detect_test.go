@@ -285,6 +285,22 @@ func bandBelowDocument() idm.Document {
 	return doc
 }
 
+func hollowUnionDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 260, 180, 340), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(280, 260, 360, 340), [3]uint8{200, 80, 60}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 9.9 Wide caption spanning both panels", rect(100, 250, 300, 255), 5.5),
+		para(1, "Body line between the two panels", rect(195, 290, 265, 296), testBody),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func boundaryBandDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1009,6 +1025,16 @@ func detectCases() []detectCase {
 				wantBox := rect(100-3.365, 260-3.365, 310+3.365, 340+3.365)
 				if !rectNear(r.BBox, wantBox, 1e-9) {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("labels never test the hollow union between clusters", hollowUnionDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none (gap body line is not a label)", r.Labels)
 				}
 			}),
 		detectingCase("body boundary stops caption band growth", boundaryBandDocument,

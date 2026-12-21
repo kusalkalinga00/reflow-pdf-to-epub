@@ -952,14 +952,22 @@ func wordCenterFraction(b idm.Block, region idm.Rect) float64 {
 	return float64(inside) / float64(len(b.Words))
 }
 
-// labelFractions returns the text blocks captured by a cluster union: either
-// at least 60% of word centres fall inside the cluster union bbox expanded by
-// max(6, body), or the line bbox itself is within that expansion (callouts
-// just past arrow tips, p27/p25). Captions and image blocks are never labels.
-func labelFractions(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, body float64) map[int]float64 {
+// labelFractions returns the text blocks captured by the selected clusters. A
+// line is a label when, for ANY single cluster, at least 60% of its word
+// centres fall inside that cluster's bbox expanded by max(6, body), or the
+// line bbox intersects that expanded box (callouts just past arrow tips). The
+// hollow union of several clusters is never tested, so body text between two
+// panels stays body text. Captions and image blocks are never labels.
+func labelFractions(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, body float64) map[int]float64 {
 	out := make(map[int]float64)
+	if len(clusterBoxes) == 0 {
+		return out
+	}
 	pad := math.Max(clusterMinPad, body)
-	capture := expandRect(clusterBox, pad)
+	captures := make([]idm.Rect, len(clusterBoxes))
+	for i, box := range clusterBoxes {
+		captures[i] = expandRect(box, pad)
+	}
 	for _, idx := range pageBlocks {
 		if neverLabel[idx] {
 			continue
@@ -971,10 +979,25 @@ func labelFractions(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, nev
 		if strings.TrimSpace(b.Text) == "" && len(b.Words) == 0 {
 			continue
 		}
-		f := wordCenterFraction(b, capture)
-		near := gapX(b.BBox, clusterBox) <= pad && gapY(b.BBox, clusterBox) <= pad
-		if f >= labelWordCenterFraction-1e-9 || near {
-			out[idx] = f
+		score := 0.0
+		matched := false
+		for i, capture := range captures {
+			f := wordCenterFraction(b, capture)
+			if f > score {
+				score = f
+			}
+			if f >= labelWordCenterFraction-1e-9 {
+				matched = true
+			}
+			if gapX(b.BBox, clusterBoxes[i]) <= pad && gapY(b.BBox, clusterBoxes[i]) <= pad {
+				matched = true
+				if score < labelWordCenterFraction {
+					score = labelWordCenterFraction
+				}
+			}
+		}
+		if matched {
+			out[idx] = score
 		}
 	}
 	return out
@@ -996,11 +1019,18 @@ func clusterSetBBox(clusters []graphicCluster, ids []int) idm.Rect {
 	return box
 }
 
-// computeRegionParts captures labels around clusterBox and derives the final
-// region bbox: union(cluster bbox, label bboxes) + pad max(2, 0.5x body),
-// clamped to the page box.
-func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
-	labels := labelFractions(doc, clusterBox, pageBlocks, neverLabel, body)
+// computeRegionPartsForBoxes captures labels around the selected cluster boxes
+// and derives the final region bbox: union(cluster bbox, label bboxes) + pad
+// max(2, 0.5x body), clamped to the page box.
+func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+	if len(clusterBoxes) == 0 {
+		return regionParts{}, false
+	}
+	clusterBox := clusterBoxes[0]
+	for _, box := range clusterBoxes[1:] {
+		clusterBox = unionRect(clusterBox, box)
+	}
+	labels := labelFractions(doc, clusterBoxes, pageBlocks, neverLabel, body)
 	bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
 	if !ok {
 		return regionParts{}, false
@@ -1008,12 +1038,22 @@ func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int,
 	return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
 }
 
-// computeRegionPartsForClusters is computeRegionParts over a set of clusters.
+// computeRegionParts is computeRegionPartsForBoxes for a single cluster box.
+func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+	return computeRegionPartsForBoxes(doc, []idm.Rect{clusterBox}, pageBlocks, neverLabel, pageBox, body)
+}
+
+// computeRegionPartsForClusters is computeRegionPartsForBoxes over a set of
+// clusters.
 func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
 	if len(ids) == 0 {
 		return regionParts{}, false
 	}
-	return computeRegionParts(doc, clusterSetBBox(clusters, ids), pageBlocks, neverLabel, pageBox, body)
+	boxes := make([]idm.Rect, len(ids))
+	for i, ci := range ids {
+		boxes[i] = clusters[ci].bbox
+	}
+	return computeRegionPartsForBoxes(doc, boxes, pageBlocks, neverLabel, pageBox, body)
 }
 
 // finalRegionBBox expands the cluster union and its labels by the region pad
