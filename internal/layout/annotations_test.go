@@ -833,3 +833,28 @@ func TestAnnotationLeftMarginIgnoresFigureTickLabels(t *testing.T) {
 		t.Errorf("kept axis labels = %d, want both in flow", kept)
 	}
 }
+
+func TestGroupCodeIndentsJoinedChunksFromListingEdge(t *testing.T) {
+	blocks := annBodyLines(1)
+	// The note splits the listing in the reading order; every line after it
+	// is nested two levels deep. Once joined, those lines keep their indent
+	// against the listing's left edge rather than starting at column zero.
+	blocks = append(blocks,
+		monoLine("def walk():", 1, 72, 600, 6),
+		monoLine("for x in y:", 1, 96, 590, 6),
+		annNote("Margin note between", 1, 350, 582, 440, 590),
+		monoLine("step(x)", 1, 120, 580, 6),
+		monoLine("rest(x)", 1, 120, 570, 6),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("code/annotations = %+v, want one annotated listing", code)
+	}
+	if want := "def walk():\n    for x in y:\n        step(x)\n        rest(x)"; code[0].Text != want {
+		t.Errorf("code text = %q, want %q", code[0].Text, want)
+	}
+}

@@ -232,19 +232,24 @@ type codeLineStyle struct {
 }
 
 // codeLineStyles computes the indentation and blank-line style of every line
-// in idxs as the original grouping would have rendered it. Lines separated by
-// an annotation block belonged to separate code blocks before annotations
-// were absorbed; keeping each original chunk's indentation preserves the code
-// bytes exactly while the chunks are joined into one listing.
+// in idxs. Lines separated by an annotation block belonged to separate code
+// blocks before annotations were absorbed; each original chunk keeps its own
+// pitch and blank-line rules, but indentation is measured from the left edge
+// of the whole listing, so a chunk that starts inside a nested block keeps
+// its indent once the chunks are joined.
 func codeLineStyles(blocks []idm.Block, idxs []int) map[int]codeLineStyle {
 	styles := make(map[int]codeLineStyle, len(idxs))
 	if len(idxs) == 0 {
 		return styles
 	}
+	listingMinX0 := blocks[idxs[0]].BBox.X0
+	for _, idx := range idxs[1:] {
+		listingMinX0 = math.Min(listingMinX0, blocks[idx].BBox.X0)
+	}
 	start := 0
 	for i := 1; i <= len(idxs); i++ {
 		if i == len(idxs) || idxs[i] != idxs[i-1]+1 {
-			styleOriginalChunk(blocks, idxs[start:i], styles)
+			styleOriginalChunk(blocks, idxs[start:i], listingMinX0, styles)
 			start = i
 		}
 	}
@@ -252,8 +257,8 @@ func codeLineStyles(blocks []idm.Block, idxs []int) map[int]codeLineStyle {
 }
 
 // styleOriginalChunk renders one run of originally adjacent code lines with
-// the same pitch splitting and indentation as codeRuns/makeCodeBlock.
-func styleOriginalChunk(blocks []idm.Block, idxs []int, styles map[int]codeLineStyle) {
+// the same pitch splitting as codeRuns/makeCodeBlock, indenting from minX0.
+func styleOriginalChunk(blocks []idm.Block, idxs []int, minX0 float64, styles map[int]codeLineStyle) {
 	if len(idxs) == 0 {
 		return
 	}
@@ -265,10 +270,6 @@ func styleOriginalChunk(blocks []idm.Block, idxs []int, styles map[int]codeLineS
 	styleRun := func(sub []int, subLines []idm.Block) {
 		if len(subLines) == 0 {
 			return
-		}
-		minX0 := subLines[0].BBox.X0
-		for _, b := range subLines[1:] {
-			minX0 = math.Min(minX0, b.BBox.X0)
 		}
 		advance := medianValue(subLines, func(b idm.Block) float64 { return b.Advance })
 		emSize := medianValue(subLines, func(b idm.Block) float64 { return b.EmSize })
