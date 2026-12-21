@@ -69,6 +69,10 @@ const (
 	// as labels rather than prose.
 	bodyLineFontRatio   = 0.95
 	bodyLineWidthFactor = 0.6
+	// A text block whose bbox is at least half inside a region's final crop is
+	// already inside the rasterized figure; if it is not full body prose it is
+	// an internal label rather than text that should appear twice.
+	inCropMinInsideFraction = 0.5
 
 	// Uncaptioned regions must be big enough to be a figure: real figures are
 	// > 2,500 pt² while llm tensor cells and token boxes are smaller (the v3
@@ -1257,9 +1261,72 @@ func clusterSetBBox(clusters []graphicCluster, ids []int) idm.Rect {
 	return box
 }
 
-// computeRegionPartsForBoxes captures labels around the selected cluster boxes
-// and derives the final region bbox: union(cluster bbox, label bboxes) + pad
-// max(2, 0.5x body), clamped to the page box.
+// insideFraction returns the share of inner's bbox area lying inside outer.
+// Degenerate boxes count as fully inside when their centre is inside.
+func insideFraction(inner, outer idm.Rect) float64 {
+	area := inner.Area()
+	if area <= 0 {
+		x, y := rectCenter(inner)
+		if pointInRect(outer, x, y) {
+			return 1
+		}
+		return 0
+	}
+	inter, ok := intersectRect(inner, outer)
+	if !ok {
+		return 0
+	}
+	return inter.Area() / area
+}
+
+// addInCropLabels claims non-caption text lines lying at least half inside
+// the final region bbox, unless they are body prose (>=0.95x body size and
+// at least 60% of the region width) or separated from the region's clusters
+// by a body boundary. It reports whether any block was added.
+func addInCropLabels(doc idm.Document, labels map[int]float64, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, clusterBox, regionBox idm.Rect, body float64) bool {
+	regionWidth := regionBox.Width()
+	if regionWidth <= 0 {
+		return false
+	}
+	boundaryIdx := make(map[int]bool, len(boundaries))
+	for _, bl := range boundaries {
+		boundaryIdx[bl.idx] = true
+	}
+	added := false
+	for _, idx := range pageBlocks {
+		if _, ok := labels[idx]; ok {
+			continue
+		}
+		if neverLabel[idx] || boundaryIdx[idx] {
+			continue
+		}
+		b := doc.Blocks[idx]
+		if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if figureCaptionPattern.MatchString(b.Text) {
+			continue
+		}
+		if insideFraction(b.BBox, regionBox) < inCropMinInsideFraction {
+			continue
+		}
+		if body > 0 && b.FontSize >= bodyLineFontRatio*body &&
+			b.BBox.Width() >= bodyLineWidthFactor*regionWidth {
+			continue
+		}
+		if boundaryBetween(b.BBox, clusterBox, boundaries) {
+			continue
+		}
+		labels[idx] = labelWordCenterFraction
+		added = true
+	}
+	return added
+}
+
+// computeRegionPartsForBoxes captures labels around the selected cluster boxes,
+// grows wrapped callouts, adds in-crop labels, and derives the final region
+// bbox: union(cluster bbox, label bboxes) + pad max(2, 0.5x body), clamped to
+// the page box.
 func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
 	if len(clusterBoxes) == 0 {
 		return regionParts{}, false
@@ -1270,11 +1337,16 @@ func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageB
 	}
 	labels := labelFractions(doc, clusterBoxes, pageBlocks, neverLabel, body)
 	growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
-	bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
-	if !ok {
-		return regionParts{}, false
+	for {
+		bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
+		if !ok {
+			return regionParts{}, false
+		}
+		if !addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, clusterBox, bbox, body) {
+			return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
+		}
+		growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
 	}
-	return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
 }
 
 // computeRegionParts is computeRegionPartsForBoxes for a single cluster box.
