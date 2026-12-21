@@ -48,14 +48,30 @@ What comes out:
   three levels deep, not 16 flat chapters.
 - **Real tables** where the producer ruled them: an invoice's main grid comes back as rows and
   cells, not as a column of loose words.
-- **Running headers and footers removed** (268 of them from one book), page numbers masked so the
-  repeated edge is recognised rather than guessed.
+- **Running headers and footers removed** (566 from the 299-page edition, 693 from the
+  370-page revised edition), page numbers masked so the repeated edge is recognised rather than
+  guessed; running heads no longer leak into the text as headings.
 - **Footnotes kept as footnotes**: a marked, small-type paragraph at the foot of a page becomes an
   EPUB `footnote` aside when the page's text cites it, linked to that reference.
+- **Notes, exercises and sidebars as asides**: shaded boxes and inset `NOTE` (or `TIP`, `WARNING`,
+  `CAUTION`, `IMPORTANT`) runs become `<aside class="note|exercise|sidebar|summary">` elements with a
+  separate `<p class="aside-title">`, keeping any code, table or equation inside the box intact.
+- **Printed contents and back-of-book indexes as structure**: a printed contents page becomes a
+  depth-tagged list of linked `<li class="toc-depth-N">` entries with `<span class="toc-page-number">`
+  labels, and an index page keeps its entry depth (`index-depth-N`) and page links instead of
+  collapsing into paragraphs.
+- **Code listings keep their margin notes**: notes beside a listing are attached to the one
+  verbatim `<pre>` as `<aside class="listing-annotations"><ol><li>…` right after it instead of
+  splitting the code into fragments.
+- **Display equations as images**: a formula drawn as dark curved vector paths becomes a cropped
+  288 DPI PNG in `<figure class="equation">` with alt text; equations are images, not MathML.
+- **Inline maths in Unicode**: Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ and
+  their Greek relatives), and lowered runs become `<sub>` alongside `<sup>`.
 - **Links stay links**: a URL annotation becomes a real `<a href>`, and a link to another page of
   the PDF becomes a link to that page's anchor in whichever chapter holds it.
-- **Superscripts stay superscripts** — footnote markers and ordinal suffixes keep their raised
-  type instead of arriving as inline digits.
+- **Superscripts and subscripts stay styled** — footnote markers and ordinal suffixes keep their
+  raised type, and lowered maths digits keep their lowered type instead of arriving as inline
+  digits; first-line indents split paragraphs and wrapped maths lines join into one.
 - **A print page list**, so "go to page 42" still works in a reflowed book.
 - **Figures stay figures** — captioned diagrams and clear uncaptioned artwork become `<figure>`
   images, with the caption in `<figcaption>` and the diagram's own labels in `alt`; a page-sized
@@ -76,18 +92,21 @@ with the password the reader already has; a password Reflow cannot use is an err
 A conversion of the 299-page technical book, verbatim:
 
 ```text
-299 pages, 14547 blocks, 16 chapters
+299 pages, 6129 blocks, 16 chapters
 epubcheck: 0 errors, 0 warnings
   WARN: 3 pages had no extractable text, so any images on them are missing.
-  WARN: Skipped 9 images in a format EPUB cannot embed.
-  INFO: Removed 268 running headers and footers.
+  INFO: Recovered 141 detected figures, 139 with captions.
+  INFO: Removed 566 running headers and footers.
+  INFO: Carried 169 links into the text, 70 of them to the web.
+  INFO: Left 10 links unlinked: their target is a script, a local file, or another document.
   INFO: Chapters follow the PDF's own outline (109 entries).
-  INFO: Recovered 5 ruled tables as real grids.
-wrote book.epub (299 pages, 16 chapters, T2 84/100)
+  INFO: Recovered 2 ruled tables as real grids.
+wrote book.epub (299 pages, 16 chapters, T1 94/100)
 ```
 
-The two warnings are the point: 12 things the reader will not get are named, and the 84/100 is the
-measured cost. A converter that printed "done" here would be lying.
+The warning is the point: the 3 pages with no extractable text are named rather than quietly
+omitted, the unlinked targets are counted, and the 94/100 is the measured cost. A converter that
+printed "done" here would be lying.
 
 The table of contents it wrote (excerpt):
 
@@ -109,10 +128,17 @@ What a book carries:
 | Page list | One anchor per printed page, wherever the page begins |
 | Tables | Ruled regions, or a ruled region split at its content change; cells rebuilt from words |
 | Figures | A `Figure N` caption anchors a diagram or picture region; captioned regions are kept, while uncaptioned artwork is kept only when it is clearly a diagram or picture. The region is rasterised at 144 DPI unless one upright image can be reused, its caption becomes `<figcaption>`, and text drawn inside it becomes `alt` (capped at 250 runes) instead of body prose |
+| Equations | Dark curved vector paths that pass the equation rules become a cropped 288 DPI PNG in `<figure class="equation">` with `alt="Equation"`, inserted in reading order at the formula's position; there is no MathML |
+| Asides | Pale boxes and inset `NOTE`/`TIP`/`WARNING`/`CAUTION`/`IMPORTANT` runs become `<aside class="note\|exercise\|sidebar\|summary">` with `<p class="aside-title">` for the title; blocks inside keep their own kind |
+| Printed contents | A contents page recognised by its outline entry or title becomes `<ol class="toc">` with `<li class="toc-depth-N">` entries, in-book links and `<span class="toc-page-number">` page labels |
+| Index | Pages from an outline `index` entry whose lines mostly end in page references or continue them become `<ul class="index">` with `<li class="index-depth-N">` entries and their page links |
+| Code annotations | Margin notes beside a listing become `<aside class="listing-annotations"><ol><li>…` right after the single `<pre>`, which keeps the code verbatim |
+| Inline maths | Lowered runs become `<sub>`; Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ …) |
+| Headings | The trusted outline drives h1/h2/h3; unmatched edge running heads and back-cover display text are demoted so they stay out of heading structure |
 | Cover | The first page-sized figure near the front, or a page 1–3 vector page whose artwork covers at least 60% with little text, is declared as the cover image and removed from the chapters; cover words are dropped, not left in the reading flow |
 | Footnotes | A marked, small-type paragraph at the foot of a page becomes an `aside epub:type="footnote"` when the page's text cites its marker; the reference becomes a noteref link |
 | Links | URL annotations become `<a href>`; a link to another page becomes a link to that page's anchor, in the chapter that holds it |
-| Running heads | Detected by masked repetition across pages, removed from the text |
+| Running heads | Detected by masked repetition across pages or as a single edge occurrence matching an outline title, removed from the text |
 | Metadata | Title, authors, language, publisher, and a content-derived identifier |
 
 ---
@@ -128,10 +154,10 @@ flowchart LR
   subgraph PIPE["internal — the pipeline"]
     I["ingest<br/>limits · password · signature"]
     X["extract<br/>PDFium chars · lines · rules · images"]
-    N["normalize<br/>ligatures · Unicode · hyphenation"]
-    L["layout<br/>bands · columns · furniture"]
+    N["normalize<br/>ligatures · Unicode · symbols"]
+    L["layout<br/>bands · columns · furniture · annotations"]
     T["tables<br/>ruled regions · content splits"]
-    R["render<br/>paragraphs · chapters · anchors"]
+    R["render<br/>paragraphs · lists · asides · equations"]
     E["epub<br/>nav · NCX · OPF · archive"]
     S["score + validate<br/>signals · issues · tiers · EPUBCheck"]
   end
@@ -157,16 +183,26 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 | Stage | Package | What it does | The failure it prevents |
 |---|---|---|---|
 | Ingest | `ingest` | Signature check, byte and page limits, encryption probe, metadata | Renamed archives and 10,000-page uploads reaching the parser |
-| Extract | `extract` | Chars with boxes, lines, drawn rules, images, OCR for pages with no text | Trusting a text order that is really drawing order |
-| Normalize | `normalize` | Ligatures, Unicode forms, soft hyphens, control characters | "ﬁ" reaching the reader as a glyph that will not select |
-| Layout | `layout` | Reading order and running headers | Two columns read as one interleaved column |
+| Extract | `extract` | Chars with boxes, lines, drawn rules, images, lowered subscript runs, OCR for pages with no text | Trusting a text order that is really drawing order, or losing a subscript |
+| Normalize | `normalize` | Ligatures, Unicode forms, soft hyphens, control characters, Adobe Symbol private-use glyphs | "ﬁ" reaching the reader as a glyph that will not select, or a Symbol glyph arriving as tofu |
+| Layout | `layout` | Reading order, running headers, single-occurrence edge heads, and listing margin annotations | Two columns read as one interleaved column, or notes splitting one code listing |
 | Tables | `tables` | Ruled regions to grids, content split when the rule is missing | A table flattened into a column of stray words |
-| Render | `render` | Paragraphs, chapters, footnotes, inline superscripts, section and page anchors | Structure lost between extraction and the EPUB |
+| Asides | `asides` | Pale boxes and inset `NOTE` runs to titled note, exercise, sidebar and summary asides | A sidebar title glued to its first paragraph |
+| Contents | `toc` | Printed contents pages to linked depth-tagged TOC entries and page labels | A contents page merged into long paragraphs |
+| Index | `index` | Back-of-book index pages to entries with depth and kept page links | An index flattened into running prose |
+| Equations | `equations` | Dark curved vector formulas to cropped 288 DPI PNGs with alt text | Display equations silently missing |
+| Render | `render` | Paragraphs (split at first-line indents, wrapped maths joined), chapters, outline headings, footnotes, asides, equations, inline sub/superscripts, section and page anchors | Structure lost between extraction and the EPUB |
 | Assemble | `epub` | Container, OPF, nav, NCX, accessibility metadata, archive | A book a reader opens to a blank page |
 | Judge | `score`, `validate` | Tiers, score, issues, EPUBCheck | A book that validates nowhere but ships anyway |
 
 Every stage is a library call with its own tests, which is why the corpus can convert a 300-page
 book inside a unit-test budget.
+
+The structure passes all run before paragraph grouping: a pale box or inset `NOTE` becomes an
+aside; printed contents and index pages become lists; listing margin notes leave the reading flow
+and attach to their `<pre>`; a dark curved vector cluster between a lead-in and prose becomes an
+equation image; Symbol private-use glyphs and lowered runs become Unicode and `<sub>`; and once
+enough outline entries match, the outline drives h1/h2/h3 while unmatched edge heads are demoted.
 
 ---
 
@@ -232,8 +268,10 @@ column layout is lost` — and it costs points.
 Accuracy is measured two ways, and the difference matters.
 
 **Synthetic corpus** (runs in CI): every failure mode has a generated PDF and the exact text it
-should produce — columns, headings, running heads, a spaced heading, a scan. Six cases must pass
-under `make check`.
+should produce — one and two columns, headings, running heads, a spaced heading, a hyphenated
+break, a code listing, vector figures, flipped image tiles, a vector cover, listing margin
+annotations, an inset note, inline maths, a printed contents page, an index page, a display
+equation and a scan. Seventeen generated PDFs must pass under `make check`.
 
 **Real books** (local, because real PDFs cannot be committed): drop a PDF into `corpus/private/`
 and, for truth, a `.txt` transcribed from the visible page. An optional `.expect.json` states what
@@ -243,28 +281,32 @@ full, so a loosened threshold hides nothing. A PDF without a `.txt` still conver
 case with `-no-expect`, or gets pdftotext output as its reference text with `-reference`:
 
 ```sh
-./bin/reflow corpus -dir corpus/private -no-expect
+./bin/reflow corpus -dir corpus/private -reference
 ```
 
 The five books in `corpus/private`, measured on this branch with
-`./bin/reflow corpus -dir corpus/private -no-expect` (the corpus's LLM is the older 299-page
+`./bin/reflow corpus -dir corpus/private -reference` (the corpus's LLM is the older 299-page
 edition, not the 370-page revised edition):
 
 | Book | Pages | Chapters | Tier / score | Truth |
 |---|---|---|---|---|
-| Technical book (299-page edition) | 299 | 16 (109 TOC entries, depth 3) | T1 94/100 | reference only |
-| Slide deck | 233 | 121 | T1 100/100 | reference only |
-| Novel | 250 | 17 | T1 100/100 | reference only |
+| Technical book (299-page edition) | 299 | 16 (109 TOC entries, depth 3) | T1 94/100 | reference: 92.4% recall, 22.2% WER |
+| Slide deck | 233 | 121 | T1 100/100 | reference: 98.7% recall, 8.8% WER |
+| Novel | 250 | 17 | T1 100/100 | reference: 100.0% recall, 0.1% WER |
 | CV | 2 | 7 | T1 98/100 | **99.9% recall, 0.0% WER** |
 | Invoice | 2 | 1 | T1 95/100 | **100.0% recall, 0.7% WER** |
 
+The three reference rows compare against pdftotext output, which keeps page furniture the pipeline
+removes, so their recall and WER are diagnostic rather than transcribed truth; the CV and invoice
+are transcribed ground truth.
+
 ```text
-case                                   recall  wer   order  chapters  tier  score  result
-Build-a-large-language-models          —       —     —      16        T1    94     pass
-Devops+For+Developers+-+Class+Notes    —       —     —      121       T1    100    pass
-Harry Potter and the Sorcerer's Stone  —       —     —      17        T1    100    pass
-Invoice 2                              100.0%  0.7%  yes    1         T1    95     pass
-kusal_kalinga                          99.9%   0.0%  yes    7         T1    98     pass
+case                                   recall  wer    order  chapters  tier  score  result
+Build-a-large-language-models          92.4%   22.2%  yes    16        T1    94     pass*
+Devops+For+Developers+-+Class+Notes    98.7%   8.8%   yes    121       T1    100    pass*
+Harry Potter and the Sorcerer's Stone  100.0%  0.1%   yes    17        T1    100    pass*
+Invoice 2                              100.0%  0.7%   yes    1         T1    95     pass
+kusal_kalinga                          99.9%   0.0%   yes    7         T1    98     pass
 5 cases, 0 failed
 ```
 
@@ -475,14 +517,19 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 │   ├── ingest/            PDF preflight: limits, signature, password, metadata
 │   ├── extract/           PDFium text, line geometry, rules, images, OCR
 │   ├── idm/               the intermediate document model (extraction → assembly)
-│   ├── normalize/         ligatures, Unicode, whitespace, de-hyphenation
-│   ├── layout/            reading order per band, running header/footer removal
+│   ├── normalize/         ligatures, Unicode, whitespace, de-hyphenation, Symbol glyphs
+│   ├── layout/            reading order per band, running headers, code annotations
 │   ├── tables/            ruled regions and content splits → grids
-│   ├── render/            paragraphs, chapters, sections, page anchors
+│   ├── asides/            shaded boxes and inset notes → titled asides
+│   ├── toc/               printed contents pages → linked entries
+│   ├── index/             back-of-book index pages → entries with depth
+│   ├── equations/         vector display formulas → cropped PNGs with alt
+│   ├── render/            paragraphs, chapters, sections, lists, equations, anchors
 │   ├── epub/              EPUB 3 writer: container, OPF, nav, NCX, archive, a11y
 │   ├── score/             signals → tier, score, named issues
 │   ├── validate/          EPUBCheck runner, fail-closed
 │   ├── corpus/            synthetic and real-book measurement
+│   ├── golden/            structural counts for a private golden book
 │   ├── ocr/               Tesseract subprocess
 │   ├── convert/           the pipeline and the converter pool
 │   ├── web/               local server, job API, upload page
@@ -494,8 +541,8 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-8,700 lines of Go and 6,200 lines of tests in 16 packages; 228 test functions, run with `-race`
-in CI.
+About 24,400 lines of Go and 28,900 lines of tests in 23 packages; 710 test functions, run with
+`-race` in CI.
 
 ---
 
@@ -521,7 +568,7 @@ Default limits live in `internal/ingest`: 100 MB and 1,000 pages. The server's d
 |---|---|
 | Does everything compile and pass, with the race detector? | `make check` |
 | Do the synthetic failure modes still pass? | `./bin/reflow corpus` |
-| Do the real books still score what they scored? | `./bin/reflow corpus -dir corpus/private -no-expect` |
+| Do the real books still score what they scored? | `./bin/reflow corpus -dir corpus/private -reference` |
 | Is the output valid EPUB 3? | `java -jar "$EPUBCHECK_JAR" book.epub` |
 | Did extraction find the text it should? | `./bin/reflow extract -layout book.pdf` |
 | Does the container actually work? | `docker run --rm reflow:latest version` |
@@ -567,7 +614,12 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
 
 ## Known limits
 
-- **No math OCR.** Equations with no text layer are not recovered. Math is an explicit non-goal.
+- **Equations are images with alt text, not MathML.** Display formulas drawn as dark curved vector
+  paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
+  formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
+  exist only in a scan or bitmap are not recovered as text.
+- **Summary bullets that the PDF sets as one line stay in one paragraph.** A "This chapter covers"
+  summary box whose bullets share one source line is not split into separate list items.
 - **Footnote detection is geometric and needs a reference.** A note is a short, small-type
   paragraph in the bottom third of a page that starts with a bare marker (a number, `*`, `†`, `‡`,
   `§`) and closes a sentence, and the page's text must cite that marker (a raised marker or `[3]`).
@@ -582,6 +634,9 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   in the image and its `alt` text, capped at 250 runes, not in the reading flow. Only `Figure N`
   captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
   artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
+- **Monospaced diagram labels follow source order.** Labels drawn in a monospaced face inside a
+  figure keep the order their text appears in the PDF when they become the figure's alt text,
+  rather than an order re-derived from their positions.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
   so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
   OCR can read still reflow as T2.
