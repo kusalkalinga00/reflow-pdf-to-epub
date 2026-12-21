@@ -195,7 +195,7 @@ func Evaluate(doc idm.Document, paras []render.Paragraph, chapters []string) Rep
 		r.Issues = append(r.Issues, Issue{
 			Severity: SeverityInfo,
 			Code:     "FIGURES_RECOVERED",
-			Message:  fmt.Sprintf("%d figure%s with a caption, alt text or cover flag recovered, %d with captions.", s.FigureRegions, plural(s.FigureRegions), s.CaptionedFigures),
+			Message:  fmt.Sprintf("Recovered %d detected figure%s, %d with captions.", s.FigureRegions, plural(s.FigureRegions), s.CaptionedFigures),
 		})
 	}
 

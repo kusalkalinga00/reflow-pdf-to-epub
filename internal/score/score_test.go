@@ -401,7 +401,7 @@ func TestFigureRegionsSignalAndIssue(t *testing.T) {
 			}
 		}
 	}
-	if want := "3 figures with a caption, alt text or cover flag recovered, 1 with captions."; message != want {
+	if want := "Recovered 3 detected figures, 1 with captions."; message != want {
 		t.Errorf("message = %q, want %q", message, want)
 	}
 }
