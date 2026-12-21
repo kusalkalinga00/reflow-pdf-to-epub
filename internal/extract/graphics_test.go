@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -655,6 +656,104 @@ func TestGraphicsOnLLMBook(t *testing.T) {
 			t.Errorf("page 1 full-page 2222x2784 form image missing from graphics: %+v", graphicsOnPage(doc, 1))
 		}
 	})
+}
+
+func openTestDocument(t *testing.T, e *PDFium, pdf []byte) references.FPDF_DOCUMENT {
+	t.Helper()
+
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     bytes.NewReader(pdf),
+		FileReaderSize: int64(len(pdf)),
+	})
+	if err != nil {
+		t.Fatalf("open pdf: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	})
+	return doc.Document
+}
+
+func TestPageGraphicsZeroBoxKeepsAllObjects(t *testing.T) {
+	rgb := make([]byte, 120*120*3)
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithPaths(1,
+			// Full-page frame, white background and off-page path: each is
+			// dropped when a usable page box is available.
+			testpdf.Path{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{0, 0, 595, 842}}},
+				Fill:    true,
+				FillRGB: [3]float64{0.5, 0.5, 0.5},
+			},
+			testpdf.Path{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{30, 40, 535, 758}}},
+				Fill:    true,
+				FillRGB: [3]float64{1, 1, 1},
+			},
+			testpdf.Path{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{700, 100, 100, 100}}},
+				Fill:    true,
+				FillRGB: [3]float64{0, 0, 1},
+			},
+		),
+		testpdf.WithImageAt(1,
+			testpdf.FlateImage(rgb, 120, 120),
+			[6]float64{120, 0, 0, 120, 700, 400},
+		),
+	)
+
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	doc := openTestDocument(t, e, pdf)
+	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+
+	gs := e.pageGraphics(page, 1, idm.Rect{})
+	paths := graphicsOfKind(gs, idm.GraphicPath)
+	images := graphicsOfKind(gs, idm.GraphicImage)
+	if len(paths) != 3 || len(images) != 1 {
+		t.Fatalf("zero-box graphics = %d paths, %d images; want 3 paths and 1 image: %+v",
+			len(paths), len(images), gs)
+	}
+
+	// The valid box still applies every drop rule.
+	box := idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	if got := e.pageGraphics(page, 1, box); len(got) != 0 {
+		t.Errorf("valid-box graphics = %d, want 0: %+v", len(got), got)
+	}
+}
+
+func TestImagesZeroBoxKeepsOffPageImage(t *testing.T) {
+	rgb := make([]byte, 120*120*3)
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithImageAt(1,
+			testpdf.FlateImage(rgb, 120, 120),
+			[6]float64{120, 0, 0, 120, 700, 400},
+		),
+	)
+
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	doc := openTestDocument(t, e, pdf)
+
+	blocks, skipped := e.images(doc, 0, 0, idm.Rect{})
+	if len(blocks) != 1 || skipped != 0 {
+		t.Fatalf("zero-box images = %d blocks, %d skipped; want 1 block and 0 skipped", len(blocks), skipped)
+	}
+
+	blocks, skipped = e.images(doc, 0, 0, idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842})
+	if len(blocks) != 0 || skipped != 0 {
+		t.Errorf("valid-box images = %d blocks, %d skipped; want 0 and 0", len(blocks), skipped)
+	}
 }
 
 func BenchmarkGraphicsWalkLLM(b *testing.B) {
