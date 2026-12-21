@@ -277,6 +277,106 @@ func TestRenderRegionsRotatedSpanMatchesFullPage(t *testing.T) {
 	}
 }
 
+// TestRenderRegionsFlippedImageMatchesFullPage places an image with a
+// negative-d matrix (the PDF idiom for a vertically flipped tile) and checks
+// the cropped region matches the full-page PDFium render pixel for pixel, so
+// the flip is applied exactly as the reader sees it.
+func TestRenderRegionsFlippedImageMatchesFullPage(t *testing.T) {
+	// 4x4 samples: top two rows red, bottom two rows blue.
+	rgb := make([]byte, 4*4*3)
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			o := (y*4 + x) * 3
+			if y < 2 {
+				rgb[o] = 255
+			} else {
+				rgb[o+2] = 255
+			}
+		}
+	}
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithImageAt(1, testpdf.FlateImage(rgb, 4, 4), [6]float64{100, 0, 0, -100, 50, 200}),
+	)
+	e := newRegionExtractor(t)
+	full := renderFullPageRegion(t, e, pdf, 0)
+
+	images := renderRegionImages(t, e, pdf, RegionRequest{
+		Page: 1,
+		BBox: idm.Rect{X0: 50, Y0: 100, X1: 150, Y1: 200},
+	})
+	img := images[0]
+	if img == nil {
+		t.Fatal("region image is nil")
+	}
+	decoded := decodeRegion(t, img)
+	if img.PixelWidth != 200 || img.PixelHeight != 200 {
+		t.Fatalf("size = %dx%d, want 200x200", img.PixelWidth, img.PixelHeight)
+	}
+
+	// Rotation 0 maps user x 50..150 to pixels 100..300 and user y 100..200
+	// to the top half of the 400x400 page render.
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			got := decoded.At(x, y)
+			want := full.At(100+x, y)
+			if !nearRGB(got, rgbOf(want), 0) {
+				t.Fatalf("pixel (%d,%d) = %v, full-page render = %v", x, y, got, want)
+			}
+		}
+	}
+
+	top := decoded.At(100, 50)
+	bottom := decoded.At(100, 150)
+	if nearRGB(top, [3]uint8{255, 255, 255}, 10) || nearRGB(bottom, [3]uint8{255, 255, 255}, 10) {
+		t.Fatalf("top %v / bottom %v are white; image did not render", top, bottom)
+	}
+	if nearRGB(top, rgbOf(bottom), 10) {
+		t.Fatalf("top and bottom colours are identical (%v); flip was not rendered", top)
+	}
+	if !nearRGB(top, rgbOf(full.At(200, 50)), 0) || !nearRGB(bottom, rgbOf(full.At(200, 150)), 0) {
+		t.Errorf("top %v / bottom %v do not match full-page render top %v / bottom %v",
+			top, bottom, full.At(200, 50), full.At(200, 150))
+	}
+}
+
+func rgbOf(c color.Color) [3]uint8 {
+	r, g, b, _ := c.RGBA()
+	return [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}
+}
+
+// TestRenderRegionsBlankAreaIsWhite checks that unpainted page areas are
+// composited on white instead of being encoded as transparent black.
+func TestRenderRegionsBlankAreaIsWhite(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 100 100]" }),
+		testpdf.WithPages(),
+	)
+	e := newRegionExtractor(t)
+	bbox := idm.Rect{X0: 25, Y0: 25, X1: 75, Y1: 75}
+	images := renderRegionImages(t, e, pdf,
+		RegionRequest{Page: 1, BBox: bbox, JPEG: false},
+		RegionRequest{Page: 1, BBox: bbox, JPEG: true},
+	)
+
+	for i, mediaType := range []string{"image/png", "image/jpeg"} {
+		img := images[i]
+		if img == nil {
+			t.Fatalf("%s image is nil", mediaType)
+		}
+		if img.MediaType != mediaType {
+			t.Errorf("MediaType = %q, want %q", img.MediaType, mediaType)
+		}
+		decoded := decodeRegion(t, img)
+		b := decoded.Bounds()
+		for _, p := range []image.Point{{b.Dx() / 2, b.Dy() / 2}, {4, 4}, {b.Dx() - 5, b.Dy() - 5}} {
+			if !nearRGB(decoded.At(p.X, p.Y), [3]uint8{255, 255, 255}, 8) {
+				t.Errorf("%s pixel %v = %v, want white", mediaType, p, decoded.At(p.X, p.Y))
+			}
+		}
+	}
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
 func renderFullPageRegion(t *testing.T, e *PDFium, pdf []byte, pageIndex int) *image.RGBA {
