@@ -166,10 +166,10 @@ func (c *Converter) Run(ctx context.Context, src io.ReaderAt, size int64, doc Do
 	report(Progress{Stage: "laying out"})
 	document = normalize.Apply(document)
 	document = layout.Apply(document)
+	document = layout.GroupCode(document)
 	document = c.applyTables(document)
 
-	paras := render.GroupParagraphs(document.Body())
-	render.MarkFootnotes(paras, document.Pages)
+	paras := render.BuildParagraphs(document)
 	text := render.ParagraphText(paras)
 
 	// A document with no text at all but with something to show is a scan: a
@@ -381,6 +381,11 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 	wordsByPage := make(map[int][]idm.Word, len(doc.Pages))
 
 	for _, b := range doc.Blocks {
+		if b.Kind == idm.KindCode {
+			// Code is verbatim: its words belong to the listing, not to a
+			// table grid, even when a rule happens to run beside it.
+			continue
+		}
 		wordsByPage[b.Page] = append(wordsByPage[b.Page], b.Words...)
 	}
 
@@ -409,7 +414,7 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 
 	var blocks []idm.Block
 	for _, b := range doc.Blocks {
-		if b.Kind.IsFurniture() {
+		if b.Kind.IsFurniture() || b.Kind == idm.KindCode {
 			blocks = append(blocks, b)
 			continue
 		}

@@ -1,11 +1,20 @@
 package corpus_test
 
 import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/corpus"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/score"
 )
 
 // TestSyntheticCorpusPasses is the regression gate. Every case in the built-in
@@ -37,12 +46,78 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"headings",
 		"running-heads",
 		"spaced-heading",
+		"code-listing",
+		"hyphenated-break",
 		"scanned",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)
 		}
 	}
+}
+
+func TestCodeListingRendersAsOnePreformattedBlock(t *testing.T) {
+	var c corpus.Case
+	for _, candidate := range corpus.Synthetic() {
+		if candidate.Name == "code-listing" {
+			c = candidate
+		}
+	}
+	if c.PDF == nil {
+		t.Fatal("corpus has no code-listing case")
+	}
+
+	converter, err := convert.New(convert.Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer converter.Close()
+
+	result, err := converter.Run(context.Background(), bytes.NewReader(c.PDF), int64(len(c.PDF)),
+		convert.DocOptions{Name: c.Name + ".pdf"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	chapter := chapterXHTML(t, result.EPUB)
+	const wantCode = "<pre><code>def scale(values):\n    total = 0\n    for value in values:\n        total += value\n\n    return total</code></pre>"
+	if got := strings.Count(chapter, "<pre><code>"); got != 1 {
+		t.Fatalf("pre count = %d, want 1:\n%s", got, chapter)
+	}
+	if !strings.Contains(chapter, wantCode) {
+		t.Errorf("chapter is missing exact code block:\nwant: %q\ngot:\n%s", wantCode, chapter)
+	}
+	if strings.Count(chapter, "</code></pre>") != 1 {
+		t.Errorf("closing code tag count = %d, want 1:\n%s", strings.Count(chapter, "</code></pre>"), chapter)
+	}
+}
+
+func chapterXHTML(t *testing.T, data []byte) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("epub is not a zip: %v", err)
+	}
+	var bodies []string
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "OEBPS/text/chapter-") || !strings.HasSuffix(f.Name, ".xhtml") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open chapter: %v", err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read chapter: %v", err)
+		}
+		bodies = append(bodies, string(b))
+	}
+	if len(bodies) == 0 {
+		t.Fatal("no chapter XHTML found")
+	}
+	return strings.Join(bodies, "\n")
 }
 
 func TestExpectationSidecarIsLoaded(t *testing.T) {
@@ -94,6 +169,56 @@ func TestCaseThresholdsOverrideTheDefaults(t *testing.T) {
 	lenient.MinCharRecall = 0.5
 	if results := corpus.Run([]corpus.Case{lenient}); !results[0].Pass {
 		t.Errorf("overridden thresholds still failed: %s", results[0].Failure)
+	}
+}
+
+func TestRunFillsQualityFromConversion(t *testing.T) {
+	results := corpus.Run([]corpus.Case{corpus.Synthetic()[0]})
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	r := results[0]
+	if r.Quality.Tier == "" || r.Quality.Score <= 0 {
+		t.Errorf("quality = %+v, want a measured verdict", r.Quality)
+	}
+	if r.Quality.Signals.Pages != r.Pages {
+		t.Errorf("quality pages = %d, result pages = %d", r.Quality.Signals.Pages, r.Pages)
+	}
+}
+
+func TestResultDurationSerialisesAsMilliseconds(t *testing.T) {
+	r := corpus.Result{
+		Name:     "book",
+		Pass:     true,
+		Quality:  score.Report{Score: 98, Tier: score.TierStructured},
+		Duration: 1500 * time.Millisecond,
+	}
+
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("Unmarshal raw: %v", err)
+	}
+	if got := string(raw["durationMs"]); got != "1500" {
+		t.Errorf("durationMs = %s, want 1500 (milliseconds)", got)
+	}
+	if !json.Valid(raw["quality"]) {
+		t.Errorf("quality is missing or invalid: %s", raw["quality"])
+	}
+
+	var round corpus.Result
+	if err := json.Unmarshal(data, &round); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if round.Duration != 1500*time.Millisecond {
+		t.Errorf("round-trip duration = %v, want 1.5s", round.Duration)
+	}
+	if round.Quality.Score != 98 || round.Quality.Tier != score.TierStructured {
+		t.Errorf("round-trip quality = %+v", round.Quality)
 	}
 }
 

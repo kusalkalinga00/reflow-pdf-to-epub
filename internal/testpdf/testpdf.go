@@ -2,29 +2,60 @@
 //
 // It exists so the test suite does not need committed binary fixtures: a test
 // can ask for a three-page document and get a valid file that pdfcpu accepts.
+//
+// # Fixture API
+//
+// Build composes options. WithPages and WithLines draw text lines; Line.Font
+// selects the face, with "" for Helvetica and "mono" for Courier. WithPaths
+// draws vector paths (Path and PathOp: moveto, lineto, curveto, closepath and
+// rectangle, with fill/stroke colours and line width) on any 1-based page.
+//
+// WithImage, WithFlateImage and WithIndexedImage keep their original first-page
+// behaviour. For more control, ImageSpec describes an image and JPEGImage,
+// FlateImage, FlateGrayImage and IndexedImage build the supported encodings;
+// WithImageAt places one on any page with an "a b c d e f cm" matrix (a
+// negative d flips it vertically), and WithFormImage draws it through a Form
+// XObject with its own resources and bounding box. WithRules, WithOutline and
+// WithMediaBox work as before.
 package testpdf
 
 import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 type config struct {
-	mediaBox        func(page int) string
-	pages           [][]Line
-	hasPages        bool
-	rules           []LineRule
-	outline         []Bookmark
-	image           []byte
-	imageW          int
-	imageH          int
-	imageDisplayW   float64
-	imageDisplayH   float64
-	imageFilter     string
-	imageColorspace string
-	imageBPC        int
+	mediaBox      func(page int) string
+	pages         [][]Line
+	hasPages      bool
+	rules         []LineRule
+	paths         map[int][]Path
+	outline       []Bookmark
+	image         *ImageSpec
+	imageDisplayW float64
+	imageDisplayH float64
+	images        []placedImage
+}
+
+type placedImage struct {
+	page   int
+	spec   ImageSpec
+	matrix [6]float64
+	form   bool
+}
+
+func imagesInPageRange(images []placedImage, pages int) []placedImage {
+	kept := make([]placedImage, 0, len(images))
+	for _, img := range images {
+		if img.page >= 1 && img.page <= pages {
+			kept = append(kept, img)
+		}
+	}
+	return kept
 }
 
 // LineRule is one stroked line drawn on the first page, for table fixtures.
@@ -37,6 +68,38 @@ func WithRules(rules ...LineRule) Option {
 	return func(c *config) { c.rules = rules }
 }
 
+// PathOp is one path-construction operator: "m" (moveto, 2 args), "l" (lineto,
+// 2 args), "c" (curveto, 6 args), "h" (closepath, no args) or "re" (rectangle,
+// 4 args: x y width height). Unknown operators and operators with too few
+// arguments are ignored.
+type PathOp struct {
+	Op   string
+	Args []float64
+}
+
+// Path is a vector path drawn on a page. FillRGB and StrokeRGB are components
+// in the range 0..1. A zero LineWidth keeps the PDF default. When neither Fill
+// nor Stroke is set the path ends without being painted.
+type Path struct {
+	Ops       []PathOp
+	Fill      bool
+	Stroke    bool
+	FillRGB   [3]float64
+	StrokeRGB [3]float64
+	LineWidth float64
+}
+
+// WithPaths draws paths on the given 1-based page. Pages outside 1..Build's
+// page count are ignored, and repeated calls for the same page append in order.
+func WithPaths(page int, paths ...Path) Option {
+	return func(c *config) {
+		if c.paths == nil {
+			c.paths = make(map[int][]Path)
+		}
+		c.paths[page] = append(c.paths[page], paths...)
+	}
+}
+
 // Bookmark is one entry in the PDF outline, pointing at a 1-based page.
 type Bookmark struct {
 	Title string
@@ -45,11 +108,13 @@ type Bookmark struct {
 	Y float64
 }
 
-// Line is one line of text drawn on the first page.
+// Line is one line of text. Font selects the base-14 face: "" draws Helvetica
+// (/F1) and "mono" draws Courier (/F2). Any other value falls back to Helvetica.
 type Line struct {
 	Text string
 	Size float64
 	X, Y float64
+	Font string
 }
 
 // Option customises Build.
@@ -70,18 +135,88 @@ func WithLines(lines ...Line) Option {
 	}
 }
 
+// ImageSpec is one image XObject's encoded samples and pixel dimensions.
+type ImageSpec struct {
+	Data             []byte
+	PixelWidth       int
+	PixelHeight      int
+	Filter           string
+	ColorSpace       string
+	BitsPerComponent int
+}
+
+// JPEGImage wraps JPEG bytes as a DCTDecode RGB image.
+func JPEGImage(jpeg []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             jpeg,
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "DCTDecode",
+		ColorSpace:       "/DeviceRGB",
+		BitsPerComponent: 8,
+	}
+}
+
+// FlateImage compresses RGB samples with /FlateDecode, which is what a PNG
+// embedded in a PDF looks like once its samples are compressed.
+func FlateImage(rgb []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             flateBytes(rgb),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       "/DeviceRGB",
+		BitsPerComponent: 8,
+	}
+}
+
+// FlateGrayImage compresses one-byte-per-pixel grayscale samples with
+// /FlateDecode.
+func FlateGrayImage(gray []byte, pixelWidth, pixelHeight int) ImageSpec {
+	return ImageSpec{
+		Data:             flateBytes(gray),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       "/DeviceGray",
+		BitsPerComponent: 8,
+	}
+}
+
+// IndexedImage stores one byte per pixel selecting an entry in palette, with
+// /FlateDecode. It is the shape a producer uses for line art, and the one whose
+// samples cannot be read without the palette.
+func IndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight int) ImageSpec {
+	hex := make([]byte, 0, len(palette)*6)
+	for _, entry := range palette {
+		hex = append(hex, fmt.Sprintf("%02x%02x%02x", entry[0], entry[1], entry[2])...)
+	}
+	return ImageSpec{
+		Data:             flateBytes(indices),
+		PixelWidth:       pixelWidth,
+		PixelHeight:      pixelHeight,
+		Filter:           "FlateDecode",
+		ColorSpace:       fmt.Sprintf("[/Indexed /DeviceRGB %d <%s>]", len(palette)-1, hex),
+		BitsPerComponent: 8,
+	}
+}
+
+func flateBytes(data []byte) []byte {
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	zw.Write(data)
+	zw.Close()
+	return compressed.Bytes()
+}
+
 // WithImage draws a JPEG on the first page. The bytes must already be a JPEG;
 // displayWidth and displayHeight are in points.
 func WithImage(jpeg []byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		c.image = jpeg
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := JPEGImage(jpeg, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "DCTDecode"
-		c.imageColorspace = "/DeviceRGB"
-		c.imageBPC = 8
 	}
 }
 
@@ -89,46 +224,40 @@ func WithImage(jpeg []byte, pixelWidth, pixelHeight int, displayWidth, displayHe
 // PNG embedded in a PDF looks like once its samples are compressed.
 func WithFlateImage(rgb []byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		var compressed bytes.Buffer
-		zw := zlib.NewWriter(&compressed)
-		zw.Write(rgb)
-		zw.Close()
-
-		c.image = compressed.Bytes()
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := FlateImage(rgb, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "FlateDecode"
-		c.imageColorspace = "/DeviceRGB"
-		c.imageBPC = 8
 	}
 }
 
-// WithIndexedImage draws a palette image on the first page: one byte per pixel
-// selecting an entry in palette, stored with /FlateDecode. It is the shape a
-// producer uses for line art, and the one whose samples cannot be read without
-// the palette.
+// WithIndexedImage draws a palette image on the first page.
 func WithIndexedImage(indices []byte, palette [][3]byte, pixelWidth, pixelHeight int, displayWidth, displayHeight float64) Option {
 	return func(c *config) {
-		var compressed bytes.Buffer
-		zw := zlib.NewWriter(&compressed)
-		zw.Write(indices)
-		zw.Close()
-
-		hex := make([]byte, 0, len(palette)*6)
-		for _, entry := range palette {
-			hex = append(hex, fmt.Sprintf("%02x%02x%02x", entry[0], entry[1], entry[2])...)
-		}
-
-		c.image = compressed.Bytes()
-		c.imageW = pixelWidth
-		c.imageH = pixelHeight
+		spec := IndexedImage(indices, palette, pixelWidth, pixelHeight)
+		c.image = &spec
 		c.imageDisplayW = displayWidth
 		c.imageDisplayH = displayHeight
-		c.imageFilter = "FlateDecode"
-		c.imageColorspace = fmt.Sprintf("[/Indexed /DeviceRGB %d <%s>]", len(palette)-1, hex)
-		c.imageBPC = 8
+	}
+}
+
+// WithImageAt places an image on the given 1-based page. The matrix is written
+// as "a b c d e f cm" before invoking the image XObject, so a negative d flips
+// it vertically. It may be called repeatedly for multiple images and pages;
+// pages outside 1..Build's page count are ignored.
+func WithImageAt(page int, img ImageSpec, matrix [6]float64) Option {
+	return func(c *config) {
+		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix})
+	}
+}
+
+// WithFormImage places an image on the given 1-based page through a Form
+// XObject with its own resources and a unit-square bounding box, invoked with
+// the supplied "a b c d e f cm" matrix. Pages outside 1..Build's page count are
+// ignored.
+func WithFormImage(page int, img ImageSpec, matrix [6]float64) Option {
+	return func(c *config) {
+		c.images = append(c.images, placedImage{page: page, spec: img, matrix: matrix, form: true})
 	}
 }
 
@@ -146,8 +275,9 @@ func WithPages(pages ...[]Line) Option {
 	}
 }
 
-// Build returns a PDF with the given number of pages, each carrying a single
-// line of text.
+// Build returns a PDF with the given number of pages. By default each page
+// carries a single line of text; WithPages or WithLines replace that content,
+// and the other options add rules, paths, images and outline entries.
 func Build(pages int, opts ...Option) []byte {
 	if pages < 1 {
 		pages = 1
@@ -159,6 +289,7 @@ func Build(pages int, opts ...Option) []byte {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	cfg.images = imagesInPageRange(cfg.images, pages)
 
 	const (
 		catalog   = 1
@@ -168,7 +299,69 @@ func Build(pages int, opts ...Option) []byte {
 		firstPage = 5
 	)
 
-	objects := make(map[int]string, 4+2*pages)
+	hasLegacyImage := cfg.image != nil && len(cfg.image.Data) > 0
+
+	monoPages := make([]bool, pages)
+	hasMono := false
+	if cfg.hasPages {
+		for i := 0; i < pages && i < len(cfg.pages); i++ {
+			monoPages[i] = linesUseMono(cfg.pages[i])
+			hasMono = hasMono || monoPages[i]
+		}
+	}
+
+	// Object numbers are assigned before the page loop because page resources
+	// point at images and fonts. The layout keeps every object that existed
+	// before the newer features in the same place, so old output bytes match.
+	nextObj := firstPage + 2*pages
+	legacyImageObj := 0
+	if hasLegacyImage {
+		legacyImageObj = nextObj
+		nextObj++
+	}
+
+	type placedObject struct {
+		placedImage
+		imageObj int
+		formObj  int
+		name     string
+	}
+	placed := make([]placedObject, len(cfg.images))
+	nextIm, nextFm := 1, 0
+	if hasLegacyImage {
+		nextIm = 2
+	}
+	for i, img := range cfg.images {
+		p := placedObject{placedImage: img}
+		if img.form {
+			nextFm++
+			p.name = fmt.Sprintf("Fm%d", nextFm)
+			p.imageObj = nextObj
+			nextObj++
+			p.formObj = nextObj
+			nextObj++
+		} else {
+			p.name = fmt.Sprintf("Im%d", nextIm)
+			nextIm++
+			p.imageObj = nextObj
+			nextObj++
+		}
+		placed[i] = p
+	}
+
+	outlinesNum := 0
+	if len(cfg.outline) > 0 {
+		outlinesNum = nextObj
+		nextObj += 1 + len(cfg.outline)
+	}
+	courierFont := 0
+	if hasMono {
+		courierFont = nextObj
+		nextObj++
+	}
+	maxObj := nextObj - 1
+
+	objects := make(map[int]string, maxObj+1)
 
 	kids := make([]string, 0, pages)
 	for i := 0; i < pages; i++ {
@@ -184,17 +377,57 @@ func Build(pages int, opts ...Option) []byte {
 			}
 		}
 		if i == 0 {
+			if len(cfg.rules) > 0 {
+				stream = separateLine(stream)
+			}
 			for _, r := range cfg.rules {
 				stream += fmt.Sprintf("%.2f %.2f m %.2f %.2f l S\n", r.X0, r.Y0, r.X1, r.Y1)
 			}
 		}
-		if i == 0 && len(cfg.image) > 0 {
+		if paths := cfg.paths[i+1]; len(paths) > 0 {
+			stream = separateLine(stream)
+			stream += pathsContent(paths)
+		}
+		if i == 0 && hasLegacyImage {
 			stream += fmt.Sprintf("\nq %.2f 0 0 %.2f 150 300 cm /Im1 Do Q\n",
 				cfg.imageDisplayW, cfg.imageDisplayH)
 		}
-		resources := fmt.Sprintf("/Font << /F1 %d 0 R >>", font)
-		if len(cfg.image) > 0 {
-			resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", firstPage+2*pages)
+		for _, p := range placed {
+			if p.page != i+1 {
+				continue
+			}
+			m := p.matrix
+			stream += fmt.Sprintf("\nq %s %s %s %s %s %s cm /%s Do Q\n",
+				fmtNum(m[0]), fmtNum(m[1]), fmtNum(m[2]),
+				fmtNum(m[3]), fmtNum(m[4]), fmtNum(m[5]), p.name)
+		}
+		resources := fmt.Sprintf("/Font << /F1 %d 0 R", font)
+		if monoPages[i] {
+			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
+		}
+		resources += " >>"
+		if len(placed) == 0 {
+			if hasLegacyImage {
+				resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", legacyImageObj)
+			}
+		} else {
+			var xobjects []string
+			if hasLegacyImage {
+				xobjects = append(xobjects, fmt.Sprintf("/Im1 %d 0 R", legacyImageObj))
+			}
+			for _, p := range placed {
+				if p.page != i+1 {
+					continue
+				}
+				ref := p.imageObj
+				if p.form {
+					ref = p.formObj
+				}
+				xobjects = append(xobjects, fmt.Sprintf("/%s %d 0 R", p.name, ref))
+			}
+			if len(xobjects) > 0 {
+				resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
+			}
 		}
 		objects[pageNum] = fmt.Sprintf(
 			"<< /Type /Page /Parent %d 0 R /MediaBox %s /Resources << %s >> /Contents %d 0 R >>",
@@ -210,21 +443,17 @@ func Build(pages int, opts ...Option) []byte {
 	objects[font] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 	objects[info] = "<< /Title (Test Document) /Author (Test Author) /Producer (testpdf) >>"
 
-	// The last page object is firstPage+2*(pages-1), and its content stream is
-	// the object after it; everything else starts at the next free number.
-	maxObj := firstPage + 2*pages - 1
-
-	if len(cfg.image) > 0 {
-		objects[maxObj+1] = fmt.Sprintf(
-			"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
-			cfg.imageW, cfg.imageH, cfg.imageColorspace, cfg.imageBPC,
-			cfg.imageFilter, len(cfg.image), string(cfg.image),
-		)
-		maxObj++
+	if hasLegacyImage {
+		objects[legacyImageObj] = imageObject(*cfg.image)
+	}
+	for _, p := range placed {
+		objects[p.imageObj] = imageObject(p.spec)
+		if p.form {
+			objects[p.formObj] = formObject(p.imageObj)
+		}
 	}
 
 	if len(cfg.outline) > 0 {
-		outlinesNum := maxObj + 1
 		kids := make([]int, 0, len(cfg.outline))
 
 		for i, mark := range cfg.outline {
@@ -250,7 +479,10 @@ func Build(pages int, opts ...Option) []byte {
 		objects[outlinesNum] = fmt.Sprintf("<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>",
 			kids[0], kids[len(kids)-1], len(kids))
 		catalogBody = fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /Outlines %d 0 R >>", pagesObj, outlinesNum)
-		maxObj = outlinesNum + len(cfg.outline)
+	}
+
+	if hasMono {
+		objects[courierFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
 	}
 
 	objects[catalog] = catalogBody
@@ -276,6 +508,32 @@ func Build(pages int, opts ...Option) []byte {
 	return buf.Bytes()
 }
 
+// separateLine keeps appended content operators from running into the
+// previous token. The default page text stream ends in "ET" without a newline,
+// so appending directly would produce tokens like "ETq" or "ET45.00".
+func separateLine(stream string) string {
+	if stream == "" || strings.HasSuffix(stream, "\n") {
+		return stream
+	}
+	return stream + "\n"
+}
+
+func imageObject(spec ImageSpec) string {
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d /Filter /%s /Length %d >>\nstream\n%s\nendstream",
+		spec.PixelWidth, spec.PixelHeight, spec.ColorSpace, spec.BitsPerComponent,
+		spec.Filter, len(spec.Data), string(spec.Data),
+	)
+}
+
+func formObject(imageObj int) string {
+	const content = "q\n/Im1 Do\nQ\n"
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 1 1] /Resources << /XObject << /Im1 %d 0 R >> >> /Length %d >>\nstream\n%s\nendstream",
+		imageObj, len(content), content,
+	)
+}
+
 func contentStream(lines []Line) string {
 	var b strings.Builder
 	for _, l := range lines {
@@ -283,9 +541,104 @@ func contentStream(lines []Line) string {
 		if size <= 0 {
 			size = 12
 		}
-		fmt.Fprintf(&b, "BT /F1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n", size, l.X, l.Y, escapeText(l.Text))
+		fmt.Fprintf(&b, "BT %s %.2f Tf %.2f %.2f Td (%s) Tj ET\n",
+			fontResource(l.Font), size, l.X, l.Y, escapeText(l.Text))
 	}
 	return b.String()
+}
+
+func fontResource(font string) string {
+	if font == "mono" {
+		return "/F2"
+	}
+	return "/F1"
+}
+
+func pathsContent(paths []Path) string {
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(pathContent(p))
+	}
+	return b.String()
+}
+
+func pathContent(p Path) string {
+	if len(p.Ops) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("q\n")
+	if p.LineWidth > 0 {
+		fmt.Fprintf(&b, "%s w\n", fmtNum(p.LineWidth))
+	}
+	if p.Fill {
+		fmt.Fprintf(&b, "%s %s %s rg\n",
+			fmtNum(p.FillRGB[0]), fmtNum(p.FillRGB[1]), fmtNum(p.FillRGB[2]))
+	}
+	if p.Stroke {
+		fmt.Fprintf(&b, "%s %s %s RG\n",
+			fmtNum(p.StrokeRGB[0]), fmtNum(p.StrokeRGB[1]), fmtNum(p.StrokeRGB[2]))
+	}
+	for _, op := range p.Ops {
+		writePathOp(&b, op)
+	}
+	switch {
+	case p.Fill && p.Stroke:
+		b.WriteString("B\n")
+	case p.Fill:
+		b.WriteString("f\n")
+	case p.Stroke:
+		b.WriteString("S\n")
+	default:
+		b.WriteString("n\n")
+	}
+	b.WriteString("Q\n")
+	return b.String()
+}
+
+func writePathOp(b *strings.Builder, op PathOp) {
+	switch op.Op {
+	case "m", "l":
+		if len(op.Args) < 2 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s\n", fmtNum(op.Args[0]), fmtNum(op.Args[1]), op.Op)
+	case "c":
+		if len(op.Args) < 6 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s %s %s %s c\n",
+			fmtNum(op.Args[0]), fmtNum(op.Args[1]), fmtNum(op.Args[2]),
+			fmtNum(op.Args[3]), fmtNum(op.Args[4]), fmtNum(op.Args[5]))
+	case "h":
+		b.WriteString("h\n")
+	case "re":
+		if len(op.Args) < 4 {
+			return
+		}
+		fmt.Fprintf(b, "%s %s %s %s re\n",
+			fmtNum(op.Args[0]), fmtNum(op.Args[1]), fmtNum(op.Args[2]), fmtNum(op.Args[3]))
+	}
+}
+
+// fmtNum formats a finite number for a PDF content stream. Non-finite values
+// (NaN and ±Inf) are written as "0" so bad matrix or path values cannot produce
+// invalid PDF tokens.
+func fmtNum(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "0"
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func linesUseMono(lines []Line) bool {
+	for _, l := range lines {
+		if l.Font == "mono" {
+			return true
+		}
+	}
+	return false
 }
 
 // escapeText escapes the three characters that are special inside a PDF string.

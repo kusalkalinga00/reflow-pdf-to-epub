@@ -141,6 +141,14 @@ func (d Document) Validate() error {
 		if block.FontSize < 0 || math.IsNaN(block.FontSize) || math.IsInf(block.FontSize, 0) {
 			add(path+".fontSize", "must be zero or a positive finite number, got %v", block.FontSize)
 		}
+		if block.EmSize < 0 || math.IsNaN(block.EmSize) || math.IsInf(block.EmSize, 0) {
+			add(path+".emSize", "must be zero or a positive finite number, got %v", block.EmSize)
+		}
+		if block.Advance < 0 || math.IsNaN(block.Advance) || math.IsInf(block.Advance, 0) {
+			add(path+".advance", "must be zero or a positive finite number, got %v", block.Advance)
+		} else if block.Advance > 0 && !block.Mono {
+			add(path+".advance", "only monospace blocks carry an advance, got %v", block.Advance)
+		}
 
 		if !block.BBox.Valid() {
 			add(path+".bbox", "must have finite, ordered coordinates, got %v", block.BBox)
@@ -150,7 +158,7 @@ func (d Document) Validate() error {
 			if block.Level < 1 || block.Level > 6 {
 				add(path+".level", "heading level must be within [1,6], got %d", block.Level)
 			}
-		} else if block.Level != 0 {
+		} else if block.Level != 0 && block.Kind != KindCode {
 			add(path+".level", "only headings carry a level, got %d for kind %q",
 				block.Level, block.Kind)
 		}
@@ -179,9 +187,26 @@ func (d Document) Validate() error {
 			}
 		}
 
+		if block.Kind == KindCode {
+			if !block.Mono {
+				add(path+".mono", "code blocks must be monospaced")
+			}
+			if block.Level != 0 {
+				add(path+".level", "code blocks must not carry a heading level, got %d", block.Level)
+			}
+			if block.Spans != nil {
+				add(path+".spans", "code blocks must not carry spans")
+			}
+			if strings.TrimSpace(block.Text) == "" {
+				add(path+".text", "code blocks must not be empty")
+			} else if strings.HasSuffix(block.Text, "\n") {
+				add(path+".text", "code blocks must not end with a newline")
+			}
+		}
+
 		// Figures may be image-only; tables carry their text in the grid.
 		// Every other kind must carry text.
-		if strings.TrimSpace(block.Text) == "" && block.Kind != KindFigure && block.Kind != KindTable {
+		if strings.TrimSpace(block.Text) == "" && block.Kind != KindFigure && block.Kind != KindTable && block.Kind != KindCode {
 			add(path+".text", "must not be empty for kind %q", block.Kind)
 		}
 

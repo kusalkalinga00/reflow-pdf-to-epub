@@ -1,6 +1,7 @@
 package score_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -338,6 +339,184 @@ func TestSummaryMatchesTier(t *testing.T) {
 	structured := score.Evaluate(document(1, 0.3, block(idm.KindParagraph, 1)), paragraphs(), []string{"Chapter One"})
 	if !strings.Contains(structured.Summary, "Structured") {
 		t.Errorf("summary = %q", structured.Summary)
+	}
+}
+
+func TestCodeAsTextSignalAndIssue(t *testing.T) {
+	tests := []struct {
+		name      string
+		blocks    int
+		wantScore int
+		wantIssue bool
+	}{
+		{name: "below threshold", blocks: 4, wantScore: 100},
+		{name: "at threshold", blocks: 5, wantScore: 99, wantIssue: true},
+		{name: "forty lines", blocks: 40, wantScore: 97, wantIssue: true},
+		{name: "capped", blocks: 1000, wantScore: 90, wantIssue: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			blocks := []idm.Block{block(idm.KindParagraph, 1)}
+			for i := 0; i < tt.blocks; i++ {
+				b := block(idm.KindParagraph, 1)
+				b.Mono = true
+				blocks = append(blocks, b)
+			}
+			// A monospaced running footer is furniture, not a lost listing.
+			footer := block(idm.KindFooter, 1)
+			footer.Mono = true
+			blocks = append(blocks, footer)
+
+			report := score.Evaluate(document(2, 0.3, blocks...), paragraphs(), []string{"Chapter One"})
+
+			if report.Signals.CodeAsText != tt.blocks {
+				t.Errorf("code as text = %d, want %d", report.Signals.CodeAsText, tt.blocks)
+			}
+			if report.Score != tt.wantScore {
+				t.Errorf("score = %d, want %d: %v", report.Score, tt.wantScore, report.Issues)
+			}
+			if got := hasIssue(report, "CODE_AS_TEXT"); got != tt.wantIssue {
+				t.Errorf("CODE_AS_TEXT = %v, want %v", got, tt.wantIssue)
+			}
+		})
+	}
+}
+
+func TestCodeBlocksAreClean(t *testing.T) {
+	codeBlock := block(idm.KindCode, 1)
+	codeBlock.Mono = true
+	codeBlock.Text = "func main() {\n\tprintln(\"hi\")\n}"
+
+	paras := append(paragraphs(), render.Paragraph{Kind: idm.KindCode, Text: codeBlock.Text, Page: 1})
+	report := score.Evaluate(document(2, 0.3, codeBlock), paras, []string{"Chapter One"})
+
+	if report.Signals.CodeBlocks != 1 {
+		t.Errorf("code blocks = %d, want 1", report.Signals.CodeBlocks)
+	}
+	if report.Signals.CodeAsText != 0 {
+		t.Errorf("code as text = %d, want 0", report.Signals.CodeAsText)
+	}
+	if report.Score != 100 {
+		t.Errorf("score = %d, want 100: %v", report.Score, report.Issues)
+	}
+	if hasIssue(report, "CODE_AS_TEXT") {
+		t.Errorf("issues = %v, want no CODE_AS_TEXT", report.Issues)
+	}
+}
+
+func TestSplitWordsSignalAndIssue(t *testing.T) {
+	tests := []struct {
+		name      string
+		text      string
+		wantCount int
+		wantScore int
+		wantIssue bool
+	}{
+		{name: "clean", text: "Body text.", wantScore: 100},
+		{name: "one control marker", text: "spe\u0002cial", wantCount: 1, wantScore: 99, wantIssue: true},
+		{name: "soft hyphens", text: "fol\u00adlow\u00ading", wantCount: 2, wantScore: 99, wantIssue: true},
+		{name: "both markers", text: "a\u0002b\u00adc\u0002", wantCount: 3, wantScore: 99, wantIssue: true},
+		{name: "three points", text: strings.Repeat("\u00ad", 100), wantCount: 100, wantScore: 97, wantIssue: true},
+		{name: "capped", text: strings.Repeat("\u0002", 500), wantCount: 500, wantScore: 95, wantIssue: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paras := []render.Paragraph{
+				{Kind: idm.KindHeading, Level: 1, Text: "Chapter One"},
+				{Kind: idm.KindParagraph, Text: tt.text, Page: 1},
+			}
+			report := score.Evaluate(document(2, 0.3, block(idm.KindParagraph, 1)), paras, []string{"Chapter One"})
+
+			if report.Signals.SplitWords != tt.wantCount {
+				t.Errorf("split words = %d, want %d", report.Signals.SplitWords, tt.wantCount)
+			}
+			if report.Score != tt.wantScore {
+				t.Errorf("score = %d, want %d: %v", report.Score, tt.wantScore, report.Issues)
+			}
+			if got := hasIssue(report, "WORDS_SPLIT"); got != tt.wantIssue {
+				t.Errorf("WORDS_SPLIT = %v, want %v", got, tt.wantIssue)
+			}
+		})
+	}
+}
+
+func TestHeadingsAsTextSignalAndIssue(t *testing.T) {
+	outlineEntry := func(n int) idm.OutlineEntry {
+		return idm.OutlineEntry{Title: fmt.Sprintf("Section %03d", n), Page: 1, Level: 2, Y: 700}
+	}
+	parasFor := func(n int) []render.Paragraph {
+		paras := paragraphs()
+		for i := 0; i < n; i++ {
+			paras = append(paras, render.Paragraph{
+				Kind: idm.KindParagraph,
+				Text: fmt.Sprintf("Section %03d", i),
+				Page: 1,
+				Box:  idm.Rect{X0: 72, Y0: 650, X1: 300, Y1: 692},
+			})
+		}
+		return paras
+	}
+
+	tests := []struct {
+		name      string
+		count     int
+		wantScore int
+		wantIssue bool
+	}{
+		{name: "below threshold", count: 2, wantScore: 100},
+		{name: "at threshold", count: 3, wantScore: 99, wantIssue: true},
+		{name: "fifteen", count: 15, wantScore: 98, wantIssue: true},
+		{name: "capped", count: 100, wantScore: 92, wantIssue: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := document(2, 0.3, block(idm.KindParagraph, 1))
+			for i := 0; i < tt.count; i++ {
+				doc.Outline = append(doc.Outline, outlineEntry(i))
+			}
+			report := score.Evaluate(doc, parasFor(tt.count), []string{"Chapter One"})
+
+			if report.Signals.HeadingsAsText != tt.count {
+				t.Errorf("headings as text = %d, want %d", report.Signals.HeadingsAsText, tt.count)
+			}
+			if report.Score != tt.wantScore {
+				t.Errorf("score = %d, want %d: %v", report.Score, tt.wantScore, report.Issues)
+			}
+			if got := hasIssue(report, "HEADINGS_AS_TEXT"); got != tt.wantIssue {
+				t.Errorf("HEADINGS_AS_TEXT = %v, want %v", got, tt.wantIssue)
+			}
+		})
+	}
+}
+
+func TestHeadingsAsTextIgnoresOtherPagesPositionsAndRealHeadings(t *testing.T) {
+	doc := document(2, 0.3, block(idm.KindParagraph, 1))
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Positioned", Page: 1, Level: 2, Y: 700},
+		{Title: "Positionless", Page: 2, Level: 2},
+		{Title: "Numbered Section", Page: 1, Level: 2, Y: 700},
+		{Title: "Real Heading", Page: 1, Level: 1, Y: 800},
+	}
+
+	paras := append(paragraphs(),
+		render.Paragraph{Kind: idm.KindParagraph, Text: "Positioned", Page: 1, Box: idm.Rect{Y0: 650, Y1: 692}},   // in window
+		render.Paragraph{Kind: idm.KindParagraph, Text: "Positioned", Page: 1, Box: idm.Rect{Y0: 200, Y1: 240}},   // wrong Y
+		render.Paragraph{Kind: idm.KindParagraph, Text: "Positioned", Page: 2, Box: idm.Rect{Y0: 650, Y1: 692}},   // wrong page
+		render.Paragraph{Kind: idm.KindParagraph, Text: "Positionless", Page: 2, Box: idm.Rect{Y0: 200, Y1: 240}}, // no position, any Y
+		render.Paragraph{Kind: idm.KindParagraph, Text: "2.3 Numbered Section", Page: 1, Box: idm.Rect{Y0: 650, Y1: 692}},
+		render.Paragraph{Kind: idm.KindHeading, Level: 2, Text: "Real Heading", Page: 1, Box: idm.Rect{Y0: 780, Y1: 800}},
+	)
+
+	report := score.Evaluate(doc, paras, []string{"Chapter One"})
+
+	if report.Signals.HeadingsAsText != 3 {
+		t.Errorf("headings as text = %d, want 3: %v", report.Signals.HeadingsAsText, report.Issues)
+	}
+	if !hasIssue(report, "HEADINGS_AS_TEXT") {
+		t.Errorf("issues = %v, want HEADINGS_AS_TEXT", report.Issues)
 	}
 }
 

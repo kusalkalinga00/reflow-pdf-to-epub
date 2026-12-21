@@ -33,10 +33,14 @@ const (
 	KindTable     Kind = "table"
 	KindFigure    Kind = "figure"
 	KindCaption   Kind = "caption"
-	KindCode      Kind = "code"
-	KindFootnote  Kind = "footnote"
-	KindHeader    Kind = "header"
-	KindFooter    Kind = "footer"
+	// KindCode is a block of verbatim code. Text is verbatim code: lines are
+	// joined by "\n", leading spaces are indentation, interior space runs are
+	// preserved, Words is nil, BBox is the union of its lines, and Page and
+	// Column are the first line's.
+	KindCode     Kind = "code"
+	KindFootnote Kind = "footnote"
+	KindHeader   Kind = "header"
+	KindFooter   Kind = "footer"
 )
 
 // Valid reports whether k is a known block kind.
@@ -109,6 +113,16 @@ type Block struct {
 	// the glyph bounding box, not from the PDF's nominal font size, because
 	// producers routinely draw 10pt text with a 1pt font and a scaling matrix.
 	FontSize float64 `json:"fontSize,omitempty"`
+	// Mono is true when every non-space character of the block is set in a
+	// monospace font.
+	Mono bool `json:"mono,omitempty"`
+	// EmSize is the trusted rendered em size in points; 0 means unknown.
+	// Unlike FontSize (cap height from ink) it does not vary with the glyphs
+	// a line contains.
+	EmSize float64 `json:"emSize,omitempty"`
+	// Advance is the fixed character advance in points for Mono blocks;
+	// 0 means unknown.
+	Advance float64 `json:"advance,omitempty"`
 	// Column is the 0-based column index of the block on its page.
 	Column int `json:"column"`
 	// Spans carries inline styling. It is optional: a block with no spans has

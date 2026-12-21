@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
@@ -15,7 +16,7 @@ import (
 // piece of structure the reader actually notices: a book rendered as one
 // paragraph per line is technically readable and unpleasant to read.
 type Paragraph struct {
-	Kind     idm.Kind // KindParagraph, KindHeading or KindFigure
+	Kind     idm.Kind // KindParagraph, KindHeading, KindCode or KindFigure
 	Level    int      // 1..3, headings only
 	Text     string
 	Page     int
@@ -37,11 +38,29 @@ type Paragraph struct {
 // stage will replace this with a rule that uses position and surrounding
 // context as well; until then, a conservative rule beats no structure at all.
 func GroupParagraphs(blocks []idm.Block) []Paragraph {
+	return groupParagraphs(blocks, nil)
+}
+
+// groupParagraphs is GroupParagraphs with hyphenation evidence; nil evidence
+// joins lines with normalize.JoinLines.
+func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragraph {
 	pitch := pagePitch(blocks)
 	var out []Paragraph
 
 	for _, b := range blocks {
 		if b.Kind.IsFurniture() {
+			continue
+		}
+		if b.Kind == idm.KindCode {
+			// Code is already verbatim: keep its indentation and line breaks
+			// exactly as layout grouped them, and never merge it into prose.
+			out = append(out, Paragraph{
+				Kind:     idm.KindCode,
+				Text:     b.Text,
+				Page:     b.Page,
+				Box:      b.BBox,
+				FontSize: b.FontSize,
+			})
 			continue
 		}
 		if b.Kind == idm.KindFigure && b.Image != nil {
@@ -63,7 +82,7 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 		}
 
 		if n := len(out); n > 0 && shouldMerge(out[n-1], b, pitch[b.Page]) {
-			out[n-1] = merge(out[n-1], b)
+			out[n-1] = merge(out[n-1], b, ev)
 			continue
 		}
 
@@ -96,8 +115,13 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 func pagePitch(blocks []idm.Block) map[int]float64 {
 	samples := make(map[int][]float64, 32)
 	byPage := make(map[int]idm.Block, 32)
+	pagesWithCode := make(map[int]bool, 32)
 
 	for _, b := range blocks {
+		if b.Kind == idm.KindCode {
+			pagesWithCode[b.Page] = true
+			continue
+		}
 		if b.Kind != idm.KindParagraph || b.Text == "" {
 			continue
 		}
@@ -117,7 +141,10 @@ func pagePitch(blocks []idm.Block) map[int]float64 {
 
 	out := make(map[int]float64, len(samples))
 	for page, values := range samples {
-		if len(values) < 3 {
+		if pagesWithCode[page] || len(values) < 3 {
+			// Code interrupts the prose flow, so paragraph gaps across a
+			// listing look like loose leading. Fall back to the default
+			// 2.2x line-height limit on those pages instead of raising it.
 			continue
 		}
 		out[page] = medianFloat(values)
@@ -170,6 +197,12 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	if pitchLimit > 0 && 1.3*pitchLimit > limit {
 		limit = 1.3 * pitchLimit
 	}
+	// Without a measured page pitch (a page with code), a line ending in a
+	// hyphen is a word broken across lines; give its continuation the slack
+	// of descenders, which the ink-bottom pitch includes and lineHeight does not.
+	if pitchLimit == 0 && strings.HasSuffix(strings.TrimSpace(prev.Text), "-") {
+		limit = 2.4 * lineHeight
+	}
 
 	// The second bound matters on pages that mix sizes: a slide's wrapped
 	// heading is set far looser than the code beneath it, and judging it by
@@ -177,10 +210,10 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	return pitch <= limit
 }
 
-func merge(prev Paragraph, next idm.Block) Paragraph {
+func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
-	prev.Text = normalize.JoinLines(prev.Text, next.Text)
+	prev.Text = ev.JoinLines(prev.Text, next.Text)
 	prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
@@ -201,10 +234,11 @@ func merge(prev Paragraph, next idm.Block) Paragraph {
 // side becomes one unstyled run, so the styling survives the merge instead of
 // being thrown away with the whole paragraph.
 //
-// The join inserts a space between the lines; the runs keep concatenating to
-// the text because that space is added to the last run of the first line. Any
-// mismatch drops the styling rather than keeping runs that do not describe the
-// paragraph.
+// The join changes only the seam between the lines: it inserts a space, or
+// removes a line-break hyphen so "con-" + "veniently" is one word. The runs keep
+// concatenating to the text because that change is applied to the last run of
+// the first line. Any other mismatch drops the styling rather than keeping
+// runs that do not describe the paragraph.
 func mergeSpans(prevText, after string, prev []idm.Span, before string, next []idm.Span, nextText string) []idm.Span {
 	if len(prev) == 0 && len(next) == 0 {
 		return nil
@@ -219,19 +253,36 @@ func mergeSpans(prevText, after string, prev []idm.Span, before string, next []i
 		right = []idm.Span{{Text: nextText}}
 	}
 
-	out := make([]idm.Span, 0, len(left)+len(right))
-	out = append(out, left...)
-	out[len(out)-1].Text += " "
-	out = append(out, right...)
-
-	var joined strings.Builder
-	for _, s := range out {
-		joined.WriteString(s.Text)
-	}
-	if joined.String() != after {
+	// The joined text is the first line's text with its tail rewritten,
+	// followed by the second line's runs unchanged.
+	head, ok := strings.CutSuffix(after, spanText(right))
+	leftText := spanText(left)
+	last := left[len(left)-1].Text
+	keep := commonPrefix(leftText, head)
+	if !ok || keep < len(leftText)-len(last) {
 		return nil
 	}
-	return out
+
+	out := make([]idm.Span, 0, len(left)+len(right))
+	out = append(out, left...)
+	out[len(out)-1].Text = last[:keep-(len(leftText)-len(last))] + head[keep:]
+	if out[len(out)-1].Text == "" {
+		out = out[:len(out)-1]
+	}
+	return append(out, right...)
+}
+
+// commonPrefix is the length in bytes of the longest common prefix of a and b
+// that ends on a rune boundary.
+func commonPrefix(a, b string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	for n > 0 && n < len(a) && !utf8.RuneStart(a[n]) {
+		n--
+	}
+	return n
 }
 
 // spanText is the text a span list describes.
@@ -255,6 +306,9 @@ func classifyHeadings(paras []Paragraph) {
 
 	for i := range paras {
 		p := &paras[i]
+		if p.Kind == idm.KindCode {
+			continue
+		}
 		if p.FontSize < 1.2*body {
 			continue
 		}
@@ -280,13 +334,14 @@ func classifyHeadings(paras []Paragraph) {
 // A plain median over paragraphs is wrong on short documents: one 20pt title
 // and one 10pt paragraph give a median of 15, which makes the title look
 // ordinary. Weighting by characters answers the actual question - what size is
-// the body text - and stays stable as a book grows.
+// the body text - and stays stable as a book grows. Code is excluded: a
+// listing's small face is not prose and must not move the body size.
 func bodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0
 
 	for _, p := range paras {
-		if p.FontSize <= 0 {
+		if p.Kind == idm.KindCode || p.FontSize <= 0 {
 			continue
 		}
 		n := len([]rune(p.Text))

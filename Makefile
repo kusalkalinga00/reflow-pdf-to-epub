@@ -9,6 +9,12 @@ PDFIUM_DIR ?= $(CURDIR)/.pdfium
 PDFIUM_PC := $(PDFIUM_DIR)/lib/pkgconfig/pdfium.pc
 export PKG_CONFIG_PATH := $(PDFIUM_PC:/pdfium.pc=)
 
+# The pinned PDFium exports its experimental API, and go-pdfium only binds it
+# under this tag: font names, character origins and advances, and object
+# matrices are what tell code from prose and an upright image from a flipped
+# one. Without the tag Reflow still builds and falls back to ink geometry.
+export GOFLAGS := -tags=pdfium_experimental
+
 EPUBCHECK_DIR ?= $(CURDIR)/.epubcheck
 EPUBCHECK_VERSION ?= 5.4.0
 EPUBCHECK_JAR := $(EPUBCHECK_DIR)/epubcheck-$(EPUBCHECK_VERSION)/epubcheck.jar

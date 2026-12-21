@@ -20,6 +20,8 @@ WORKDIR /src
 # pdfium.sh writes the pkg-config file; the Go binding finds the library
 # through it, exactly as the Makefile sets it up for local builds.
 ENV PKG_CONFIG_PATH=/src/.pdfium/lib/pkgconfig
+# The pinned PDFium exports its experimental API; the tag binds it (see Makefile).
+ENV GOFLAGS=-tags=pdfium_experimental
 
 COPY go.mod go.sum ./
 RUN go mod download

@@ -138,6 +138,41 @@ func TestValidateRejectsSingleMutations(t *testing.T) {
 			path: "blocks[1].confidence",
 		},
 		{
+			name: "negative em size",
+			mut:  func(d *Document) { d.Blocks[1].EmSize = -1 },
+			path: "blocks[1].emSize",
+		},
+		{
+			name: "not-a-number em size",
+			mut:  func(d *Document) { d.Blocks[1].EmSize = math.NaN() },
+			path: "blocks[1].emSize",
+		},
+		{
+			name: "infinite em size",
+			mut:  func(d *Document) { d.Blocks[1].EmSize = math.Inf(1) },
+			path: "blocks[1].emSize",
+		},
+		{
+			name: "negative advance",
+			mut:  func(d *Document) { d.Blocks[1].Advance = -1 },
+			path: "blocks[1].advance",
+		},
+		{
+			name: "not-a-number advance",
+			mut:  func(d *Document) { d.Blocks[1].Advance = math.NaN() },
+			path: "blocks[1].advance",
+		},
+		{
+			name: "infinite advance",
+			mut:  func(d *Document) { d.Blocks[1].Advance = math.Inf(1) },
+			path: "blocks[1].advance",
+		},
+		{
+			name: "advance without mono",
+			mut:  func(d *Document) { d.Blocks[1].Advance = 6 },
+			path: "blocks[1].advance",
+		},
+		{
 			name: "unbounded bbox",
 			mut:  func(d *Document) { d.Blocks[1].BBox.Y1 = math.Inf(1) },
 			path: "blocks[1].bbox",
@@ -309,6 +344,82 @@ func TestTableBlocksAreValidated(t *testing.T) {
 			t.Error("a ragged grid was accepted")
 		}
 	})
+}
+
+func TestCodeBlocksAreValidated(t *testing.T) {
+	base := validDocument()
+	codeBlock := func() Block {
+		return Block{
+			Kind: KindCode, Mono: true, Text: "func main() {\n\tfmt.Println(\"hi\")\n}",
+			Page: 2, BBox: Rect{X0: 72, Y0: 300, X1: 523, Y1: 360},
+			Confidence: 0.9, Column: 0, EmSize: 10, Advance: 6,
+		}
+	}
+
+	t.Run("a well-formed code block passes", func(t *testing.T) {
+		doc := base
+		doc.Blocks = append(doc.Blocks, codeBlock())
+		if err := doc.Validate(); err != nil {
+			t.Errorf("Validate() = %v, want nil", err)
+		}
+	})
+
+	tests := []struct {
+		name string
+		mut  func(*Block)
+		path string
+	}{
+		{
+			name: "code must be monospaced",
+			mut:  func(b *Block) { b.Mono = false; b.Advance = 0 },
+			path: "blocks[3].mono",
+		},
+		{
+			name: "code must not carry a heading level",
+			mut:  func(b *Block) { b.Level = 2 },
+			path: "blocks[3].level",
+		},
+		{
+			name: "code must not carry spans",
+			mut:  func(b *Block) { b.Spans = []Span{{Text: b.Text}} },
+			path: "blocks[3].spans",
+		},
+		{
+			name: "code must not be empty",
+			mut:  func(b *Block) { b.Text = "" },
+			path: "blocks[3].text",
+		},
+		{
+			name: "code text must not be only whitespace",
+			mut:  func(b *Block) { b.Text = " \t " },
+			path: "blocks[3].text",
+		},
+		{
+			name: "code must not end with a newline",
+			mut:  func(b *Block) { b.Text = "x := 1\n" },
+			path: "blocks[3].text",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := base
+			block := codeBlock()
+			tt.mut(&block)
+			doc.Blocks = append(doc.Blocks, block)
+
+			err := doc.Validate()
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("Validate() error does not wrap ErrInvalid: %v", err)
+			}
+			if !strings.Contains(err.Error(), tt.path) {
+				t.Errorf("Validate() = %q, want it to name %q", err, tt.path)
+			}
+		})
+	}
 }
 
 func TestKindIsFurniture(t *testing.T) {
