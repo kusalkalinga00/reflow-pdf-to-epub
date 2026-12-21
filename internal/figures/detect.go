@@ -21,6 +21,9 @@ const (
 	// llm.pdf range up to 71 pt (median 33.7 pt for the captions missed by the
 	// old 3x threshold); 11x body = 74 pt anchors every real caption.
 	captionAboveGapBodies = 11.0
+	// Caption bands and leftover fragments reach 11x body vertically; side
+	// captions also gather all clusters left of the caption in this band.
+	captionBandPadBodies = 11.0
 	// Right-side captions (p34/p280) start 13-20 pt right of the figure; allow
 	// the cluster edge to reach 4 pt past the caption's left edge.
 	captionRightEdgeSlack = 4.0
@@ -588,16 +591,19 @@ func isCaptionContinuation(nb, prev idm.Block, fs0, body float64) bool {
 }
 
 // bestClusterForCaption returns the cluster a caption box anchors to, either
-// directly above it or directly left of it, choosing the nearest match.
-func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body float64) (int, bool) {
+// directly above it or directly left of it, choosing the nearest match. side is
+// true when the right-side caption rule selected the cluster.
+func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body float64) (int, bool, bool) {
 	best := -1
 	bestDist := math.Inf(1)
+	bestSide := false
 	for i := range clusters {
 		c := clusters[i].bbox
 		dist := math.Inf(1)
+		side := false
 
 		// Cluster above caption: its top extends above the caption and its
-		// bottom is within 3x body of the caption top, with horizontal overlap.
+		// bottom is within 11x body of the caption top, with horizontal overlap.
 		aboveGap := c.Y0 - capBox.Y1
 		if c.Y1 > capBox.Y1 && math.Abs(aboveGap) <= captionAboveGapBodies*body && overlapX(c, capBox) > 0 {
 			dist = math.Abs(aboveGap)
@@ -610,15 +616,17 @@ func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body floa
 			d := math.Max(0, capBox.X0-c.X1)
 			if d < dist {
 				dist = d
+				side = true
 			}
 		}
 
 		if dist < bestDist {
 			bestDist = dist
 			best = i
+			bestSide = side
 		}
 	}
-	return best, best >= 0
+	return best, bestSide, best >= 0
 }
 
 // spatialOrder returns pageBlocks ordered top to bottom, with left-to-right
@@ -642,25 +650,33 @@ func spatialOrder(doc idm.Document, pageBlocks []int) []int {
 	return out
 }
 
-// findCaptionAnchors groups caption first lines with their continuation lines
-// and maps each accepted group to its anchor cluster. The returned set contains
+// captionGroup is one caption first line plus its accepted continuation lines,
+// with the cluster it anchors to.
+type captionGroup struct {
+	lines  []int
+	bbox   idm.Rect
+	anchor int
+	side   bool
+}
+
+// findCaptionGroups groups caption first lines with their continuation lines
+// and anchors each group to its nearest cluster. The returned set contains
 // every regex+size caption line (anchored or not) plus accepted continuation
 // lines, so labels never claim caption text.
-func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluster, pageBlocks []int) (map[int][]int, map[int]bool) {
-	anchors := make(map[int][]int, len(clusters))
+func findCaptionGroups(doc idm.Document, body float64, clusters []graphicCluster, spatial []int) ([]captionGroup, map[int]bool) {
 	neverLabel := make(map[int]bool)
 	if body <= 0 {
-		return anchors, neverLabel
+		return nil, neverLabel
 	}
-	spatial := spatialOrder(doc, pageBlocks)
 	for _, idx := range spatial {
 		if isCaptionStart(doc.Blocks[idx], body) {
 			neverLabel[idx] = true
 		}
 	}
 	if len(clusters) == 0 {
-		return anchors, neverLabel
+		return nil, neverLabel
 	}
+	var groups []captionGroup
 	consumed := make(map[int]bool)
 	for pos, idx := range spatial {
 		if consumed[idx] {
@@ -693,7 +709,7 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 			groupBox = unionRect(groupBox, next.BBox)
 			prev = next
 		}
-		ci, ok := bestClusterForCaption(groupBox, clusters, body)
+		ci, side, ok := bestClusterForCaption(groupBox, clusters, body)
 		if !ok {
 			continue
 		}
@@ -701,9 +717,199 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 			consumed[line] = true
 			neverLabel[line] = true
 		}
-		anchors[ci] = append(anchors[ci], lines...)
+		groups = append(groups, captionGroup{lines: lines, bbox: groupBox, anchor: ci, side: side})
 	}
-	return anchors, neverLabel
+	return groups, neverLabel
+}
+
+// bodyBoundaryLine is a full body-text line that can separate figure panels.
+type bodyBoundaryLine struct {
+	idx int
+	box idm.Rect
+}
+
+// lineNearAnyCluster reports whether a line box is inside or within pad of a
+// cluster bbox.
+func lineNearAnyCluster(r idm.Rect, clusters []graphicCluster, pad float64) bool {
+	for i := range clusters {
+		if gapX(r, clusters[i].bbox) <= pad && gapY(r, clusters[i].bbox) <= pad {
+			return true
+		}
+	}
+	return false
+}
+
+// bodyBoundaryLines returns body-size, multi-word text lines on the page that
+// are not inside or adjacent to any cluster; these stop a caption band from
+// growing across body prose.
+func bodyBoundaryLines(doc idm.Document, clusters []graphicCluster, spatial []int, neverLabel map[int]bool, body float64) []bodyBoundaryLine {
+	if body <= 0 {
+		return nil
+	}
+	pad := math.Max(clusterMinPad, body)
+	var out []bodyBoundaryLine
+	for _, idx := range spatial {
+		if neverLabel[idx] {
+			continue
+		}
+		b := doc.Blocks[idx]
+		if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if b.FontSize < uncaptionedBodyFontFactor*body {
+			continue
+		}
+		if len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
+			continue
+		}
+		if lineNearAnyCluster(b.BBox, clusters, pad) {
+			continue
+		}
+		out = append(out, bodyBoundaryLine{idx: idx, box: b.BBox})
+	}
+	return out
+}
+
+// separatedByBodyBoundary reports whether a captured body line sits in the
+// vertical gap between cand and unionBox.
+func separatedByBodyBoundary(cand, unionBox idm.Rect, boundaries []bodyBoundaryLine) bool {
+	var low, high float64
+	switch {
+	case cand.Y0 >= unionBox.Y1:
+		low, high = unionBox.Y1, cand.Y0
+	case unionBox.Y0 >= cand.Y1:
+		low, high = cand.Y1, unionBox.Y0
+	default:
+		return false
+	}
+	if high <= low {
+		return false
+	}
+	for _, bl := range boundaries {
+		cy := (bl.box.Y0 + bl.box.Y1) / 2
+		if cy <= low || cy >= high {
+			continue
+		}
+		if overlapX(bl.box, cand) > 0 || overlapX(bl.box, unionBox) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// captionBandClusters expands a caption's anchor cluster into the whole band
+// of clusters that belong to the figure: clusters above the caption connected
+// by x-overlap and not separated by a body boundary, or, for side captions,
+// every cluster left of the caption overlapping its vertical band of 11x body.
+func captionBandClusters(clusters []graphicCluster, anchor int, side bool, capBox idm.Rect, body float64, boundaries []bodyBoundaryLine) []int {
+	if side {
+		out := []int{anchor}
+		for i := range clusters {
+			if i == anchor {
+				continue
+			}
+			c := clusters[i].bbox
+			if c.X1 > capBox.X0+captionRightEdgeSlack {
+				continue
+			}
+			if gapY(c, capBox) > captionBandPadBodies*body {
+				continue
+			}
+			out = append(out, i)
+		}
+		sort.Ints(out)
+		return out
+	}
+	selected := map[int]bool{anchor: true}
+	unionBox := clusters[anchor].bbox
+	for {
+		added := false
+		for i := range clusters {
+			if selected[i] {
+				continue
+			}
+			c := clusters[i].bbox
+			if c.Y0 < capBox.Y1 {
+				continue
+			}
+			if overlapX(c, unionBox) <= 0 && overlapX(c, capBox) <= 0 {
+				continue
+			}
+			if separatedByBodyBoundary(c, unionBox, boundaries) {
+				continue
+			}
+			selected[i] = true
+			unionBox = unionRect(unionBox, c)
+			added = true
+		}
+		if !added {
+			break
+		}
+	}
+	out := make([]int, 0, len(selected))
+	for i := range clusters {
+		if selected[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// captionPlan is a set of clusters and caption lines merged into one region.
+type captionPlan struct {
+	clusters map[int]bool
+	lines    []int
+	dead     bool
+}
+
+// buildCaptionPlans grows each caption group into a band and merges groups
+// whose bands share a cluster, so one figure yields one captioned region.
+func buildCaptionPlans(groups []captionGroup, clusters []graphicCluster, body float64, boundaries []bodyBoundaryLine) []captionPlan {
+	var plans []captionPlan
+	owner := make(map[int]int)
+	for _, g := range groups {
+		band := captionBandClusters(clusters, g.anchor, g.side, g.bbox, body, boundaries)
+		touched := make(map[int]bool)
+		for _, ci := range band {
+			if pi, ok := owner[ci]; ok {
+				touched[pi] = true
+			}
+		}
+		target := -1
+		if len(touched) == 0 {
+			target = len(plans)
+			plans = append(plans, captionPlan{clusters: make(map[int]bool)})
+		} else {
+			for pi := range touched {
+				if target == -1 || pi < target {
+					target = pi
+				}
+			}
+			for pi := range touched {
+				if pi == target {
+					continue
+				}
+				for ci := range plans[pi].clusters {
+					plans[target].clusters[ci] = true
+					owner[ci] = target
+				}
+				plans[target].lines = append(plans[target].lines, plans[pi].lines...)
+				plans[pi].dead = true
+			}
+		}
+		for _, ci := range band {
+			plans[target].clusters[ci] = true
+			owner[ci] = target
+		}
+		plans[target].lines = append(plans[target].lines, g.lines...)
+	}
+	var out []captionPlan
+	for _, p := range plans {
+		if !p.dead && len(p.clusters) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // isImageBlock reports whether b is an extracted image block (KindFigure).
@@ -766,11 +972,38 @@ type regionParts struct {
 	labels     map[int]float64
 }
 
+// clusterSetBBox returns the union bbox of the selected clusters.
+func clusterSetBBox(clusters []graphicCluster, ids []int) idm.Rect {
+	box := clusters[ids[0]].bbox
+	for _, ci := range ids[1:] {
+		box = unionRect(box, clusters[ci].bbox)
+	}
+	return box
+}
+
 // computeRegionParts captures labels around clusterBox and derives the final
 // region bbox: union(cluster bbox, label bboxes) + pad max(2, 0.5x body),
 // clamped to the page box.
 func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
 	labels := labelFractions(doc, clusterBox, pageBlocks, neverLabel, body)
+	bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
+	if !ok {
+		return regionParts{}, false
+	}
+	return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
+}
+
+// computeRegionPartsForClusters is computeRegionParts over a set of clusters.
+func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+	if len(ids) == 0 {
+		return regionParts{}, false
+	}
+	return computeRegionParts(doc, clusterSetBBox(clusters, ids), pageBlocks, neverLabel, pageBox, body)
+}
+
+// finalRegionBBox expands the cluster union and its labels by the region pad
+// and clamps the result to the page box.
+func finalRegionBBox(doc idm.Document, clusterBox idm.Rect, labels map[int]float64, pageBox idm.Rect, body float64) (idm.Rect, bool) {
 	content := clusterBox
 	for idx := range labels {
 		content = unionRect(content, doc.Blocks[idx].BBox)
@@ -778,9 +1011,60 @@ func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int,
 	pad := math.Max(regionPadMin, regionPadBodyFactor*body)
 	bbox, ok := intersectRect(expandRect(content, pad), pageBox)
 	if !ok || bbox.Area() <= 0 {
-		return regionParts{}, false
+		return idm.Rect{}, false
 	}
-	return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
+	return bbox, true
+}
+
+// clusterImageUnionArea returns the exact union area of image graphics in the
+// selected clusters.
+func clusterImageUnionArea(clusters []graphicCluster, ids []int) float64 {
+	var rects []idm.Rect
+	for _, ci := range ids {
+		for _, e := range clusters[ci].elems {
+			if e.g.Kind == idm.GraphicImage {
+				rects = append(rects, e.rect)
+			}
+		}
+	}
+	return unionAreaExact(rects)
+}
+
+// clusterSetHasNonRulePath reports whether any selected cluster has a drawn
+// (non-rule) path graphic.
+func clusterSetHasNonRulePath(clusters []graphicCluster, ids []int) bool {
+	for _, ci := range ids {
+		if clusters[ci].hasNonRulePath() {
+			return true
+		}
+	}
+	return false
+}
+
+// sortedClusterIDs turns a cluster set into sorted slice order.
+func sortedClusterIDs(set map[int]bool) []int {
+	ids := make([]int, 0, len(set))
+	for ci := range set {
+		ids = append(ids, ci)
+	}
+	sort.Ints(ids)
+	return ids
+}
+
+// insertSortedInt inserts v into a sorted slice if missing.
+func insertSortedInt(ids []int, v int) []int {
+	for i, x := range ids {
+		if x == v {
+			return ids
+		}
+		if x > v {
+			ids = append(ids, 0)
+			copy(ids[i+1:], ids[i:])
+			ids[i] = v
+			return ids
+		}
+	}
+	return append(ids, v)
 }
 
 // imageBlockScores returns the image blocks whose centre lies inside region,
@@ -822,8 +1106,8 @@ func clusterMeetsComplexity(c *graphicCluster) bool {
 // acceptUncaptioned reports whether a cluster without a caption is a figure.
 // All guards must hold: size range (D5), drawn complexity, not a ruled table,
 // D2 text stays outside, not a sidebar/listing box, not a chapter opener.
-func acceptUncaptioned(c *graphicCluster, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
-	area := c.bbox.Area()
+func acceptUncaptioned(c *graphicCluster, regionBox, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
+	area := regionBox.Area()
 	if area < uncaptionedMinArea || area > uncaptionedMaxPageFrac*pageBox.Area() {
 		return false
 	}
@@ -865,15 +1149,22 @@ func acceptUncaptioned(c *graphicCluster, pageBox idm.Rect, labels map[int]float
 	return true
 }
 
-// regionCandidate is one cluster that will become a region once overlapping
-// label and image claims are resolved.
+// regionCandidate is one cluster set that will become a region once
+// overlapping label and image claims are resolved.
 type regionCandidate struct {
-	clusterIdx int
-	bbox       idm.Rect
-	captioned  bool
-	caption    []int
-	labels     map[int]float64
-	images     map[int]float64
+	clusters  []int
+	bbox      idm.Rect
+	captioned bool
+	caption   []int
+	labels    map[int]float64
+	images    map[int]float64
+}
+
+// captionRegionState is a live captioned region on one page.
+type captionRegionState struct {
+	ids   []int
+	lines []int
+	parts regionParts
 }
 
 // resolveLabelOwners keeps each text block in at most one region: the region
@@ -1148,39 +1439,123 @@ func Detect(doc idm.Document) []Region {
 			continue
 		}
 		pageBlocks := blocksByPage[pi]
-		anchors, usedCaption := findCaptionAnchors(doc, body, clusters, pageBlocks)
+		spatial := spatialOrder(doc, pageBlocks)
+		groups, neverLabel := findCaptionGroups(doc, body, clusters, spatial)
+		boundaries := bodyBoundaryLines(doc, clusters, spatial, neverLabel, body)
+		plans := buildCaptionPlans(groups, clusters, body, boundaries)
 
-		var cands []*regionCandidate
-		for ci := range clusters {
-			c := &clusters[ci]
-			parts, ok := computeRegionParts(doc, c.bbox, pageBlocks, usedCaption, box, body)
+		consumed := make(map[int]bool)
+		var states []captionRegionState
+		for _, p := range plans {
+			ids := sortedClusterIDs(p.clusters)
+			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
 			if !ok {
 				continue
 			}
-			bbox := parts.bbox
-			labels := parts.labels
-			caption := anchors[ci]
-			if len(caption) == 0 && !acceptUncaptioned(c, box, labels, doc, body) {
+			states = append(states, captionRegionState{ids: ids, lines: p.lines, parts: parts})
+			for _, ci := range ids {
+				consumed[ci] = true
+			}
+		}
+
+		// Leftover uncaptioned fragments near a captioned region on this page
+		// merge into it rather than becoming separate regions.
+		if len(states) > 0 {
+			for changed := true; changed; {
+				changed = false
+				for ci := range clusters {
+					if consumed[ci] {
+						continue
+					}
+					best := -1
+					bestGap := math.Inf(1)
+					for si := range states {
+						rbox := states[si].parts.bbox
+						if overlapX(clusters[ci].bbox, rbox) <= 0 {
+							continue
+						}
+						g := gapY(clusters[ci].bbox, rbox)
+						if g > captionBandPadBodies*body {
+							continue
+						}
+						if best == -1 || g < bestGap {
+							best = si
+							bestGap = g
+						}
+					}
+					if best < 0 {
+						continue
+					}
+					consumed[ci] = true
+					states[best].ids = insertSortedInt(states[best].ids, ci)
+					if parts, ok := computeRegionPartsForClusters(doc, clusters, states[best].ids, pageBlocks, neverLabel, box, body); ok {
+						states[best].parts = parts
+					}
+					changed = true
+				}
+			}
+		}
+
+		var cands []*regionCandidate
+		for _, st := range states {
+			cands = append(cands, &regionCandidate{
+				clusters:  append([]int(nil), st.ids...),
+				bbox:      st.parts.bbox,
+				captioned: len(st.lines) > 0,
+				caption:   st.lines,
+				labels:    st.parts.labels,
+				images:    make(map[int]float64),
+			})
+		}
+		for ci := range clusters {
+			if consumed[ci] {
+				continue
+			}
+			c := &clusters[ci]
+			parts, ok := computeRegionParts(doc, c.bbox, pageBlocks, neverLabel, box, body)
+			if !ok {
+				continue
+			}
+			if !acceptUncaptioned(c, parts.bbox, box, parts.labels, doc, body) {
 				continue
 			}
 			cands = append(cands, &regionCandidate{
-				clusterIdx: ci,
-				bbox:       bbox,
-				captioned:  len(caption) > 0,
-				caption:    caption,
-				labels:     labels,
-				images:     imageBlockScores(doc, bbox, pageBlocks),
+				clusters: []int{ci},
+				bbox:     parts.bbox,
+				labels:   parts.labels,
+				images:   make(map[int]float64),
 			})
 		}
 		if len(cands) == 0 {
 			continue
 		}
 		resolveLabelOwners(cands)
+
+		var kept []*regionCandidate
+		for _, cd := range cands {
+			cbox := clusterSetBBox(clusters, cd.clusters)
+			bbox, ok := finalRegionBBox(doc, cbox, cd.labels, box, body)
+			if !ok {
+				continue
+			}
+			cd.bbox = bbox
+			if !cd.captioned {
+				area := bbox.Area()
+				if area < uncaptionedMinArea || area > uncaptionedMaxPageFrac*box.Area() {
+					continue
+				}
+			}
+			cd.images = imageBlockScores(doc, bbox, pageBlocks)
+			kept = append(kept, cd)
+		}
+		cands = kept
+		if len(cands) == 0 {
+			continue
+		}
 		resolveImageOwners(cands)
 
 		rotation := doc.Pages[pi].Rotation
 		for _, cd := range cands {
-			c := &clusters[cd.clusterIdx]
 			region := Region{
 				Page:        page,
 				BBox:        cd.bbox,
@@ -1188,10 +1563,10 @@ func Detect(doc idm.Document) []Region {
 				Labels:      sortedScores(cd.labels),
 				Images:      sortedScores(cd.images),
 				PassThrough: -1,
-				Raster:      c.imageArea() >= rasterImageAreaFraction*cd.bbox.Area(),
+				Raster:      clusterImageUnionArea(clusters, cd.clusters) >= rasterImageAreaFraction*cd.bbox.Area(),
 			}
 			if rotation == 0 && len(region.Images) == 1 && len(region.Labels) == 0 &&
-				!c.hasNonRulePath() {
+				!clusterSetHasNonRulePath(clusters, cd.clusters) {
 				img := doc.Blocks[region.Images[0]]
 				if img.Image != nil && img.Image.Upright {
 					region.PassThrough = region.Images[0]
