@@ -44,10 +44,11 @@ func Render(doc idm.Document, opts Options) (epub.Book, error) {
 	title := titleOf(doc, opts)
 	chapters := buildChapters(paras, title, doc.Outline)
 
-	// A cover is page one's only content: a single figure and no text. Handing
-	// it to the writer as a cover keeps it out of the reading flow and lets a
-	// reader show it as the book's cover, rather than as a one-image chapter
-	// that some readers render as a blank page followed by the first chapter.
+	// A cover is a figure the figure detector flagged as the cover, or a
+	// page-sized image on one of the first pages. Handing it to the writer as
+	// a cover keeps it out of the reading flow and lets a reader show it as
+	// the book's cover, rather than as a one-image chapter that some readers
+	// render as a blank page followed by the first chapter.
 	cover, ok := takeCover(&chapters, doc.Pages)
 	if !ok {
 		cover = nil
@@ -131,8 +132,8 @@ const (
 // back by OCR because the artwork has no text layer, or a designed title —
 // but only when that text sits on the figure. Text outside the figure means a
 // title page beneath an illustration, which is content the reader should
-// keep. A one-page image document still needs a chapter, so there must be
-// another chapter with content.
+// keep. A one-page image document still needs a chapter, so a cover is kept
+// as chapter content when removing it would leave no paragraphs at all.
 func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
 	if len(*chapters) == 0 || len(pages) == 0 {
 		return nil, false
