@@ -1,11 +1,19 @@
 package render
 
 import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/epub"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
 func figureBlock(text, alt string, page int, data []byte, mediaType string) idm.Block {
@@ -321,6 +329,71 @@ func TestRenderDropsAChapterLeftEmptyByAFlaggedCover(t *testing.T) {
 	}
 	if _, err := epub.WriteBytes(book); err != nil {
 		t.Fatalf("renumbered book is invalid: %v", err)
+	}
+}
+
+func encodedFigureImage(t *testing.T, format string) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 200, 100, 50, 255
+	}
+	var buf bytes.Buffer
+	var err error
+	switch format {
+	case "jpeg":
+		err = jpeg.Encode(&buf, img, nil)
+	case "png":
+		err = png.Encode(&buf, img)
+	default:
+		t.Fatalf("unknown image format %q", format)
+	}
+	if err != nil {
+		t.Fatalf("encode %s: %v", format, err)
+	}
+	return buf.Bytes()
+}
+
+func TestRenderCoverAndCaptionedFiguresPassEPUBCheck(t *testing.T) {
+	checker, err := validate.NewEpubCheck()
+	if err != nil {
+		t.Skipf("epubcheck is not installed: %v", err)
+	}
+
+	cover := figureBlock("", "", 1, encodedFigureImage(t, "jpeg"), "image/jpeg")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	figure := figureBlock("Figure 1. A & B", "A < B", 2, encodedFigureImage(t, "png"), "image/png")
+	figure.Spans = []idm.Span{
+		{Text: "Figure 1. "},
+		{Text: "A & B", Bold: true},
+	}
+	doc := document([]idm.Block{
+		cover,
+		line("Body text before the figure.", 2, 760, 770, 10),
+		figure,
+	}, 2)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	data, err := epub.WriteBytes(book)
+	if err != nil {
+		t.Fatalf("WriteBytes: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "figures.epub")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write EPUB: %v", err)
+	}
+
+	report, err := checker.Check(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("EPUBCheck rejected cover and figure book: %s", report.Summary())
 	}
 }
 
