@@ -133,6 +133,13 @@ func (d Document) Validate() error {
 		}
 	}
 
+	type asideShape struct {
+		kind      string
+		title     string
+		continued bool
+	}
+	asideShapes := make(map[string]asideShape)
+
 	prevPage := 0
 	for i, block := range d.Blocks {
 		path := fmt.Sprintf("blocks[%d]", i)
@@ -187,9 +194,16 @@ func (d Document) Validate() error {
 		if block.Image != nil && block.Image.MediaType == "" {
 			add(path+".image.mediaType", "must be set when image data is present")
 		}
+		if block.Kind == KindEquation {
+			if block.Image == nil {
+				add(path+".image", "an equation needs a rendered image")
+			} else if len(block.Image.Data) == 0 {
+				add(path+".image", "an equation image needs data")
+			}
+		}
 
-		if block.Alt != "" && block.Kind != KindFigure {
-			add(path+".alt", "only figures carry alt text, got %q for kind %q",
+		if block.Alt != "" && block.Kind != KindFigure && block.Kind != KindEquation {
+			add(path+".alt", "only figures and equations carry alt text, got %q for kind %q",
 				block.Alt, block.Kind)
 		}
 		if block.Cover {
@@ -197,6 +211,78 @@ func (d Document) Validate() error {
 				add(path+".cover", "only figures can be a cover, got %q", block.Kind)
 			} else if block.Image == nil {
 				add(path+".cover", "a cover figure needs an image")
+			}
+		}
+
+		if block.Kind == KindTOCEntry {
+			if block.TOC == nil {
+				add(path+".toc", "a toc-entry block needs a toc entry")
+			} else if block.TOC.Depth < 0 || block.TOC.Depth > 3 {
+				add(path+".toc.depth", "toc depth must be within [0,3], got %d", block.TOC.Depth)
+			}
+		} else if block.TOC != nil {
+			add(path+".toc", "only toc-entry blocks carry a toc entry, got one for kind %q", block.Kind)
+		}
+
+		if block.Kind == KindIndexEntry {
+			if block.Index == nil {
+				add(path+".index", "an index-entry block needs an index entry")
+			} else if block.Index.Depth < 0 || block.Index.Depth > 3 {
+				add(path+".index.depth", "index depth must be within [0,3], got %d", block.Index.Depth)
+			}
+		} else if block.Index != nil {
+			add(path+".index", "only index-entry blocks carry an index entry, got one for kind %q", block.Kind)
+		}
+
+		if len(block.Annotations) > 0 {
+			if block.Kind != KindCode {
+				add(path+".annotations", "only code blocks carry annotations, got %d for kind %q",
+					len(block.Annotations), block.Kind)
+			} else {
+				lines := strings.Count(block.Text, "\n") + 1
+				for j, ann := range block.Annotations {
+					ap := fmt.Sprintf("%s.annotations[%d]", path, j)
+					if ann.Line < 0 || ann.Line > lines {
+						add(ap+".line", "annotation line must be within [0,%d], got %d", lines, ann.Line)
+					}
+					if strings.TrimSpace(ann.Text) == "" {
+						add(ap+".text", "annotation text must not be empty")
+					}
+				}
+			}
+		}
+
+		if block.Aside != nil {
+			a := block.Aside
+			if a.ID == "" {
+				add(path+".aside.id", "must not be empty")
+			}
+			switch a.Kind {
+			case "note", "exercise", "sidebar", "summary":
+			default:
+				add(path+".aside.kind", "unknown aside kind %q", a.Kind)
+			}
+			switch a.Role {
+			case "title", "body":
+			default:
+				add(path+".aside.role", "must be %q or %q, got %q", "title", "body", a.Role)
+			}
+			if block.Kind.IsFurniture() {
+				add(path+".aside", "furniture blocks must not belong to an aside")
+			}
+			shape := asideShape{kind: a.Kind, title: a.Title, continued: a.Continued}
+			if prev, ok := asideShapes[a.ID]; ok {
+				if prev.kind != shape.kind {
+					add(path+".aside.kind", "aside %q mixes kinds %q and %q", a.ID, prev.kind, shape.kind)
+				}
+				if prev.title != shape.title {
+					add(path+".aside.title", "aside %q mixes titles %q and %q", a.ID, prev.title, shape.title)
+				}
+				if prev.continued != shape.continued {
+					add(path+".aside.continued", "aside %q mixes continued flags", a.ID)
+				}
+			} else {
+				asideShapes[a.ID] = shape
 			}
 		}
 
@@ -237,9 +323,10 @@ func (d Document) Validate() error {
 			}
 		}
 
-		// Figures may be image-only; tables carry their text in the grid.
-		// Every other kind must carry text.
-		if strings.TrimSpace(block.Text) == "" && block.Kind != KindFigure && block.Kind != KindTable && block.Kind != KindCode {
+		// Figures may be image-only; tables carry their text in the grid and
+		// equations are pictures. Every other kind must carry text.
+		if strings.TrimSpace(block.Text) == "" && block.Kind != KindFigure && block.Kind != KindTable &&
+			block.Kind != KindCode && block.Kind != KindEquation {
 			add(path+".text", "must not be empty for kind %q", block.Kind)
 		}
 
@@ -248,6 +335,9 @@ func (d Document) Validate() error {
 			for j, span := range block.Spans {
 				if span.Text == "" {
 					add(fmt.Sprintf("%s.spans[%d].text", path, j), "must not be empty")
+				}
+				if span.Sub && span.Super {
+					add(fmt.Sprintf("%s.spans[%d]", path, j), "must not be both sub and super")
 				}
 				joined.WriteString(span.Text)
 			}

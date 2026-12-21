@@ -41,13 +41,20 @@ const (
 	KindFootnote Kind = "footnote"
 	KindHeader   Kind = "header"
 	KindFooter   Kind = "footer"
+	// KindEquation is one display equation rasterised from the source.
+	KindEquation Kind = "equation"
+	// KindTOCEntry is one printed table-of-contents entry.
+	KindTOCEntry Kind = "toc-entry"
+	// KindIndexEntry is one printed back-of-book index entry.
+	KindIndexEntry Kind = "index-entry"
 )
 
 // Valid reports whether k is a known block kind.
 func (k Kind) Valid() bool {
 	switch k {
 	case KindParagraph, KindHeading, KindList, KindTable, KindFigure,
-		KindCaption, KindCode, KindFootnote, KindHeader, KindFooter:
+		KindCaption, KindCode, KindFootnote, KindHeader, KindFooter,
+		KindEquation, KindTOCEntry, KindIndexEntry:
 		return true
 	}
 	return false
@@ -168,6 +175,63 @@ type Block struct {
 	// Table carries the recovered grid for KindTable blocks; the words that
 	// filled it are removed from the document's other blocks.
 	Table *TableGrid `json:"table,omitempty"`
+	// Aside marks the block as a member of a note, exercise, sidebar or
+	// summary box. Members of one aside share its ID.
+	Aside *Aside `json:"aside,omitempty"`
+	// TOC carries the structured entry for KindTOCEntry blocks.
+	TOC *TOCEntry `json:"toc,omitempty"`
+	// Index carries the entry depth for KindIndexEntry blocks.
+	Index *IndexEntry `json:"index,omitempty"`
+	// Annotations attaches margin notes to a KindCode block in reading order.
+	Annotations []CodeAnnotation `json:"annotations,omitempty"`
+}
+
+// Aside is metadata shared by the blocks belonging to one boxed aside.
+type Aside struct {
+	// ID is "aside-N", numbered from 1 in document order. All members of one
+	// aside share it.
+	ID string `json:"id"`
+	// Kind is "note", "exercise", "sidebar" or "summary".
+	Kind string `json:"kind"`
+	// Title is the title-role block's text ("NOTE", "Exercise 2.1 …",
+	// "This chapter covers"); empty for an untitled continuation.
+	Title string `json:"title,omitempty"`
+	// Role is "title" or "body".
+	Role string `json:"role"`
+	// Continued is set only on a fragment that was given a new ID.
+	Continued bool `json:"continued,omitempty"`
+}
+
+// TOCEntry is one printed table-of-contents row. Text on the block holds the
+// complete visible row.
+type TOCEntry struct {
+	// Depth is 0..3.
+	Depth int `json:"depth"`
+	// Prefix is the chapter label printed before the leader, such as "1" or
+	// "A"; empty when none.
+	Prefix string `json:"prefix,omitempty"`
+	// Title is the entry title without prefix and page label.
+	Title string `json:"title"`
+	// Label is the trailing printed page label ("17", "xi"); empty when none.
+	Label string `json:"label,omitempty"`
+	// Href is the fallback link, used only when no span carries an Href.
+	Href string `json:"href,omitempty"`
+}
+
+// IndexEntry is the structure of one printed back-of-book index entry.
+type IndexEntry struct {
+	// Depth is 0 for a main entry, 1 for a sub-entry, 2 for sub-sub and 3
+	// for anything deeper.
+	Depth int `json:"depth"`
+}
+
+// CodeAnnotation is one margin-note cluster attached to a KindCode block.
+type CodeAnnotation struct {
+	// Line is the 1-based line of the KindCode Text split on "\n" (blank
+	// lines count); 0 covers the whole listing.
+	Line int `json:"line"`
+	// Text is one annotation cluster with its lines joined.
+	Text string `json:"text"`
 }
 
 // Image is a figure recovered from the source.
@@ -188,6 +252,7 @@ type Span struct {
 	Italic bool   `json:"italic,omitempty"`
 	Mono   bool   `json:"mono,omitempty"`
 	Super  bool   `json:"super,omitempty"`
+	Sub    bool   `json:"sub,omitempty"`
 	// Href is set when the span is a link, including footnote references.
 	Href string `json:"href,omitempty"`
 }
