@@ -172,6 +172,51 @@ func TestCaseThresholdsOverrideTheDefaults(t *testing.T) {
 	}
 }
 
+func TestExpectationMaxFiguresDistinguishesZeroFromAbsent(t *testing.T) {
+	dir := t.TempDir()
+	writeCaseFiles(t, dir, "capped", `{"maxFigures": 0}`)
+	writeCaseFiles(t, dir, "open", `{}`)
+
+	cases, err := corpus.LoadDir(dir, corpus.LoadOptions{})
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	seen := make(map[string]corpus.Case)
+	for _, c := range cases {
+		seen[c.Name] = c
+	}
+	if capped := seen["capped"]; capped.MaxFigures == nil || *capped.MaxFigures != 0 {
+		t.Errorf("capped MaxFigures = %v, want an explicit 0", capped.MaxFigures)
+	}
+	if open := seen["open"]; open.MaxFigures != nil {
+		t.Errorf("open MaxFigures = %d, want absent (nil)", *open.MaxFigures)
+	}
+}
+
+func TestMaxFiguresCapIsEnforced(t *testing.T) {
+	base := corpus.Synthetic()[0]
+	zero, negative := 0, -1
+
+	atCap := base
+	atCap.Name = "at-cap"
+	atCap.MaxFigures = &zero
+	if r := corpus.Run([]corpus.Case{atCap})[0]; !r.Pass {
+		t.Errorf("a cap of 0 rejected a book with %d figures: %s", r.Figures, r.Failure)
+	}
+
+	overCap := base
+	overCap.Name = "over-cap"
+	overCap.MaxFigures = &negative
+	r := corpus.Run([]corpus.Case{overCap})[0]
+	if r.Pass {
+		t.Error("a cap of -1 passed a book with a figure")
+	}
+	if !strings.Contains(r.Failure, "figures =") {
+		t.Errorf("failure = %q, want a figure count problem", r.Failure)
+	}
+}
+
 func TestRunFillsQualityFromConversion(t *testing.T) {
 	results := corpus.Run([]corpus.Case{corpus.Synthetic()[0]})
 	if len(results) != 1 {

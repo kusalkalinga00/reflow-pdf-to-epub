@@ -1,11 +1,13 @@
 package corpus
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -50,6 +52,15 @@ type Case struct {
 	// name.expect.json.
 	MinCharRecall    float64
 	MaxWordErrorRate float64
+
+	// MaxFigures caps the number of <figure> elements in the EPUB's chapters.
+	// Nil disables the cap; a pointer keeps an explicit 0 distinct from absent.
+	MaxFigures *int
+	// WantFigures requires an exact <figure> count when non-nil. The cover
+	// image is not a <figure>, so a cover-only book counts zero.
+	WantFigures *int
+	// WantCover requires the package document to declare a cover image.
+	WantCover bool
 }
 
 // Result is the outcome of running one case.
@@ -72,6 +83,8 @@ type Result struct {
 	// Reference is set when the expected text came from another extractor.
 	Reference bool `json:"reference,omitempty"`
 	Pages     int  `json:"pages,omitempty"`
+	// Figures is the number of <figure> elements in the chapter XHTML.
+	Figures int `json:"figures"`
 
 	// Quality is the conversion's measured verdict: score, tier and issues.
 	Quality score.Report `json:"quality"`
@@ -170,6 +183,14 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 		return res
 	}
 
+	epub, err := inspectEPUB(out.EPUB)
+	if err != nil {
+		res.Err = err.Error()
+		res.Failure = err.Error()
+		return res
+	}
+	res.Figures = epub.Figures
+
 	if c.NoExpectation {
 		res.NoExpectation = true
 		res.Pass = len(text) > 0
@@ -212,6 +233,15 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 	if len(c.WantChapters) > 0 && !equalStrings(res.ChapterTitles, c.WantChapters) {
 		problems = append(problems, fmt.Sprintf("chapters = %v, want %v", res.ChapterTitles, c.WantChapters))
 	}
+	if c.WantFigures != nil && res.Figures != *c.WantFigures {
+		problems = append(problems, fmt.Sprintf("figures = %d, want %d", res.Figures, *c.WantFigures))
+	}
+	if c.MaxFigures != nil && res.Figures > *c.MaxFigures {
+		problems = append(problems, fmt.Sprintf("figures = %d, want <= %d", res.Figures, *c.MaxFigures))
+	}
+	if c.WantCover && !epub.Cover {
+		problems = append(problems, "cover-image missing from package.opf")
+	}
 
 	if len(problems) > 0 {
 		problems = append(problems, fmt.Sprintf("text = %q", excerpt(text, 200)))
@@ -219,6 +249,51 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 	res.Pass = len(problems) == 0
 	res.Failure = strings.Join(problems, "; ")
 	return res
+}
+
+// epubLayout is what the corpus checks about the produced archive beyond its
+// extracted text.
+type epubLayout struct {
+	Figures int
+	Cover   bool
+}
+
+// inspectEPUB counts the <figure> elements in the chapter XHTML and reports
+// whether the package document declares a cover image. Counting the emitted
+// EPUB, not a document signal, ties the expectation to what a reader opens;
+// the cover becomes an OPF manifest item, not a <figure>.
+func inspectEPUB(epub []byte) (epubLayout, error) {
+	zr, err := zip.NewReader(bytes.NewReader(epub), int64(len(epub)))
+	if err != nil {
+		return epubLayout{}, fmt.Errorf("open epub: %w", err)
+	}
+
+	var out epubLayout
+	for _, f := range zr.File {
+		chapter := strings.HasPrefix(f.Name, "OEBPS/text/") && strings.HasSuffix(f.Name, ".xhtml")
+		opf := strings.HasSuffix(f.Name, ".opf")
+		if !chapter && !opf {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return epubLayout{}, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return epubLayout{}, err
+		}
+		text := string(data)
+		if opf {
+			if strings.Contains(text, `properties="cover-image"`) {
+				out.Cover = true
+			}
+			continue
+		}
+		out.Figures += strings.Count(text, "<figure")
+	}
+	return out, nil
 }
 
 func excerpt(s string, n int) string {
