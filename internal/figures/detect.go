@@ -76,8 +76,9 @@ const (
 	uncaptionedMaxBodyLines   = 2
 	uncaptionedBodyMinWords   = 5
 	uncaptionedBodyFontFactor = 0.95
-	// Caption-band body boundaries still use the wider 0.9x body size.
-	bodyBoundaryFontFactor = 0.9
+	// Nested rect paths collapse only for panels holding a >= 0.9x body,
+	// >= 5-word line (text cards), not for nested diagram boxes.
+	rectCollapseBodyFontFactor = 0.9
 	// Tables carry >= 3 RuleLike rows/columns spanning half the cluster.
 	tableRuleMinCount = 3
 	tableRuleMinSpan  = 0.5
@@ -574,7 +575,7 @@ func (c *graphicCluster) rectBoxGuard(labels map[int]float64, doc idm.Document, 
 	if body > 0 {
 		for idx := range labels {
 			b := doc.Blocks[idx]
-			if b.FontSize >= bodyBoundaryFontFactor*body &&
+			if b.FontSize >= rectCollapseBodyFontFactor*body &&
 				len(strings.Fields(b.Text)) >= uncaptionedBodyMinWords {
 				hasBodyLine = true
 				break
@@ -827,7 +828,7 @@ func bodyBoundaryLines(doc idm.Document, clusters []graphicCluster, spatial []in
 		if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
 			continue
 		}
-		if b.FontSize < bodyBoundaryFontFactor*body {
+		if b.FontSize < uncaptionedBodyFontFactor*body {
 			continue
 		}
 		if len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
@@ -1194,6 +1195,103 @@ func finalRegionBBox(doc idm.Document, clusterBox idm.Rect, labels map[int]float
 		return idm.Rect{}, false
 	}
 	return bbox, true
+}
+
+// groupAdjacentClusters unions unconsumed clusters that sit adjacent on the
+// same row/column with no boundary line between them. Box-like clusters never
+// join a group.
+func groupAdjacentClusters(clusters []graphicCluster, ids []int, boundaries []bodyBoundaryLine, mergeGap float64) [][]int {
+	if len(ids) == 0 {
+		return nil
+	}
+	parent := make(map[int]int, len(ids))
+	for _, id := range ids {
+		parent[id] = id
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		if ra < rb {
+			parent[rb] = ra
+		} else {
+			parent[ra] = rb
+		}
+	}
+	for a := 0; a < len(ids); a++ {
+		ia := ids[a]
+		if clusterLooksLikeBox(&clusters[ia]) {
+			continue
+		}
+		for b := a + 1; b < len(ids); b++ {
+			ib := ids[b]
+			if clusterLooksLikeBox(&clusters[ib]) {
+				continue
+			}
+			ba, bb := clusters[ia].bbox, clusters[ib].bbox
+			// Only side-by-side halves in the same vertical band merge; this
+			// keeps stacked wordmarks and panels from fusing into neighbours.
+			if overlapY(ba, bb) <= 0 {
+				continue
+			}
+			if gapX(ba, bb) > mergeGap {
+				continue
+			}
+			// At least one half must clear the area floor on its own; tiny
+			// formula fragments never fuzz together into a figure.
+			if ba.Area() < uncaptionedMinArea && bb.Area() < uncaptionedMinArea {
+				continue
+			}
+			if boundaryBetween(ba, bb, boundaries) {
+				continue
+			}
+			union(ia, ib)
+		}
+	}
+	byRoot := make(map[int][]int)
+	var roots []int
+	for _, id := range ids {
+		r := find(id)
+		if _, ok := byRoot[r]; !ok {
+			roots = append(roots, r)
+		}
+		byRoot[r] = append(byRoot[r], id)
+	}
+	groups := make([][]int, 0, len(roots))
+	for _, r := range roots {
+		groups = append(groups, byRoot[r])
+	}
+	return groups
+}
+
+// mergeClusterSet builds a synthetic cluster spanning the selected clusters
+// so combined uncaptioned guards see all paths and image graphics.
+func mergeClusterSet(clusters []graphicCluster, ids []int) graphicCluster {
+	mc := graphicCluster{
+		page:  clusters[ids[0]].page,
+		bbox:  clusterSetBBox(clusters, ids),
+		order: clusters[ids[0]].order,
+	}
+	for _, ci := range ids {
+		c := &clusters[ci]
+		mc.elems = append(mc.elems, c.elems...)
+		if c.hasNonRule {
+			mc.hasNonRule = true
+		}
+		if c.order < mc.order {
+			mc.order = c.order
+		}
+	}
+	return mc
 }
 
 // clusterImageUnionArea returns the exact union area of image graphics in the
@@ -1728,70 +1826,34 @@ func Detect(doc idm.Document) []Region {
 				images:    make(map[int]float64),
 			})
 		}
+		// Adjacent uncaptioned diagram clusters with no boundary between them
+		// (p369's two halves) are one figure: group them before acceptance so a
+		// small half below the area floor can join its larger neighbour.
+		mergeGap := captionBandPadBodies * body
+		if mergeGap < clusterMinPad {
+			mergeGap = clusterMinPad
+		}
+		var unconsumed []int
 		for ci := range clusters {
-			if consumed[ci] {
-				continue
+			if !consumed[ci] {
+				unconsumed = append(unconsumed, ci)
 			}
-			c := &clusters[ci]
-			parts, ok := computeRegionParts(doc, c.bbox, pageBlocks, neverLabel, box, body)
+		}
+		for _, ids := range groupAdjacentClusters(clusters, unconsumed, mergeBoundaries, mergeGap) {
+			merged := mergeClusterSet(clusters, ids)
+			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
 			if !ok {
 				continue
 			}
-			if !acceptUncaptioned(c, box, parts.labels, doc, body) {
+			if !acceptUncaptioned(&merged, box, parts.labels, doc, body) {
 				continue
 			}
 			cands = append(cands, &regionCandidate{
-				clusters: []int{ci},
+				clusters: ids,
 				bbox:     parts.bbox,
 				labels:   parts.labels,
 				images:   make(map[int]float64),
 			})
-		}
-
-		// Adjacent uncaptioned diagram clusters with no boundary between them
-		// (p369's two halves) are one figure and merge into one region.
-		if len(cands) > 1 {
-			mergeGap := captionBandPadBodies * body
-			for merged := true; merged; {
-				merged = false
-				for i := 0; i < len(cands) && !merged; i++ {
-					if cands[i].captioned {
-						continue
-					}
-					boxI := clusterSetBBox(clusters, cands[i].clusters)
-					for j := i + 1; j < len(cands); j++ {
-						if cands[j].captioned {
-							continue
-						}
-						boxJ := clusterSetBBox(clusters, cands[j].clusters)
-						gx, gy := gapX(boxI, boxJ), gapY(boxI, boxJ)
-						if gx > mergeGap || gy > mergeGap || (gx > 0 && gy > 0) {
-							continue
-						}
-						if boundaryBetween(boxI, boxJ, mergeBoundaries) {
-							continue
-						}
-						ids := append([]int(nil), cands[i].clusters...)
-						for _, ci := range cands[j].clusters {
-							ids = insertSortedInt(ids, ci)
-						}
-						rawBox := clusterSetBBox(clusters, ids)
-						if rawBox.Area() < uncaptionedMinArea || rawBox.Area() > uncaptionedMaxPageFrac*box.Area() {
-							continue
-						}
-						parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
-						if !ok {
-							continue
-						}
-						cands[i].clusters = ids
-						cands[i].bbox = parts.bbox
-						cands[i].labels = parts.labels
-						cands = append(cands[:j], cands[j+1:]...)
-						merged = true
-						break
-					}
-				}
-			}
 		}
 		if len(cands) == 0 {
 			continue

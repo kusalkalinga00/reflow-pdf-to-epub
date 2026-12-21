@@ -561,6 +561,32 @@ func whiteCoverDocument() idm.Document {
 	return doc
 }
 
+func subBodyBoundaryBandDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 300, 260), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(100, 360, 300, 420), [3]uint8{100, 150, 200}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 3.26 Two panels with an annotation between", rect(120, 185, 300, 190), 5.5),
+		para(1, "Perform two matrix multiplications to obtain", rect(100, 300, 300, 306), 0.90*testBody),
+	)
+	blocks = append(blocks, bodyRun(1, 50, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func verticalWordmarkNotMergedDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		imageG(1, rect(150, 400, 370, 540)),
+		curvedG(1, rect(150, 600, 220, 630), [3]uint8{64, 64, 64}),
+	)
+	doc.Blocks = bodyRun(1, 650, 4)
+	return doc
+}
+
 func captionInsideClusterDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	for i, fill := range [][3]uint8{{100, 150, 200}, {80, 160, 90}, {220, 80, 60}} {
@@ -1151,6 +1177,25 @@ func detectCases() []detectCase {
 				r := expectOneRegion(t, doc, regions)
 				if !reflect.DeepEqual(r.Caption, []int{4}) {
 					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+			}),
+		detectingCase("0.90x body annotation line is not a band boundary", subBodyBoundaryBandDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				wantBox := rect(100-3.365, 200-3.365, 300+3.365, 420+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v (upper panel included)", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("stacked small wordmark stays out of screenshot region", verticalWordmarkNotMergedDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(150-3.365, 400-3.365, 370+3.365, 540+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v (wordmark excluded)", r.BBox, wantBox)
 				}
 			}),
 		detectingCase("caption line inside cluster bbox is never a label", captionInsideClusterDocument,
