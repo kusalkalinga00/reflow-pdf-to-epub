@@ -45,7 +45,7 @@ func TestPaleBoxesRejectsNonBoxes(t *testing.T) {
 			},
 		},
 		{
-			name: "near-white wide background below all-250",
+			name: "too wide pale background",
 			mut: func(g *idm.Graphic) {
 				g.Fill = [3]uint8{247, 247, 248}
 				g.BBox = idm.Rect{X0: 10, Y0: 100, X1: 590, Y1: 700}
@@ -70,6 +70,18 @@ func TestPaleBoxesRejectsNonBoxes(t *testing.T) {
 				t.Errorf("PaleBoxes = %+v, want none", got)
 			}
 		})
+	}
+}
+
+func TestPaleBoxesRejectsNearWhiteBelowAll250(t *testing.T) {
+	// Isolates the "not all channels >= 250" rule: 400 wide on a 600-wide
+	// page and 120 high passes every other criterion.
+	r := idm.Rect{X0: 100, Y0: 400, X1: 500, Y1: 520}
+	g := paleBoxGraphic(r)
+	g.Fill = [3]uint8{251, 251, 251}
+	doc := idm.Document{Pages: []idm.Page{boxPage()}, Graphics: []idm.Graphic{g}}
+	if got := PaleBoxes(doc); len(got) != 0 {
+		t.Errorf("PaleBoxes = %+v, want rejected for fill %v", got, g.Fill)
 	}
 }
 
