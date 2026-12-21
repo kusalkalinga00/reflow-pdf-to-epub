@@ -36,6 +36,7 @@ type config struct {
 	hasPages      bool
 	rules         []LineRule
 	paths         map[int][]Path
+	formPaths     []placedFormPaths
 	outline       []Bookmark
 	image         *ImageSpec
 	imageDisplayW float64
@@ -48,6 +49,22 @@ type placedImage struct {
 	spec   ImageSpec
 	matrix [6]float64
 	form   bool
+}
+
+type placedFormPaths struct {
+	page   int
+	matrix [6]float64
+	paths  []Path
+}
+
+func formPathsInPageRange(forms []placedFormPaths, pages int) []placedFormPaths {
+	kept := make([]placedFormPaths, 0, len(forms))
+	for _, f := range forms {
+		if f.page >= 1 && f.page <= pages {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }
 
 func imagesInPageRange(images []placedImage, pages int) []placedImage {
@@ -99,6 +116,21 @@ func WithPaths(page int, paths ...Path) Option {
 			c.paths = make(map[int][]Path)
 		}
 		c.paths[page] = append(c.paths[page], paths...)
+	}
+}
+
+// WithFormPaths draws paths on the given 1-based page inside a Form XObject
+// placed with the supplied "a b c d e f cm" matrix, including negative scales
+// such as [0.24 0 0 -0.24 0 850.08] that producers use for flipped artwork. The
+// form's /BBox covers the paths in form space. Repeated calls for the same
+// page add one form each; pages outside 1..Build's page count are ignored.
+func WithFormPaths(page int, matrix [6]float64, paths ...Path) Option {
+	return func(c *config) {
+		c.formPaths = append(c.formPaths, placedFormPaths{
+			page:   page,
+			matrix: matrix,
+			paths:  paths,
+		})
 	}
 }
 
@@ -317,6 +349,7 @@ func Build(pages int, opts ...Option) []byte {
 		opt(&cfg)
 	}
 	cfg.images = imagesInPageRange(cfg.images, pages)
+	cfg.formPaths = formPathsInPageRange(cfg.formPaths, pages)
 
 	const (
 		catalog   = 1
@@ -376,6 +409,21 @@ func Build(pages int, opts ...Option) []byte {
 		placed[i] = p
 	}
 
+	type placedForm struct {
+		placedFormPaths
+		formObj int
+		name    string
+	}
+	forms := make([]placedForm, len(cfg.formPaths))
+	for i, fp := range cfg.formPaths {
+		forms[i] = placedForm{
+			placedFormPaths: fp,
+			formObj:         nextObj,
+			name:            fmt.Sprintf("Fp%d", i+1),
+		}
+		nextObj++
+	}
+
 	outlinesNum := 0
 	if len(cfg.outline) > 0 {
 		outlinesNum = nextObj
@@ -423,38 +471,41 @@ func Build(pages int, opts ...Option) []byte {
 			if p.page != i+1 {
 				continue
 			}
-			m := p.matrix
-			stream += fmt.Sprintf("\nq %s %s %s %s %s %s cm /%s Do Q\n",
-				fmtNum(m[0]), fmtNum(m[1]), fmtNum(m[2]),
-				fmtNum(m[3]), fmtNum(m[4]), fmtNum(m[5]), p.name)
+			stream += fmt.Sprintf("\nq %s /%s Do Q\n", matrixOp(p.matrix), p.name)
+		}
+		for _, f := range forms {
+			if f.page != i+1 {
+				continue
+			}
+			stream += fmt.Sprintf("\nq %s /%s Do Q\n", matrixOp(f.matrix), f.name)
 		}
 		resources := fmt.Sprintf("/Font << /F1 %d 0 R", font)
 		if monoPages[i] {
 			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
 		}
 		resources += " >>"
-		if len(placed) == 0 {
-			if hasLegacyImage {
-				resources += fmt.Sprintf(" /XObject << /Im1 %d 0 R >>", legacyImageObj)
+		var xobjects []string
+		if hasLegacyImage {
+			xobjects = append(xobjects, fmt.Sprintf("/Im1 %d 0 R", legacyImageObj))
+		}
+		for _, p := range placed {
+			if p.page != i+1 {
+				continue
 			}
-		} else {
-			var xobjects []string
-			if hasLegacyImage {
-				xobjects = append(xobjects, fmt.Sprintf("/Im1 %d 0 R", legacyImageObj))
+			ref := p.imageObj
+			if p.form {
+				ref = p.formObj
 			}
-			for _, p := range placed {
-				if p.page != i+1 {
-					continue
-				}
-				ref := p.imageObj
-				if p.form {
-					ref = p.formObj
-				}
-				xobjects = append(xobjects, fmt.Sprintf("/%s %d 0 R", p.name, ref))
+			xobjects = append(xobjects, fmt.Sprintf("/%s %d 0 R", p.name, ref))
+		}
+		for _, f := range forms {
+			if f.page != i+1 {
+				continue
 			}
-			if len(xobjects) > 0 {
-				resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
-			}
+			xobjects = append(xobjects, fmt.Sprintf("/%s %d 0 R", f.name, f.formObj))
+		}
+		if len(xobjects) > 0 {
+			resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
 		}
 		extra := ""
 		if cfg.cropBox != nil {
@@ -487,6 +538,9 @@ func Build(pages int, opts ...Option) []byte {
 		if p.form {
 			objects[p.formObj] = formObject(p.imageObj)
 		}
+	}
+	for _, f := range forms {
+		objects[f.formObj] = formPathsObject(f.paths)
 	}
 
 	if len(cfg.outline) > 0 {
@@ -570,6 +624,20 @@ func formObject(imageObj int) string {
 	)
 }
 
+func formPathsObject(paths []Path) string {
+	content := pathsContent(paths)
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Form /FormType 1 /BBox %s /Resources << >> /Length %d >>\nstream\n%s\nendstream",
+		pathsBBox(paths), len(content), content,
+	)
+}
+
+func matrixOp(m [6]float64) string {
+	return fmt.Sprintf("%s %s %s %s %s %s cm",
+		fmtNum(m[0]), fmtNum(m[1]), fmtNum(m[2]),
+		fmtNum(m[3]), fmtNum(m[4]), fmtNum(m[5]))
+}
+
 func contentStream(lines []Line) string {
 	var b strings.Builder
 	for _, l := range lines {
@@ -596,6 +664,96 @@ func pathsContent(paths []Path) string {
 		b.WriteString(pathContent(p))
 	}
 	return b.String()
+}
+
+type pathBox struct {
+	minX, minY, maxX, maxY float64
+	set                    bool
+}
+
+func (b *pathBox) addPoint(x, y float64) {
+	x, y = cleanNum(x), cleanNum(y)
+	if !b.set {
+		b.minX, b.maxX = x, x
+		b.minY, b.maxY = y, y
+		b.set = true
+		return
+	}
+	b.minX = math.Min(b.minX, x)
+	b.maxX = math.Max(b.maxX, x)
+	b.minY = math.Min(b.minY, y)
+	b.maxY = math.Max(b.maxY, y)
+}
+
+func (b *pathBox) union(other pathBox) {
+	if !other.set {
+		return
+	}
+	if !b.set {
+		*b = other
+		return
+	}
+	b.minX = math.Min(b.minX, other.minX)
+	b.maxX = math.Max(b.maxX, other.maxX)
+	b.minY = math.Min(b.minY, other.minY)
+	b.maxY = math.Max(b.maxY, other.maxY)
+}
+
+// pathStyleBox returns the bounding box of one path's geometry, expanded by
+// its stroke width when stroked. PDFium expands stroked path bounds by the full
+// line width, so matching that keeps the form's /BBox and reported bounds
+// consistent without clipping joins.
+func pathStyleBox(p Path) pathBox {
+	var b pathBox
+	for _, op := range p.Ops {
+		switch op.Op {
+		case "m", "l":
+			if len(op.Args) >= 2 {
+				b.addPoint(op.Args[0], op.Args[1])
+			}
+		case "c":
+			if len(op.Args) >= 6 {
+				for i := 0; i+1 < 6; i += 2 {
+					b.addPoint(op.Args[i], op.Args[i+1])
+				}
+			}
+		case "re":
+			if len(op.Args) >= 4 {
+				x, y := cleanNum(op.Args[0]), cleanNum(op.Args[1])
+				w, h := cleanNum(op.Args[2]), cleanNum(op.Args[3])
+				b.addPoint(x, y)
+				b.addPoint(x+w, y+h)
+			}
+		}
+	}
+	if b.set && p.Stroke {
+		width := p.LineWidth
+		if width <= 0 {
+			width = 1
+		}
+		b.minX -= width
+		b.minY -= width
+		b.maxX += width
+		b.maxY += width
+	}
+	return b
+}
+
+func pathsBounds(paths []Path) pathBox {
+	var total pathBox
+	for _, p := range paths {
+		total.union(pathStyleBox(p))
+	}
+	return total
+}
+
+func pathsBBox(paths []Path) string {
+	b := pathsBounds(paths)
+	if !b.set {
+		return "[0 0 1 1]"
+	}
+	return fmt.Sprintf("[%s %s %s %s]",
+		fmtNum(b.minX), fmtNum(b.minY), fmtNum(b.maxX), fmtNum(b.maxY))
 }
 
 func pathContent(p Path) string {
@@ -662,10 +820,14 @@ func writePathOp(b *strings.Builder, op PathOp) {
 // (NaN and ±Inf) are written as "0" so bad matrix or path values cannot produce
 // invalid PDF tokens.
 func fmtNum(v float64) string {
+	return strconv.FormatFloat(cleanNum(v), 'f', -1, 64)
+}
+
+func cleanNum(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return "0"
+		return 0
 	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
+	return v
 }
 
 func linesUseMono(lines []Line) bool {
