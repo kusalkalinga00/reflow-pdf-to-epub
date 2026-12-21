@@ -15,8 +15,10 @@
 // FlateImage, FlateGrayImage and IndexedImage build the supported encodings;
 // WithImageAt places one on any page with an "a b c d e f cm" matrix (a
 // negative d flips it vertically), and WithFormImage draws it through a Form
-// XObject with its own resources and bounding box. WithRules, WithOutline and
-// WithMediaBox work as before.
+// XObject with its own resources and bounding box. WithFormPaths draws paths
+// inside a Form XObject placed with its own matrix. WithRules, WithOutline and
+// WithMediaBox work as before; WithCropBox and WithRotate set a page's crop box
+// and rotation.
 package testpdf
 
 import (
