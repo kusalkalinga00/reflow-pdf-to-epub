@@ -1186,10 +1186,10 @@ func TestWithFormImageWrapsImageInFormXObject(t *testing.T) {
 	}
 }
 
-// TestExistingOptionOutputBytesUnchanged pins the exact bytes produced by the
-// options that predate monospace lines, paths and placed images. Later tasks
-// rely on testpdf being deterministic, and the claims in the package docs are
-// about the file as a whole, not just its rendered text.
+// TestExistingOptionOutputBytesUnchanged pins the exact bytes of every
+// pre-existing option. Later tasks rely on testpdf being deterministic, and
+// the claims in the package docs are about the file as a whole, not just its
+// rendered text.
 func TestExistingOptionOutputBytesUnchanged(t *testing.T) {
 	cases := []struct {
 		name string
