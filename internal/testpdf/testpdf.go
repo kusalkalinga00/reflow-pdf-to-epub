@@ -729,7 +729,7 @@ func pathStyleBox(p Path) pathBox {
 		}
 	}
 	if b.set && p.Stroke {
-		width := p.LineWidth
+		width := cleanNum(p.LineWidth)
 		if width <= 0 {
 			width = 1
 		}

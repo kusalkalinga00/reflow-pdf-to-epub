@@ -918,6 +918,12 @@ func TestNonFiniteNumbersBecomeZero(t *testing.T) {
 			testpdf.JPEGImage([]byte("x"), 1, 1),
 			[6]float64{math.NaN(), 0, 0, 50, 100, 300},
 		),
+		testpdf.WithFormPaths(1, [6]float64{1, 0, 0, 1, 0, 0}, testpdf.Path{
+			Ops:       []testpdf.PathOp{{Op: "re", Args: []float64{10, 20, 30, 40}}},
+			Stroke:    true,
+			StrokeRGB: [3]float64{0, 0, 0},
+			LineWidth: math.NaN(),
+		}),
 	)
 
 	for _, bad := range []string{"NaN", "+Inf", "-Inf"} {
@@ -925,7 +931,7 @@ func TestNonFiniteNumbersBecomeZero(t *testing.T) {
 			t.Errorf("PDF contains invalid numeric token %q", bad)
 		}
 	}
-	for _, want := range []string{"0 w\n", "0 0 0 rg\n", "0 0 m\n0 100 l\n", "0 0 0 50 100 300 cm"} {
+	for _, want := range []string{"0 w\n", "0 0 0 rg\n", "0 0 m\n0 100 l\n", "0 0 0 50 100 300 cm", "/BBox [9 19 41 61] "} {
 		if !bytes.Contains(pdf, []byte(want)) {
 			t.Errorf("content stream is missing %q", want)
 		}
