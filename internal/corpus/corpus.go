@@ -193,10 +193,12 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 
 	if c.NoExpectation {
 		res.NoExpectation = true
-		res.Pass = len(text) > 0
-		if !res.Pass {
-			res.Failure = "no text was recovered"
+		problems := structuralProblems(c, epub)
+		if len(text) == 0 {
+			problems = append([]string{"no text was recovered"}, problems...)
 		}
+		res.Pass = len(problems) == 0
+		res.Failure = strings.Join(problems, "; ")
 		return res
 	}
 
@@ -207,8 +209,11 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 
 	// Another extractor's output is a measurement, not a specification: it
 	// keeps the page furniture we remove, so the thresholds do not apply.
+	// Structural expectations still do.
 	if c.Reference {
-		res.Pass = true
+		problems := structuralProblems(c, epub)
+		res.Pass = len(problems) == 0
+		res.Failure = strings.Join(problems, "; ")
 		return res
 	}
 
@@ -233,15 +238,7 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 	if len(c.WantChapters) > 0 && !equalStrings(res.ChapterTitles, c.WantChapters) {
 		problems = append(problems, fmt.Sprintf("chapters = %v, want %v", res.ChapterTitles, c.WantChapters))
 	}
-	if c.WantFigures != nil && res.Figures != *c.WantFigures {
-		problems = append(problems, fmt.Sprintf("figures = %d, want %d", res.Figures, *c.WantFigures))
-	}
-	if c.MaxFigures != nil && res.Figures > *c.MaxFigures {
-		problems = append(problems, fmt.Sprintf("figures = %d, want <= %d", res.Figures, *c.MaxFigures))
-	}
-	if c.WantCover && !epub.Cover {
-		problems = append(problems, "cover-image missing from package.opf")
-	}
+	problems = append(problems, structuralProblems(c, epub)...)
 
 	if len(problems) > 0 {
 		problems = append(problems, fmt.Sprintf("text = %q", excerpt(text, 200)))
@@ -249,6 +246,23 @@ func runCase(converter *convert.Converter, c Case) (res Result) {
 	res.Pass = len(problems) == 0
 	res.Failure = strings.Join(problems, "; ")
 	return res
+}
+
+// structuralProblems checks the expectations that depend only on the EPUB's
+// structure, not on its text. Every non-error path runs them, including
+// diagnostic and reference cases.
+func structuralProblems(c Case, epub epubLayout) []string {
+	var problems []string
+	if c.WantFigures != nil && epub.Figures != *c.WantFigures {
+		problems = append(problems, fmt.Sprintf("figures = %d, want %d", epub.Figures, *c.WantFigures))
+	}
+	if c.MaxFigures != nil && epub.Figures > *c.MaxFigures {
+		problems = append(problems, fmt.Sprintf("figures = %d, want <= %d", epub.Figures, *c.MaxFigures))
+	}
+	if c.WantCover && !epub.Cover {
+		problems = append(problems, "cover-image missing from package.opf")
+	}
+	return problems
 }
 
 // epubLayout is what the corpus checks about the produced archive beyond its

@@ -402,3 +402,56 @@ func writeCaseFiles(t *testing.T, dir, name, expect string) {
 		write(name+".expect.json", expect)
 	}
 }
+
+func TestStructuralExpectationsApplyToReferenceAndNoExpectationCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		reference   bool
+		noExpect    bool
+		mutate      func(*corpus.Case)
+		wantFailure string
+	}{
+		{
+			name:      "reference case exceeds max figures",
+			reference: true,
+			mutate: func(c *corpus.Case) {
+				limit := 0
+				c.MaxFigures = &limit
+			},
+			wantFailure: "figures = 1, want <= 0",
+		},
+		{
+			name:     "no-expectation case misses want figures",
+			noExpect: true,
+			mutate: func(c *corpus.Case) {
+				want := 2
+				c.WantFigures = &want
+			},
+			wantFailure: "figures = 1, want 2",
+		},
+		{
+			name:      "reference case misses cover",
+			reference: true,
+			mutate: func(c *corpus.Case) {
+				c.WantCover = true
+			},
+			wantFailure: "cover-image missing from package.opf",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, "vector-figure")
+			c.Name = "structural"
+			c.Reference = tt.reference
+			c.NoExpectation = tt.noExpect
+			tt.mutate(&c)
+			r := corpus.Run([]corpus.Case{c})[0]
+			if r.Pass {
+				t.Fatalf("case passed despite structural expectation; failure=%q", r.Failure)
+			}
+			if !strings.Contains(r.Failure, tt.wantFailure) {
+				t.Errorf("failure = %q, want it to contain %q", r.Failure, tt.wantFailure)
+			}
+		})
+	}
+}
