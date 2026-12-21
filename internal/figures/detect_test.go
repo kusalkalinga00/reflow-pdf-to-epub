@@ -352,15 +352,143 @@ func tableDocument() idm.Document {
 		ruleG(1, rect(100, 300, 400, 301.5)),
 		ruleG(1, rect(100, 280, 400, 281.5)),
 		ruleG(1, rect(100, 260, 400, 261.5)),
-		pathG(1, rect(110, 255, 180, 305)),
-		pathG(1, rect(210, 255, 280, 305)),
-		pathG(1, rect(310, 255, 380, 305)),
 	)
+	// Three differently filled header cells pass the drawn-complexity guard,
+	// so only the table rule-span guard rejects this cluster.
+	for i, fill := range [][3]uint8{{100, 150, 200}, {80, 160, 90}, {220, 80, 60}} {
+		cell := pathG(1, rect(110+float64(i)*100, 255, 180+float64(i)*100, 305))
+		cell.Fill = fill
+		doc.Graphics = append(doc.Graphics, cell)
+	}
 	blocks := bodyRun(1, 650, 4)
 	blocks = append(blocks,
 		lineBlock(1, "Table 1.1 The pretraining dataset", 110, 240, 245, 5.5),
 	)
 	doc.Blocks = blocks
+	return doc
+}
+
+func overlappingCoverDocument() idm.Document {
+	page := testPage(1)
+	page.TextCoverage = 0.02
+	doc := idm.Document{Pages: []idm.Page{page}}
+	// Exact union 0.565 of the page, bbox union 0.665, sum 0.70: only the
+	// exact union stays below the 0.60 cover threshold.
+	a := pathG(1, rect(0, 0, 531*0.50, 666*0.70))
+	a.Fill = [3]uint8{100, 150, 200}
+	b := pathG(1, rect(531*0.20, 666*0.25, 531*0.70, 666*0.95))
+	b.Fill = [3]uint8{200, 80, 60}
+	doc.Graphics = append(doc.Graphics, a, b)
+	return doc
+}
+
+func whiteCoverDocument() idm.Document {
+	page := testPage(1)
+	page.TextCoverage = 0.02
+	doc := idm.Document{Pages: []idm.Page{page}}
+	white := pathG(1, rect(0, 0, 531, 666))
+	white.Fill = [3]uint8{255, 255, 255}
+	doc.Graphics = append(doc.Graphics, white)
+	return doc
+}
+
+func captionInsideClusterDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	for i, fill := range [][3]uint8{{100, 150, 200}, {80, 160, 90}, {220, 80, 60}} {
+		p := curvedG(1, rect(100+float64(i)*64, 200, 160+float64(i)*64, 300), fill)
+		doc.Graphics = append(doc.Graphics, p)
+	}
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 6.7 Caption inside cluster", 120, 240, 246, 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func frameFilterDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	bg := pathG(1, rect(0, 0, 531, 666))
+	bg.Segments = 4
+	bg.Fill = [3]uint8{240, 235, 210}
+	doc.Graphics = append(doc.Graphics,
+		bg,
+		curvedG(1, rect(150, 250, 190, 290), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(194, 250, 234, 290), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(238, 250, 270, 290), [3]uint8{40, 160, 90}),
+	)
+	return doc
+}
+
+func ruleConnectorDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 130, 230), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(104, 204, 134, 234), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(160, 200, 190, 230), [3]uint8{40, 160, 90}),
+		ruleG(1, rect(137, 200, 157, 201.5)),
+	)
+	return doc
+}
+
+func speckRejectedDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	speck := pathG(1, rect(207, 200, 208.5, 201.5)) // 2.25 pt², below the 4 pt² floor
+	speck.Fill = [3]uint8{40, 160, 90}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 150, 260), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(154, 200, 204, 260), [3]uint8{200, 80, 60}),
+		speck,
+	)
+	return doc
+}
+
+func smallComplexDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 122, 225), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(126, 200, 148, 225), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(152, 200, 170, 225), [3]uint8{40, 160, 90}),
+	)
+	return doc
+}
+
+func sameFillPathsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		pathG(1, rect(100, 200, 140, 240)),
+		pathG(1, rect(144, 200, 184, 240)),
+		pathG(1, rect(188, 200, 228, 240)),
+	)
+	return doc
+}
+
+func sidebarWithLogoDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	outer := pathG(1, rect(100, 300, 350, 400))
+	outer.Fill = [3]uint8{247, 245, 232}
+	inner := pathG(1, rect(105, 305, 345, 395))
+	inner.Fill = [3]uint8{230, 228, 215}
+	logo := imageG(1, rect(110, 305, 270, 395)) // 14,400 pt² > 40% of panel
+	doc.Graphics = append(doc.Graphics, outer, inner, logo)
+	doc.Blocks = append(doc.Blocks,
+		labelLine(1, "Sidebar", 200, 350, testBody),
+	)
+	return doc
+}
+
+func twoBodyLinesDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 160, 300), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(164, 200, 224, 300), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(228, 200, 300, 300), [3]uint8{40, 160, 90}),
+	)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "Docker made containers easy for everyone to use", rect(110, 250, 290, 258), testBody),
+		para(1, "Kubernetes orchestrated many containers across the cluster", rect(110, 235, 290, 243), testBody),
+	)
 	return doc
 }
 
@@ -710,6 +838,16 @@ func detectCases() []detectCase {
 					t.Fatalf("Caption = %v, want [4]", r.Caption)
 				}
 			}),
+		detectingCase("caption line inside cluster bbox is never a label", captionInsideClusterDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none (caption excluded)", r.Labels)
+				}
+			}),
 		detectingCase("below caption gap 21.2pt (p28-like) anchored", func() idm.Document {
 			return belowCaptionDocument(21.2, "Figure 1.3 Pretraining corpus pipeline", 5.5)
 		}, func(t *testing.T, doc idm.Document, regions []Region) {
@@ -846,7 +984,43 @@ func detectCases() []detectCase {
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
 			}),
-		detectingCase("Table caption and ruled table cluster rejected", tableDocument,
+		detectingCase("Table caption and colored-header ruled table rejected", tableDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("page frame background is ignored, inner figure detected", frameFilterDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(148, 248, 272, 292)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("rule connector merges two clusters into one region", ruleConnectorDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(98, 198, 192, 236)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("sub-4pt speck does not complete path complexity", speckRejectedDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("complex cluster below 2500pt region rejected", smallComplexDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("three same-fill uncurved paths lack complexity", sameFillPathsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("sidebar panel with embedded logo rejected by rect guard", sidebarWithLogoDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("slide text card with two body lines rejected by D2", twoBodyLinesDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
 			}),
@@ -959,6 +1133,14 @@ func detectCases() []detectCase {
 				if len(r.Images) != 0 || r.Caption != nil {
 					t.Fatalf("unexpected images/caption: %+v", r)
 				}
+			}),
+		detectingCase("overlapping non-white rects use exact cover union", overlappingCoverDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("white-fill-only page is not a cover", whiteCoverDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
 			}),
 		detectingCase("invoice page 2-like white rects are not a cover", coverInvoiceP2Document,
 			func(t *testing.T, doc idm.Document, regions []Region) {
