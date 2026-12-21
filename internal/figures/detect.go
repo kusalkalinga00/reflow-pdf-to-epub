@@ -546,10 +546,12 @@ func topLevelPathCount(paths []clusterElem) int {
 }
 
 // rectBoxGuard reports a sidebar, listing bar or slide text card: at most two
-// top-level non-image drawn paths with no curve. Paths nested in another path
-// (a badge or outline drawn inside the card rectangle) belong to the same box;
-// an embedded logo image does not exempt the panel.
-func (c *graphicCluster) rectBoxGuard() bool {
+// non-image drawn paths with no curve. Paths nested in another path are
+// collapsed into their enclosing box only when the cluster contains a body
+// line (>= 0.9x body, >= 5 words), so text cards stay rejected while nested
+// diagram boxes with short labels still count individually (v3.1). An
+// embedded logo image does not exempt the panel.
+func (c *graphicCluster) rectBoxGuard(labels map[int]float64, doc idm.Document, body float64) bool {
 	paths := c.nonRulePaths()
 	if len(paths) == 0 {
 		return false
@@ -559,8 +561,22 @@ func (c *graphicCluster) rectBoxGuard() bool {
 			return false
 		}
 	}
-	top := topLevelPathCount(paths)
-	return top >= 1 && top <= 2
+	hasBodyLine := false
+	if body > 0 {
+		for idx := range labels {
+			b := doc.Blocks[idx]
+			if b.FontSize >= bodyBoundaryFontFactor*body &&
+				len(strings.Fields(b.Text)) >= uncaptionedBodyMinWords {
+				hasBodyLine = true
+				break
+			}
+		}
+	}
+	count := len(paths)
+	if hasBodyLine {
+		count = topLevelPathCount(paths)
+	}
+	return count >= 1 && count <= 2
 }
 
 // clusterLooksLikeBox reports a plain uncurved rectangle panel; NOTE boxes,
@@ -1271,7 +1287,7 @@ func acceptUncaptioned(c *graphicCluster, pageBox idm.Rect, labels map[int]float
 		}
 	}
 
-	if c.rectBoxGuard() {
+	if c.rectBoxGuard(labels, doc, body) {
 		return false
 	}
 	if body > 0 && maxFont >= chapterTitleFontFactor*body {

@@ -581,6 +581,22 @@ func sidebarWithLogoDocument() idm.Document {
 	return doc
 }
 
+func p7LikeDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	outer := pathG(1, rect(100, 200, 400, 350))
+	outer.Fill = [3]uint8{13, 80, 87}
+	middle := pathG(1, rect(120, 220, 380, 330))
+	middle.Fill = [3]uint8{0, 0, 0}
+	inner := pathG(1, rect(140, 240, 360, 310))
+	inner.Fill = [3]uint8{13, 80, 87}
+	doc.Graphics = append(doc.Graphics, outer, middle, inner)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "Shared Environment", rect(160, 270, 300, 280), testBody),
+		para(1, "CODE <>", rect(160, 290, 240, 300), testBody),
+	)
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1299,6 +1315,13 @@ func detectCases() []detectCase {
 		detectingCase("small non-dominant image with two paths rejected", smallImageNotDominantDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("nested diagram boxes with short labels stay a region", p7LikeDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if len(r.Labels) != 2 {
+					t.Fatalf("Labels = %v, want 2 short labels", r.Labels)
+				}
 			}),
 		detectingCase("slide text card with nested badge paths rejected by rect guard", textCardDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
