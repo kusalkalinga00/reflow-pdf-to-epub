@@ -753,3 +753,83 @@ func TestGroupCodeOrdersContiguousChunkByGeometry(t *testing.T) {
 		t.Errorf("contiguous code order = %q, want %q", code[0].Text, want)
 	}
 }
+
+func TestAnnotationClusterJoinsShortLastLineByPitch(t *testing.T) {
+	blocks := annCodeFixture(1)
+	// The last line has no ascenders or descenders, so its glyph box is
+	// short and the bbox gap (5.5pt) is over the gap limit, while the
+	// bottom-edge pitch (9.5pt) is an ordinary wrapped-line pitch.
+	blocks = append(blocks,
+		annSizedNote("Counts the workers to", 1, 350, 590, 450, 598, 9.0, 9.0),
+		annSizedNote("use.", 1, 350, 580.5, 368, 584.5, 9.0, 9.0),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("annotations = %+v, want one wrapped note", code)
+	}
+	if got, want := code[0].Annotations[0].Text, "Counts the workers to use."; got != want {
+		t.Errorf("note text = %q, want %q", got, want)
+	}
+}
+
+// rotatedMono is a mono tick label drawn vertically: taller than wide.
+func rotatedMono(text string, pageNo int, x0, y0, height float64) idm.Block {
+	return idm.Block{
+		Kind:       idm.KindParagraph,
+		Text:       text,
+		Page:       pageNo,
+		BBox:       idm.Rect{X0: x0, Y0: y0, X1: x0 + 5, Y1: y0 + height},
+		Confidence: 1,
+		FontSize:   height,
+		Mono:       true,
+	}
+}
+
+func TestAnnotationLeftMarginIgnoresFigureTickLabels(t *testing.T) {
+	blocks := annBodyLines(1)
+	// A chart drawn as text: rotated word ticks over single-digit ticks,
+	// with two axis labels in the left margin. None of it is a listing.
+	words := []string{`"red"`, `"green"`, `"blue"`, `"cyan"`, `"gray"`}
+	for i, w := range words {
+		x := 170 + 35*float64(i)
+		blocks = append(blocks,
+			rotatedMono(w, 1, x, 500, 30),
+			idm.Block{
+				Kind:       idm.KindParagraph,
+				Text:       string(rune('0' + i)),
+				Page:       1,
+				BBox:       idm.Rect{X0: x, Y0: 486, X1: x + 3, Y1: 491},
+				Confidence: 1,
+				FontSize:   5,
+				EmSize:     8,
+				Mono:       true,
+			},
+		)
+	}
+	blocks = append(blocks,
+		annSizedNote("Colours:", 1, 68, 506, 110, 513, 5.6, 8),
+		annSizedNote("Slot number:", 1, 68, 484, 120, 491, 5.6, 8),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	for _, c := range annCodeBlocks(out.Blocks) {
+		if len(c.Annotations) != 0 {
+			t.Fatalf("figure axis labels taken as annotations: %+v", c.Annotations)
+		}
+	}
+	var kept int
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindParagraph && (b.Text == "Colours:" || b.Text == "Slot number:") {
+			kept++
+		}
+	}
+	if kept != 2 {
+		t.Errorf("kept axis labels = %d, want both in flow", kept)
+	}
+}

@@ -27,6 +27,10 @@ const (
 	// annotationClusterGapFraction is the largest vertical gap between two
 	// lines of one annotation cluster, as a fraction of the line's em size.
 	annotationClusterGapFraction = 0.47
+	// annotationClusterPitchFraction is the largest bottom-edge pitch between
+	// two wrapped note lines, as a fraction of their size. It keeps a short
+	// last line with a small glyph box (such as "use.") in its note.
+	annotationClusterPitchFraction = 1.25
 	// annotationClusterEdge is the tolerance for two note lines sharing a
 	// left or right edge.
 	annotationClusterEdge = 3.0
@@ -386,11 +390,16 @@ func clusterPassesTie(cluster annotationCluster, blocks []idm.Block, run *prepar
 
 // clusterLeftMargin reports whether the whole cluster sits in the left margin
 // beside code lines it overlaps vertically: its right edge is at least two
-// body line heights left of the leftmost overlapped code line.
+// body line heights left of the leftmost overlapped code line. Only
+// horizontal lines of two or more characters count, so axis labels beside
+// a figure's rotated tick labels or single-digit ticks are not notes.
 func clusterLeftMargin(cluster annotationCluster, blocks []idm.Block, run *preparedRun, body float64) bool {
 	minCodeX0 := math.Inf(1)
 	overlaps := false
 	for _, li := range run.lines {
+		if !horizontalCodeLine(blocks[li]) {
+			continue
+		}
 		line := blocks[li].BBox
 		if cluster.bbox.Y0 < line.Y1 && line.Y0 < cluster.bbox.Y1 {
 			overlaps = true
@@ -400,6 +409,15 @@ func clusterLeftMargin(cluster annotationCluster, blocks []idm.Block, run *prepa
 		}
 	}
 	return overlaps && cluster.bbox.X1 <= minCodeX0-annotationMarginBody*body
+}
+
+// horizontalCodeLine reports whether b reads like a line of code: at least
+// two non-space characters laid out wider than tall.
+func horizontalCodeLine(b idm.Block) bool {
+	if len([]rune(strings.Join(strings.Fields(b.Text), ""))) < 2 {
+		return false
+	}
+	return b.BBox.Width() >= b.BBox.Height()
 }
 
 // buildAnnotationCluster builds one cluster from its top-down block indexes.
@@ -717,7 +735,7 @@ func clusterAnnotations(blocks []idm.Block, ids []int) [][]int {
 		for k, cluster := range clusters {
 			last := blocks[cluster[len(cluster)-1]]
 			gap := last.BBox.Y0 - b.BBox.Y1
-			if gap > annotationClusterGapLimit(last, b) {
+			if !annotationLinesAdjacent(last, b) {
 				continue
 			}
 			if !annotationSharesEdge(last.BBox, b.BBox) {
@@ -757,15 +775,28 @@ func annotationBlockSizes(a, b idm.Block) (float64, float64) {
 	return sa, sb
 }
 
-// annotationClusterGapLimit is the largest vertical gap allowed between two
-// lines of one annotation cluster.
-func annotationClusterGapLimit(a, b idm.Block) float64 {
+// annotationLinesAdjacent reports whether b, below a, is close enough to be
+// the next wrapped line of the same note: either the bbox gap is small, or
+// the bottom-edge pitch is a normal line pitch. The pitch test matters when
+// b has a short glyph box, which inflates the bbox gap.
+func annotationLinesAdjacent(a, b idm.Block) bool {
+	h := annotationClusterLineSize(a, b)
+	if a.BBox.Y0-b.BBox.Y1 <= annotationClusterGapFraction*h {
+		return true
+	}
+	pitch := a.BBox.Y0 - b.BBox.Y0
+	return pitch > 0 && pitch <= annotationClusterPitchFraction*h
+}
+
+// annotationClusterLineSize is the size used to scale the vertical spacing
+// tests between two note lines.
+func annotationClusterLineSize(a, b idm.Block) float64 {
 	sa, sb := annotationBlockSizes(a, b)
 	h := math.Max(sa, sb)
 	if h <= 0 {
 		h = math.Max(a.BBox.Height(), b.BBox.Height())
 	}
-	return annotationClusterGapFraction * h
+	return h
 }
 
 // annotationSharesEdge reports whether two note lines share a left or right
