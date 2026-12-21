@@ -32,21 +32,22 @@ type RegionRequest struct {
 	Page int      // 1-based
 	BBox idm.Rect // user space, unrotated (same space as Block.BBox / Graphic.BBox)
 	JPEG bool     // true: JPEG q85 (composited on white); false: PNG DefaultCompression
+	DPI  int      // render resolution; 0 means regionDPI (144)
 }
 
 // RenderRegions reopens the document (like RenderPages; password "" uses
 // e.opts.Password) and returns len(reqs) images aligned with reqs.
 //
-// Pages are rendered at 144 DPI, one full-page render per page that has
-// requests, cropped in Go and sequential; every bitmap is cleaned up. Mapping
-// uses pageBox = Page.Box (left, bottom, W, H), scale = 144/72, xl = x−left and
-// yl = y−bottom: for rotation r0 the pre-scale displayed corner is (xl, H−yl),
-// r90 is (yl, xl), r180 is (W−xl, yl), and r270 is (H−yl, W−xl). The pixel rect
-// is the floor/ceil of the scaled corners clamped to the bitmap, downscaled so
-// the long side is at most 1600 after cropping. Straight-alpha RGBA is
-// composited on white before JPEG (and PNG) encoding; images carry
-// MediaType image/png or image/jpeg, PixelWidth/PixelHeight set and
-// Upright false.
+// Pages are rendered sequentially, once per page and distinct requested DPI,
+// cropped in Go and every bitmap is cleaned up. Mapping uses pageBox =
+// Page.Box (left, bottom, W, H), scale = DPI/72, xl = x−left and yl = y−bottom:
+// for rotation r0 the pre-scale displayed corner is (xl, H−yl), r90 is
+// (yl, xl), r180 is (W−xl, yl), and r270 is (H−yl, W−xl). The pixel rect is
+// the floor/ceil of the scaled corners clamped to the bitmap, downscaled so
+// the long side is at most 1600 at 144 DPI (scaled proportionally for higher
+// DPIs) after cropping. Straight-alpha RGBA is composited on white before JPEG
+// (and PNG) encoding; images carry MediaType image/png or image/jpeg,
+// PixelWidth/PixelHeight set and Upright false.
 //
 // A bad page, degenerate bounding box or render failure produces a nil entry
 // at that position; the error is non-nil only when the document cannot be
@@ -109,9 +110,9 @@ func (e *PDFium) RenderRegions(ctx context.Context, src io.ReaderAt, size int64,
 	return out, nil
 }
 
-// renderRegionPage renders one page once and fills out at the given request
-// indexes. Any failure leaves those entries nil: a broken region must not
-// abort the rest of the book.
+// renderRegionPage renders one page once per distinct requested DPI and fills
+// out at the given request indexes. Any failure leaves those entries nil: a
+// broken region must not abort the rest of the book.
 func (e *PDFium) renderRegionPage(doc references.FPDF_DOCUMENT, pageNum int, indexes []int, reqs []RegionRequest, out []*idm.Image) {
 	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: pageNum - 1}}
 
@@ -124,35 +125,74 @@ func (e *PDFium) renderRegionPage(doc references.FPDF_DOCUMENT, pageNum int, ind
 		return
 	}
 
-	rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: regionDPI})
-	if err != nil {
-		return
-	}
-	defer rendered.Cleanup()
-
-	// PDFium renders straight-alpha RGBA; crop and composite it ourselves so
-	// transparent page areas become white instead of black.
-	img, ok := rendered.Result.RenderedImage.(*image.RGBA)
-	if !ok || img == nil {
-		return
-	}
-
+	byDPI := make(map[int][]int)
 	for _, idx := range indexes {
-		crop := cropRegion(img, box, rotation.PageRotation, reqs[idx].BBox)
-		if crop == nil {
+		dpi := normalizeDPI(reqs[idx].DPI)
+		byDPI[dpi] = append(byDPI[dpi], idx)
+	}
+	dpis := make([]int, 0, len(byDPI))
+	for dpi := range byDPI {
+		dpis = append(dpis, dpi)
+	}
+	sort.Ints(dpis)
+
+	for _, dpi := range dpis {
+		rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: dpi})
+		if err != nil {
 			continue
 		}
-		crop = downscaleToMax(crop, regionMaxSide)
-		if encoded, ok := encodeRegion(crop, reqs[idx].JPEG); ok {
-			out[idx] = encoded
+
+		// PDFium renders straight-alpha RGBA; crop and composite it ourselves so
+		// transparent page areas become white instead of black.
+		img, ok := rendered.Result.RenderedImage.(*image.RGBA)
+		if !ok || img == nil {
+			rendered.Cleanup()
+			continue
 		}
+
+		maxSide := maxSideForDPI(dpi)
+		for _, idx := range byDPI[dpi] {
+			crop := cropRegionAtDPI(img, box, rotation.PageRotation, reqs[idx].BBox, dpi)
+			if crop == nil {
+				continue
+			}
+			crop = downscaleToMax(crop, maxSide)
+			if encoded, ok := encodeRegion(crop, reqs[idx].JPEG); ok {
+				out[idx] = encoded
+			}
+		}
+		rendered.Cleanup()
 	}
+}
+
+// normalizeDPI maps an unset request DPI to regionDPI.
+func normalizeDPI(dpi int) int {
+	if dpi <= 0 {
+		return regionDPI
+	}
+	return dpi
+}
+
+// maxSideForDPI scales the region long-side cap proportionally for DPIs
+// above the base 144 DPI; the base cap applies at or below it.
+func maxSideForDPI(dpi int) int {
+	dpi = normalizeDPI(dpi)
+	if dpi <= regionDPI {
+		return regionMaxSide
+	}
+	return regionMaxSide * dpi / regionDPI
 }
 
 // cropRegion maps a user-space bbox through the page's box and rotation into
 // the rendered bitmap, composites the crop on white and returns it. It returns
-// nil for degenerate, off-page or empty pixel rects.
+// nil for degenerate, off-page or empty pixel rects. It is the 144 DPI form
+// kept for callers that render at the base resolution.
 func cropRegion(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect) *image.RGBA {
+	return cropRegionAtDPI(img, box, rotation, bbox, regionDPI)
+}
+
+// cropRegionAtDPI is cropRegion for a bitmap rendered at dpi.
+func cropRegionAtDPI(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, dpi int) *image.RGBA {
 	if !bbox.Valid() || bbox.Width() <= 0 || bbox.Height() <= 0 {
 		return nil
 	}
@@ -172,7 +212,7 @@ func cropRegion(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION
 		maxY = math.Max(maxY, dy)
 	}
 
-	scale := float64(regionDPI) / 72
+	scale := float64(normalizeDPI(dpi)) / 72
 	bounds := img.Bounds()
 	px0 := clampInt(int(math.Floor(minX*scale)), bounds.Min.X, bounds.Max.X)
 	py0 := clampInt(int(math.Floor(minY*scale)), bounds.Min.Y, bounds.Max.Y)

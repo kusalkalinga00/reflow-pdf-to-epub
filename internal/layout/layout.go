@@ -750,8 +750,11 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 		for blockIndex, b := range blocks {
 			// A table is content, and a figure repeats only when the same
 			// image does: matching either on empty text would turn every
-			// edge-band figure into a running header.
-			if b.Kind.IsFurniture() || b.Kind == idm.KindTable || b.BBox.Height() <= 0 {
+			// edge-band figure into a running header. Equations, contents
+			// entries and index entries are never furniture.
+			if b.Kind.IsFurniture() || b.Kind == idm.KindTable ||
+				b.Kind == idm.KindEquation || b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry ||
+				b.BBox.Height() <= 0 {
 				continue
 			}
 			key, ok := furnitureKeyFor(b)

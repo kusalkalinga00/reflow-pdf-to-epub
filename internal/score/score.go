@@ -66,18 +66,26 @@ type Signals struct {
 	// output too but have none of those fields, so they are not counted.
 	FigureRegions int `json:"figureRegions"`
 	// CaptionedFigures counts FigureRegions whose caption is non-empty.
-	CaptionedFigures int     `json:"captionedFigures"`
-	FiguresEmbedded  int     `json:"figuresEmbedded"`
-	ImagesSkipped    int     `json:"imagesSkipped"`
-	Links            int     `json:"links"`
-	LinkAnnotations  int     `json:"linkAnnotations"`
-	ExternalLinks    int     `json:"externalLinks"`
-	LinksSkipped     int     `json:"linksSkipped"`
-	MeanCoverage     float64 `json:"meanCoverage"`
-	CodeAsText       int     `json:"codeAsText"`
-	CodeBlocks       int     `json:"codeBlocks"`
-	SplitWords       int     `json:"splitWords"`
-	HeadingsAsText   int     `json:"headingsAsText"`
+	CaptionedFigures int `json:"captionedFigures"`
+	// Asides counts distinct aside IDs; Equations, TOCEntries and
+	// IndexEntries count blocks; CodeAnnotations counts annotation entries.
+	// These are informational signals only and never change the score.
+	Asides          int     `json:"asides"`
+	Equations       int     `json:"equations"`
+	TOCEntries      int     `json:"tocEntries"`
+	IndexEntries    int     `json:"indexEntries"`
+	CodeAnnotations int     `json:"codeAnnotations"`
+	FiguresEmbedded int     `json:"figuresEmbedded"`
+	ImagesSkipped   int     `json:"imagesSkipped"`
+	Links           int     `json:"links"`
+	LinkAnnotations int     `json:"linkAnnotations"`
+	ExternalLinks   int     `json:"externalLinks"`
+	LinksSkipped    int     `json:"linksSkipped"`
+	MeanCoverage    float64 `json:"meanCoverage"`
+	CodeAsText      int     `json:"codeAsText"`
+	CodeBlocks      int     `json:"codeBlocks"`
+	SplitWords      int     `json:"splitWords"`
+	HeadingsAsText  int     `json:"headingsAsText"`
 }
 
 // Report is the verdict for one conversion.
@@ -363,6 +371,25 @@ func gather(doc idm.Document, paras []render.Paragraph, chapters []string) Signa
 			s.CaptionedFigures++
 		}
 	}
+
+	asideIDs := make(map[string]bool)
+	for _, b := range doc.Body() {
+		if b.Aside != nil {
+			asideIDs[b.Aside.ID] = true
+		}
+		switch b.Kind {
+		case idm.KindEquation:
+			s.Equations++
+		case idm.KindTOCEntry:
+			s.TOCEntries++
+		case idm.KindIndexEntry:
+			s.IndexEntries++
+		}
+		if b.Kind == idm.KindCode {
+			s.CodeAnnotations += len(b.Annotations)
+		}
+	}
+	s.Asides = len(asideIDs)
 
 	for _, title := range chapters {
 		if isGenericTitle(title) {

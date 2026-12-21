@@ -116,6 +116,53 @@ figure.page {
 figure.page img {
   width: 100%;
 }
+figure.equation {
+  margin: 1em 0;
+  text-align: center;
+}
+figure.equation img {
+  max-width: 100%;
+  height: auto;
+}
+aside.note, aside.exercise, aside.sidebar, aside.summary {
+  margin: 1em 0;
+  padding: 0.5em 0.75em;
+  border-left: 3px solid #ccc;
+}
+.aside-title {
+  font-weight: bold;
+  margin: 0 0 0.4em;
+}
+ol.toc, ul.index {
+  list-style: none;
+  padding-left: 0;
+}
+li.toc-depth-0, li.index-depth-0 {
+  padding-left: 0;
+}
+li.toc-depth-1, li.index-depth-1 {
+  padding-left: 1em;
+}
+li.toc-depth-2, li.index-depth-2 {
+  padding-left: 2em;
+}
+li.toc-depth-3, li.index-depth-3 {
+  padding-left: 3em;
+}
+.toc-page-number {
+  float: right;
+}
+aside.listing-annotations {
+  margin: 0.25em 0 1em;
+  padding: 0.25em 0.75em;
+  border-left: 2px solid #bbb;
+  font-size: 0.85em;
+}
+aside.listing-annotations ol {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
 `
 
 // Book is everything the writer needs. The zero value is invalid: a book needs

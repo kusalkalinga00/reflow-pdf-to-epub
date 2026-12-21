@@ -33,6 +33,14 @@ type Paragraph struct {
 	// Spans carry inline styling, when the source had any. They concatenate
 	// to Text exactly, or they are nil.
 	Spans []idm.Span
+	// Aside is the aside membership metadata, copied from the block.
+	Aside *idm.Aside
+	// TOC and Index carry the structured entry for printed contents and index
+	// entries.
+	TOC   *idm.TOCEntry
+	Index *idm.IndexEntry
+	// Annotations are the margin notes attached to a code listing.
+	Annotations []idm.CodeAnnotation
 }
 
 // GroupParagraphs merges line blocks into paragraphs and classifies headings.
@@ -59,11 +67,13 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			// Code is already verbatim: keep its indentation and line breaks
 			// exactly as layout grouped them, and never merge it into prose.
 			out = append(out, Paragraph{
-				Kind:     idm.KindCode,
-				Text:     b.Text,
-				Page:     b.Page,
-				Box:      b.BBox,
-				FontSize: b.FontSize,
+				Kind:        idm.KindCode,
+				Text:        b.Text,
+				Page:        b.Page,
+				Box:         b.BBox,
+				FontSize:    b.FontSize,
+				Aside:       b.Aside,
+				Annotations: b.Annotations,
 			})
 			continue
 		}
@@ -71,6 +81,15 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			out = append(out, Paragraph{
 				Kind: idm.KindFigure, Text: b.Text, Alt: b.Alt, Cover: b.Cover,
 				Page: b.Page, Box: b.BBox, Image: b.Image, Spans: b.Spans,
+				Aside: b.Aside,
+			})
+			continue
+		}
+		if b.Kind == idm.KindEquation && b.Image != nil {
+			out = append(out, Paragraph{
+				Kind: idm.KindEquation, Text: b.Text, Alt: b.Alt,
+				Page: b.Page, Box: b.BBox, FontSize: b.FontSize,
+				Image: b.Image, Spans: b.Spans, Aside: b.Aside,
 			})
 			continue
 		}
@@ -78,6 +97,22 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		if b.Kind == idm.KindTable && b.Table != nil {
 			out = append(out, Paragraph{
 				Kind: idm.KindTable, Page: b.Page, Box: b.BBox, Table: b.Table,
+				Aside: b.Aside,
+			})
+			continue
+		}
+
+		// Printed contents and index entries are complete standalone rows:
+		// they never merge with a neighbour and are never heading-classified.
+		// Text is kept byte-for-byte so copied Spans still reconstruct it.
+		if b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry {
+			if strings.TrimSpace(b.Text) == "" {
+				continue
+			}
+			out = append(out, Paragraph{
+				Kind: b.Kind, Text: b.Text, Page: b.Page, Box: b.BBox,
+				FontSize: b.FontSize, Spans: b.Spans, Aside: b.Aside,
+				TOC: b.TOC, Index: b.Index,
 			})
 			continue
 		}
@@ -102,6 +137,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			Box:      b.BBox,
 			FontSize: b.FontSize,
 			Spans:    b.Spans,
+			Aside:    b.Aside,
 		})
 	}
 
@@ -167,11 +203,34 @@ func medianFloat(values []float64) float64 {
 	return (sorted[mid-1] + sorted[mid]) / 2
 }
 
+// asideKey identifies one aside membership. A nil Aside is its own value,
+// distinct from any named aside.
+func asideKey(a *idm.Aside) string {
+	if a == nil {
+		return "\x00"
+	}
+	return a.ID
+}
+
+// isTitleAside reports whether a is a title-role aside block.
+func isTitleAside(a *idm.Aside) bool {
+	return a != nil && a.Role == "title"
+}
+
 func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	if prev.Kind != idm.KindParagraph || next.Kind != idm.KindParagraph || prev.Page != next.Page {
 		return false
 	}
 	if prev.FontSize <= 0 || next.FontSize <= 0 {
+		return false
+	}
+
+	// An aside is a box of its own: never merge across an ID boundary (nil
+	// counts as its own value) or a title-role line into what follows.
+	if asideKey(prev.Aside) != asideKey(next.Aside) {
+		return false
+	}
+	if isTitleAside(prev.Aside) || isTitleAside(next.Aside) {
 		return false
 	}
 
@@ -311,9 +370,15 @@ func classifyHeadings(paras []Paragraph) {
 
 	for i := range paras {
 		p := &paras[i]
-		// Code and figures are separate roles already: a big label inside a
-		// figure or a short code line is not a section title.
-		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure {
+		// Code, figures, equations and printed contents/index rows are
+		// separate roles already: a big label inside a figure, a short code
+		// line or a contents row is not a section title.
+		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure ||
+			p.Kind == idm.KindEquation || p.Kind == idm.KindTOCEntry || p.Kind == idm.KindIndexEntry {
+			continue
+		}
+		// A title-role aside line is a box title, not a section heading.
+		if isTitleAside(p.Aside) {
 			continue
 		}
 		if p.FontSize < 1.2*body {
