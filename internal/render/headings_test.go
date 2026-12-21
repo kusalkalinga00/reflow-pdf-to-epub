@@ -846,3 +846,74 @@ func TestApplyOutlineHeadingsSplitResetsARemainderThatWasAHeading(t *testing.T) 
 		t.Errorf("remainder text = %q", rest.Text)
 	}
 }
+
+func TestApplyOutlineHeadingsRequiresTwoWordRemainder(t *testing.T) {
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+	tests := []struct {
+		name      string
+		text      string
+		wantSplit bool
+	}{
+		{name: "one trailing word", text: "A.1.3 Installing PyTorch Works.", wantSplit: false},
+		{name: "two trailing words", text: "A.1.3 Installing PyTorch Builds wheels.", wantSplit: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Paragraph{
+				Kind: idm.KindParagraph, Text: tt.text,
+				Page: 276, Box: idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223}, FontSize: 7.2,
+			}
+			got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+			if !tt.wantSplit {
+				if len(got) != 1 || got[0].Kind != idm.KindParagraph || got[0].Text != tt.text {
+					t.Errorf("paragraph was split: %+v", got)
+				}
+				return
+			}
+			if len(got) != 2 || got[0].Kind != idm.KindHeading || got[0].Text != "A.1.3 Installing PyTorch" {
+				t.Fatalf("got %+v, want heading + body", got)
+			}
+			if got[1].Text != "Builds wheels." {
+				t.Errorf("remainder = %q, want %q", got[1].Text, "Builds wheels.")
+			}
+		})
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotSplitLowercaseContinuation(t *testing.T) {
+	p := Paragraph{
+		Kind: idm.KindParagraph,
+		Text: "A.1.3 Installing PyTorch is a popular deep learning library.",
+		Page: 276, Box: idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223}, FontSize: 7.2,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+
+	got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+	if len(got) != 1 || got[0].Kind != idm.KindParagraph || got[0].Text != p.Text {
+		t.Errorf("lowercase continuation was split or reclassified: %+v", got)
+	}
+}
+
+func TestStartsNewBlock(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"PyTorch", true},
+		{"2.2", true},
+		{`"Quoted"`, true},
+		{"'Quoted'", true},
+		{"“Quoted”", true},
+		{"(Parenthetical)", true},
+		{"[Bracketed]", true},
+		{"{Braced}", true},
+		{"is a library", false},
+		{"and then", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := startsNewBlock(tt.text); got != tt.want {
+			t.Errorf("startsNewBlock(%q) = %v, want %v", tt.text, got, tt.want)
+		}
+	}
+}

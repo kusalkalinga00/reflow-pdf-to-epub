@@ -121,15 +121,46 @@ func findMergedHeading(items []workItem, entry idm.OutlineEntry) int {
 		if !idm.InHeadingWindow(entry, p.Box.Y1) {
 			continue
 		}
-		n := titlePrefixWords(p.Text, entry.Title)
-		if n == 0 || len(strings.Fields(p.Text))-n < 2 {
-			// A title followed by one trailing word is a sentence that merely
-			// opens with the title ("Chapter one body."), not a merged heading.
+		if _, _, ok := mergedHeadingPrefix(p.Text, entry.Title); !ok {
 			continue
 		}
 		return i
 	}
 	return -1
+}
+
+// mergedHeadingPrefix recognises a paragraph whose title prefix is followed by
+// body text rather than a sentence that happens to open with the title. The
+// remainder must have at least two words and start like a new sentence or
+// block (uppercase, digit, opening quote or bracket), so "Chapter one body."
+// and "A.1.3 Installing PyTorch is a library." are not split.
+func mergedHeadingPrefix(text, title string) (int, string, bool) {
+	n := titlePrefixWords(text, title)
+	if n == 0 {
+		return 0, "", false
+	}
+	_, rest, _, _ := splitLeadingWords(text, n)
+	if len(strings.Fields(rest)) < 2 || !startsNewBlock(rest) {
+		return 0, "", false
+	}
+	return n, rest, true
+}
+
+// startsNewBlock reports whether text opens like the start of a sentence or
+// block: an uppercase letter, a digit, or an opening quote or bracket.
+func startsNewBlock(text string) bool {
+	for _, r := range text {
+		if unicode.IsUpper(r) || unicode.IsDigit(r) {
+			return true
+		}
+		switch r {
+		case '"', '\'', '`', '“', '‘', '«', '‹', '(', '[', '{',
+			'（', '［', '｛', '「', '『', '〈', '《', '【', '〖':
+			return true
+		}
+		return false
+	}
+	return false
 }
 
 // titlePrefixWords returns how many leading words of text form the entry's
