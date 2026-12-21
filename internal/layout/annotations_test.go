@@ -403,7 +403,7 @@ func TestAnnotationGateSkipsSlideScaleDocument(t *testing.T) {
 		monoLine("l1", 1, 22, 300, 6),
 		monoLine("l2", 1, 22, 288, 6),
 		monoLine("l3", 1, 22, 276, 6),
-		annSizedNote("slide margin label", 1, 450, 280, 560, 290, 15, 20),
+		annSizedNote("slide margin label", 1, 450, 280, 560, 290, 15, 15),
 	}
 	doc := idm.Document{Meta: idm.Metadata{Title: "Slides", Language: "en"}, Pages: []idm.Page{page}, Blocks: blocks}
 	out := GroupCode(doc)
@@ -487,6 +487,9 @@ func TestGroupCodeDoesNotSplitIntactChunkAcrossAnnotation(t *testing.T) {
 		monoLine("c4", 1, 72, 53.5, 6),
 		monoLine("c5", 1, 72, 43.5, 6),
 		monoLine("c6", 1, 72, 33.5, 6),
+		monoLine("c7", 1, 72, 23.5, 6),
+		monoLine("c8", 1, 72, 13.5, 6),
+		monoLine("c9", 1, 72, 3.5, 6),
 	)
 	out := GroupCode(document(1, blocks...))
 	if err := out.Validate(); err != nil {
@@ -496,7 +499,7 @@ func TestGroupCodeDoesNotSplitIntactChunkAcrossAnnotation(t *testing.T) {
 	if len(code) != 1 {
 		t.Fatalf("got %d code blocks, want one intact listing: %+v", len(code), code)
 	}
-	if want := "c1\nc2\nc3\nc4\nc5\nc6"; code[0].Text != want {
+	if want := "c1\nc2\nc3\nc4\nc5\nc6\nc7\nc8\nc9"; code[0].Text != want {
 		t.Errorf("code text = %q, want %q", code[0].Text, want)
 	}
 	if len(code[0].Annotations) != 1 {
@@ -506,7 +509,7 @@ func TestGroupCodeDoesNotSplitIntactChunkAcrossAnnotation(t *testing.T) {
 
 func TestGroupCodeAnchorsNearestLineGeometry(t *testing.T) {
 	blocks := annBodyLines(1)
-	// lines[0] is the lower line; the note sits nearest the upper line.
+	// The upper line sorts first top-down; the note sits nearest it.
 	blocks = append(blocks,
 		monoLine("lower", 1, 72, 560, 6),
 		monoLine("upper", 1, 72, 590, 6),
@@ -520,8 +523,8 @@ func TestGroupCodeAnchorsNearestLineGeometry(t *testing.T) {
 	if len(code) != 1 || len(code[0].Annotations) != 1 {
 		t.Fatalf("annotations = %+v, want one", code)
 	}
-	if got := code[0].Annotations[0].Line; got != 2 {
-		t.Errorf("annotation line = %d, want 2 (nearest upper line by geometry)", got)
+	if got := code[0].Annotations[0].Line; got != 1 {
+		t.Errorf("annotation line = %d, want 1 (upper line sorted first, nearest by geometry)", got)
 	}
 }
 
@@ -578,5 +581,175 @@ func TestGroupCodeKeepsRejectedCandidateBetweenListings(t *testing.T) {
 	}
 	if !found {
 		t.Error("rejected candidate was removed from the document")
+	}
+}
+
+func TestAnnotationBandExpansionAbsorbsWrappedLine(t *testing.T) {
+	blocks := annBodyLines(1)
+	blocks = append(blocks,
+		monoLine("l1", 1, 72, 600, 6),
+		monoLine("l2", 1, 72, 590, 6),
+		monoLine("l3", 1, 72, 580, 6),
+		monoLine("l4", 1, 72, 570, 6),
+		monoLine("l5", 1, 72, 560, 6),
+		annNote("Wrapped note top", 1, 350, 550, 470, 558),
+		annNote("continues below run.", 1, 350, 542, 470, 550),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("annotations = %+v, want wrapped note absorbed by band expansion", code)
+	}
+	if got, want := code[0].Annotations[0].Text, "Wrapped note top continues below run."; got != want {
+		t.Errorf("annotation text = %q, want %q", got, want)
+	}
+}
+
+func TestAnnotationCandidateRejectsBodyProseEmSize(t *testing.T) {
+	blocks := annBodyLines(1)
+	blocks = append(blocks,
+		annSizedNote("Short indented body prose line above the listing.", 1, 108, 610, 300, 620, 11, 12),
+		monoLine("l1", 1, 72, 600, 6),
+		monoLine("l2", 1, 72, 590, 6),
+		monoLine("l3", 1, 72, 580, 6),
+		monoLine("l4", 1, 72, 570, 6),
+		monoLine("l5", 1, 72, 560, 6),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 0 {
+		t.Fatalf("body prose became annotation: %+v", code)
+	}
+	var found bool
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindParagraph && b.Text == "Short indented body prose line above the listing." {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("short body prose line was removed from the document")
+	}
+}
+
+func TestAnnotationGateAllowsSmallCoverOutlierPage(t *testing.T) {
+	pages := []idm.Page{
+		{Number: 1, Width: 300, Height: 400, Provenance: idm.ProvenanceDigital},
+		{Number: 2, Width: 600, Height: 800, Provenance: idm.ProvenanceDigital},
+		{Number: 3, Width: 600, Height: 800, Provenance: idm.ProvenanceDigital},
+		{Number: 4, Width: 600, Height: 800, Provenance: idm.ProvenanceDigital},
+		{Number: 5, Width: 600, Height: 800, Provenance: idm.ProvenanceDigital},
+	}
+	var blocks []idm.Block
+	for i, y := range []float64{760, 740, 720} {
+		blocks = append(blocks, idm.Block{
+			Kind: idm.KindParagraph,
+			Text: "Ordinary book prose line with stable body typography for the median page scale check " + string(rune('a'+i)),
+			Page: 2, BBox: idm.Rect{X0: 72, Y0: y, X1: 520, Y1: y + 10},
+			Confidence: 1, FontSize: 12, EmSize: 12,
+		})
+	}
+	blocks = append(blocks,
+		monoLine("a = 1", 2, 72, 500, 6),
+		monoLine("b = 2", 2, 72, 490, 6),
+		monoLine("c = 3", 2, 72, 480, 6),
+		monoLine("d = 4", 2, 72, 470, 6),
+		annSizedNote("portrait page note", 2, 400, 474, 510, 482, 10, 10),
+	)
+	doc := idm.Document{Meta: idm.Metadata{Title: "Book", Language: "en"}, Pages: pages, Blocks: blocks}
+	out := GroupCode(doc)
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("code/annotations = %+v, want annotations kept despite small cover page", code)
+	}
+}
+
+func TestAnnotationLeftMarginRule(t *testing.T) {
+	blocks := annBodyLines(1)
+	blocks = append(blocks,
+		monoLine("l1", 1, 72, 600, 6),
+		monoLine("l2", 1, 72, 590, 6),
+		monoLine("l3", 1, 72, 580, 6),
+		monoLine("l4", 1, 72, 570, 6),
+		monoLine("l5", 1, 72, 560, 6),
+		annNote("Left margin note", 1, 10, 577, 40, 587),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("annotations = %+v, want left-margin note attached", code)
+	}
+	if got := code[0].Annotations[0].Text; got != "Left margin note" {
+		t.Errorf("annotation text = %q", got)
+	}
+}
+
+func TestGroupCodeKeepsFixedPointSkipSet(t *testing.T) {
+	blocks := annBodyLines(1)
+	// Wide pitch makes the provisional run ignore the rejected body-margin
+	// candidate and span both listings; the fixed point keeps the candidate,
+	// splitting the runs so the note in the gap no longer overlaps either.
+	blocks = append(blocks,
+		monoLine("r1a", 1, 72, 700, 6),
+		monoLine("r1b", 1, 72, 670, 6),
+		monoLine("r1c", 1, 72, 640, 6),
+		annNote("Rejected body margin candidate.", 1, 72, 610, 272, 618),
+		monoLine("r2a", 1, 72, 580, 6),
+		monoLine("r2b", 1, 72, 550, 6),
+		monoLine("r2c", 1, 72, 520, 6),
+		annNote("Isolated margin note", 1, 350, 610, 460, 618),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 2 {
+		t.Fatalf("got %d code blocks, want two split listings", len(code))
+	}
+	for _, c := range code {
+		if len(c.Annotations) != 0 {
+			t.Errorf("note accepted against stale provisional run: %+v", c.Annotations)
+		}
+	}
+	var kept int
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindParagraph && (b.Text == "Isolated margin note" || b.Text == "Rejected body margin candidate.") {
+			kept++
+		}
+	}
+	if kept != 2 {
+		t.Errorf("kept paragraphs = %d, want both note and rejected candidate in flow", kept)
+	}
+}
+
+func TestGroupCodeOrdersContiguousChunkByGeometry(t *testing.T) {
+	blocks := annBodyLines(1)
+	blocks = append(blocks,
+		monoLine("third", 1, 72, 580, 6),
+		monoLine("first", 1, 72, 600, 6),
+		monoLine("second", 1, 72, 590, 6),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 {
+		t.Fatalf("got %d code blocks, want 1", len(code))
+	}
+	if want := "first\nsecond\nthird"; code[0].Text != want {
+		t.Errorf("contiguous code order = %q, want %q", code[0].Text, want)
 	}
 }

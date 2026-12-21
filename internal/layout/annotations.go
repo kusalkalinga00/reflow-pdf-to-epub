@@ -40,7 +40,8 @@ const (
 	// band is expanded by at each edge when assigning a wrapped note cluster.
 	annotationBandExpandFactor = 1.5
 	// annotationMaxBodyPageRatio gates slide-like documents whose body text
-	// is very large relative to the page: body / min page dimension > 2.5%.
+	// is very large relative to the typical page: body / median page short
+	// side > 2.5%. Large-print books near the threshold stay disabled.
 	annotationMaxBodyPageRatio = 0.025
 	// annotationMaxIterations bounds the accepted-skip fixed point.
 	annotationMaxIterations = 8
@@ -124,7 +125,8 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 	if body <= 0 {
 		return plan
 	}
-	if minDim := minPageDimension(doc.Pages); minDim > 0 && body/minDim > annotationMaxBodyPageRatio {
+	bodyEm := bodyEmSize(doc.Blocks)
+	if shortSide := medianPageShortSide(doc.Pages); shortSide > 0 && body/shortSide > annotationMaxBodyPageRatio {
 		return plan
 	}
 
@@ -148,7 +150,7 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 	candidates := make([]bool, len(doc.Blocks))
 	anyCandidate := false
 	for i, b := range doc.Blocks {
-		if isAnnotationCandidate(b, body, pages[b.Page], paleBoxes[b.Page], exclusions[b.Page]) {
+		if isAnnotationCandidate(b, body, bodyEm, pages[b.Page], paleBoxes[b.Page], exclusions[b.Page]) {
 			candidates[i] = true
 			anyCandidate = true
 		}
@@ -367,15 +369,37 @@ func assignAnnotationClusters(doc idm.Document, clustersByPage map[int][]annotat
 	return assignments, newSkip
 }
 
-// clusterPassesTie reports whether every line of the cluster satisfies tie
-// rule (a) or (b) for run.
+// clusterPassesTie reports whether the cluster satisfies the margin tie rules
+// for run: the symmetric left-margin rule at cluster level, or every line
+// satisfying tie rule (a) or (b).
 func clusterPassesTie(cluster annotationCluster, blocks []idm.Block, run *preparedRun, body float64) bool {
+	if clusterLeftMargin(cluster, blocks, run, body) {
+		return true
+	}
 	for _, bi := range cluster.blocks {
 		if !annotationTie(blocks[bi], blocks, run, body) {
 			return false
 		}
 	}
 	return true
+}
+
+// clusterLeftMargin reports whether the whole cluster sits in the left margin
+// beside code lines it overlaps vertically: its right edge is at least two
+// body line heights left of the leftmost overlapped code line.
+func clusterLeftMargin(cluster annotationCluster, blocks []idm.Block, run *preparedRun, body float64) bool {
+	minCodeX0 := math.Inf(1)
+	overlaps := false
+	for _, li := range run.lines {
+		line := blocks[li].BBox
+		if cluster.bbox.Y0 < line.Y1 && line.Y0 < cluster.bbox.Y1 {
+			overlaps = true
+			if line.X0 < minCodeX0 {
+				minCodeX0 = line.X0
+			}
+		}
+	}
+	return overlaps && cluster.bbox.X1 <= minCodeX0-annotationMarginBody*body
 }
 
 // buildAnnotationCluster builds one cluster from its top-down block indexes.
@@ -403,22 +427,67 @@ func buildAnnotationCluster(blocks []idm.Block, ids []int) annotationCluster {
 	return cluster
 }
 
-// minPageDimension returns the smallest page side across the document.
-func minPageDimension(pages []idm.Page) float64 {
-	minDim := math.Inf(1)
+// medianPageShortSide returns the median short side across the document's
+// pages, ignoring invalid page dimensions. Using the median keeps one small
+// cover or foldout from disabling annotations for the whole book.
+func medianPageShortSide(pages []idm.Page) float64 {
+	shortSides := make([]float64, 0, len(pages))
 	for _, p := range pages {
 		if p.Width <= 0 || p.Height <= 0 {
 			continue
 		}
-		d := math.Min(p.Width, p.Height)
-		if d < minDim {
-			minDim = d
-		}
+		shortSides = append(shortSides, math.Min(p.Width, p.Height))
 	}
-	if math.IsInf(minDim, 1) {
+	if len(shortSides) == 0 {
 		return 0
 	}
-	return minDim
+	sort.Float64s(shortSides)
+	mid := len(shortSides) / 2
+	if len(shortSides)%2 == 1 {
+		return shortSides[mid]
+	}
+	return (shortSides[mid-1] + shortSides[mid]) / 2
+}
+
+// bodyEmSize returns the character-weighted median EmSize of non-mono
+// paragraph lines, mirroring figures.BodyFontSize for the trusted em size.
+func bodyEmSize(blocks []idm.Block) float64 {
+	chars := make(map[float64]int, 8)
+	total := 0
+	for _, b := range blocks {
+		if b.Kind != idm.KindParagraph || b.Mono || b.EmSize <= 0 ||
+			math.IsNaN(b.EmSize) || math.IsInf(b.EmSize, 0) {
+			continue
+		}
+		n := len([]rune(b.Text))
+		if n == 0 {
+			continue
+		}
+		chars[b.EmSize] += n
+		total += n
+	}
+	if total == 0 {
+		return 0
+	}
+	sizes := make([]float64, 0, len(chars))
+	for size := range chars {
+		sizes = append(sizes, size)
+	}
+	sort.Float64s(sizes)
+	seen := 0
+	for i, size := range sizes {
+		seen += chars[size]
+		if seen*2 > total {
+			return size
+		}
+		if seen*2 == total {
+			if i+1 < len(sizes) {
+				return (size + sizes[i+1]) / 2
+			}
+			return size
+		}
+	}
+	return sizes[len(sizes)-1]
 }
 
 // boolMasksEqual reports whether two boolean masks are identical.
@@ -435,7 +504,7 @@ func boolMasksEqual(a, b []bool) bool {
 }
 
 // isAnnotationCandidate reports whether b satisfies the candidate rules.
-func isAnnotationCandidate(b idm.Block, body float64, page idm.Page, boxes, excluded []idm.Rect) bool {
+func isAnnotationCandidate(b idm.Block, body, bodyEm float64, page idm.Page, boxes, excluded []idm.Rect) bool {
 	if b.Kind != idm.KindParagraph || b.Mono || b.Kind.IsFurniture() {
 		return false
 	}
@@ -443,6 +512,9 @@ func isAnnotationCandidate(b idm.Block, body float64, page idm.Page, boxes, excl
 		return false
 	}
 	if b.FontSize <= 0 || b.FontSize > annotationSizeRatio*body {
+		return false
+	}
+	if b.EmSize > 0 && bodyEm > 0 && b.EmSize > annotationSizeRatio*bodyEm {
 		return false
 	}
 	if page.Width <= 0 || b.BBox.Width() <= 0 || b.BBox.Width() > annotationWidthRatio*page.Width {
