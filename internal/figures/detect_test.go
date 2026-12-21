@@ -522,6 +522,26 @@ func exactRasterDocument() idm.Document {
 	return doc
 }
 
+func imageDominantDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, imageG(1, rect(100, 200, 347, 400)))
+	for i := 0; i < 3; i++ {
+		y := 200 + float64(i)*50
+		doc.Graphics = append(doc.Graphics, pathG(1, rect(350, y, 400, y+30)))
+	}
+	return doc
+}
+
+func smallImageNotDominantDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		imageG(1, rect(100, 200, 160, 300)), // 6,000 / 20,000 = 30% of cluster
+		curvedG(1, rect(100, 200, 300, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(100, 250, 300, 300), [3]uint8{200, 80, 60}),
+	)
+	return doc
+}
+
 func twoBodyLinesDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1061,6 +1081,17 @@ func detectCases() []detectCase {
 				expectNoRegions(t, doc, regions)
 			}),
 		detectingCase("sidebar panel with embedded logo rejected by rect guard", sidebarWithLogoDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("image-dominant cluster passes complexity via image area", imageDominantDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !r.Raster {
+					t.Fatalf("Raster = false, want true for image-dominant region")
+				}
+			}),
+		detectingCase("small non-dominant image with two paths rejected", smallImageNotDominantDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
 			}),
