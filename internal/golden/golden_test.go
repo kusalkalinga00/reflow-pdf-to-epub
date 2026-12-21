@@ -70,7 +70,7 @@ const (
 	// code blocks now live in figure alt text instead of the reading flow.
 	goldenPre              = 989
 	goldenH2               = 120
-	goldenH3               = 49
+	goldenH3               = 52
 	goldenScore            = 94
 	goldenTier             = "T1"
 	goldenSpaceBeforePunct = 16
