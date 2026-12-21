@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"math"
 	"os"
@@ -30,6 +31,11 @@ type Metrics struct {
 	Chapters         int    `json:"chapters"`
 	Pre              int    `json:"pre"`
 	Figures          int    `json:"figures"`
+	FigCaptions      int    `json:"figcaptions"`
+	FigCaptionsFig   int    `json:"figcaptionsFigure"`
+	Cover            bool   `json:"cover"`
+	EPUBBytes        int    `json:"epubBytes"`
+	MaxImageBytes    int64  `json:"maxImageBytes"`
 	Images           int    `json:"images"`
 	H1               int    `json:"h1"`
 	H2               int    `json:"h2"`
@@ -40,6 +46,10 @@ type Metrics struct {
 	SpaceBeforePunct int    `json:"spaceBeforePunct"`
 	X02              int    `json:"x02"`
 	DurationMs       int64  `json:"durationMs"`
+
+	// leakedBodyLabels holds figure text that reached a body paragraph. It is
+	// an assertion target, not part of the measured JSON report.
+	leakedBodyLabels []string
 }
 
 // Baseline for llm.pdf (Manning, "Build a Large Language Model", 370 pages),
@@ -52,15 +62,30 @@ type Metrics struct {
 // Thresholds allow a small drop in the structural counts while locking in the
 // milestone's gains (no split examples, no leftover control hyphens).
 const (
-	goldenChapters         = 21
-	goldenPages            = 370
-	goldenPre              = 1161
+	goldenChapters = 21
+	goldenPages    = 370
+	// 989 rather than the 1161 of ef2d1f6: diagram labels that were once
+	// code blocks now live in figure alt text instead of the reading flow.
+	goldenPre              = 989
 	goldenH2               = 120
 	goldenH3               = 49
 	goldenScore            = 94
 	goldenTier             = "T1"
 	goldenSpaceBeforePunct = 16
+	goldenMinFigures       = 150
+	goldenMinFigCaptions   = 145
+	goldenMaxEPUBBytes     = 15_000_000
+	goldenMaxImageBytes    = 500_000
 )
+
+// figureLabelParagraphs are labels drawn inside a diagram that must stay in
+// the figure's alt text instead of reaching the reader as body prose.
+var figureLabelParagraphs = map[string]bool{
+	"1) Data":      true,
+	"STAGE 1":      true,
+	"User input":   true,
+	"Model output": true,
+}
 
 var splitExamplePhrases = []string{
 	"spe cial",
@@ -76,6 +101,7 @@ var splitExamplePhrases = []string{
 }
 
 var paragraphPattern = regexp.MustCompile(`(?s)<p(?:\s[^>]*)?>(.*?)</p>`)
+var figcaptionPattern = regexp.MustCompile(`(?s)<figcaption(?:\s[^>]*)?>(.*?)</figcaption>`)
 var tagPattern = regexp.MustCompile(`<[^>]*>`)
 
 func TestGoldenLLM(t *testing.T) {
@@ -162,6 +188,27 @@ func TestGoldenLLM(t *testing.T) {
 	if float64(m.SpaceBeforePunct) > maxSpaceBeforePunct {
 		t.Errorf("spaceBeforePunct = %d, want <= %.0f", m.SpaceBeforePunct, maxSpaceBeforePunct)
 	}
+	if m.Figures < goldenMinFigures {
+		t.Errorf("figures = %d, want >= %d", m.Figures, goldenMinFigures)
+	}
+	if m.FigCaptions < goldenMinFigCaptions {
+		t.Errorf("figcaptions = %d, want >= %d", m.FigCaptions, goldenMinFigCaptions)
+	}
+	if m.FigCaptionsFig != m.FigCaptions {
+		t.Errorf("figcaptions starting Figure = %d, want all %d figcaptions", m.FigCaptionsFig, m.FigCaptions)
+	}
+	if !m.Cover {
+		t.Error("cover = false, want a cover-image item in the OPF")
+	}
+	if m.EPUBBytes > goldenMaxEPUBBytes {
+		t.Errorf("epubBytes = %d, want <= %d", m.EPUBBytes, goldenMaxEPUBBytes)
+	}
+	if m.MaxImageBytes > goldenMaxImageBytes {
+		t.Errorf("maxImageBytes = %d, want <= %d", m.MaxImageBytes, goldenMaxImageBytes)
+	}
+	if len(m.leakedBodyLabels) > 0 {
+		t.Errorf("body <p> leaked figure labels as prose: %q", m.leakedBodyLabels)
+	}
 }
 
 // measure reads the EPUB archive from memory and counts the structural markers
@@ -173,12 +220,16 @@ func measure(epub []byte) (Metrics, error) {
 	}
 
 	var m Metrics
+	m.EPUBBytes = len(epub)
 	for _, f := range zr.File {
 		name := f.Name
 
 		if strings.HasPrefix(name, "OEBPS/images/") || isImageFile(name) {
 			if !strings.HasSuffix(name, "/") {
 				m.Images++
+				if size := int64(f.UncompressedSize64); size > m.MaxImageBytes {
+					m.MaxImageBytes = size
+				}
 			}
 			continue
 		}
@@ -193,12 +244,27 @@ func measure(epub []byte) (Metrics, error) {
 		text := string(content)
 		m.X02 += strings.Count(text, "\u0002")
 
+		if strings.HasSuffix(name, ".opf") && strings.Contains(text, `properties="cover-image"`) {
+			m.Cover = true
+		}
 		if !isChapterFile(name) {
 			continue
 		}
 
 		m.Pre += strings.Count(text, "<pre")
 		m.Figures += strings.Count(text, "<figure")
+		for _, match := range figcaptionPattern.FindAllStringSubmatch(text, -1) {
+			caption := plainText(match[1])
+			m.FigCaptions++
+			if strings.HasPrefix(caption, "Figure") {
+				m.FigCaptionsFig++
+			}
+		}
+		for _, match := range paragraphPattern.FindAllStringSubmatch(text, -1) {
+			if label := plainText(match[1]); figureLabelParagraphs[label] {
+				m.leakedBodyLabels = append(m.leakedBodyLabels, label)
+			}
+		}
 		m.H1 += strings.Count(text, "<h1")
 		m.H2 += strings.Count(text, "<h2")
 		m.H3 += strings.Count(text, "<h3")
@@ -212,6 +278,12 @@ func measure(epub []byte) (Metrics, error) {
 	}
 
 	return m, nil
+}
+
+// plainText reduces an XHTML fragment to the text a reader sees, so caption
+// and paragraph checks do not depend on inline markup or entities.
+func plainText(fragment string) string {
+	return strings.TrimSpace(html.UnescapeString(tagPattern.ReplaceAllString(fragment, "")))
 }
 
 func readZipFile(f *zip.File) ([]byte, error) {
