@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,6 +51,9 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"code-listing",
 		"hyphenated-break",
 		"scanned",
+		"vector-figure",
+		"flipped-tiles",
+		"vector-cover",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)
@@ -90,6 +95,32 @@ func TestCodeListingRendersAsOnePreformattedBlock(t *testing.T) {
 	if strings.Count(chapter, "</code></pre>") != 1 {
 		t.Errorf("closing code tag count = %d, want 1:\n%s", strings.Count(chapter, "</code></pre>"), chapter)
 	}
+}
+
+func syntheticCase(t *testing.T, name string) corpus.Case {
+	t.Helper()
+	for _, c := range corpus.Synthetic() {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("corpus has no %q case", name)
+	return corpus.Case{}
+}
+
+func convertCase(t *testing.T, c corpus.Case) convert.Result {
+	t.Helper()
+	converter, err := convert.New(convert.Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer converter.Close()
+	result, err := converter.Run(context.Background(), bytes.NewReader(c.PDF), int64(len(c.PDF)),
+		convert.DocOptions{Name: c.Name + ".pdf"})
+	if err != nil {
+		t.Fatalf("Run %s: %v", c.Name, err)
+	}
+	return result
 }
 
 func chapterXHTML(t *testing.T, data []byte) string {
@@ -141,6 +172,82 @@ func TestExpectationSidecarIsLoaded(t *testing.T) {
 	}
 	if len(c.WantChapters) != 1 || c.WantChapters[0] != "One" {
 		t.Errorf("WantChapters = %v", c.WantChapters)
+	}
+}
+
+func TestSyntheticVectorFigureKeepsLabelsInAlt(t *testing.T) {
+	c := syntheticCase(t, "vector-figure")
+	result := convertCase(t, c)
+	chapter := chapterXHTML(t, result.EPUB)
+
+	if got := strings.Count(chapter, "<figure"); got != 1 {
+		t.Fatalf("figure count = %d, want 1:\n%s", got, chapter)
+	}
+	if !strings.Contains(chapter, "<figcaption>Figure 1.1 Synthetic vector flow with labels</figcaption>") {
+		t.Errorf("caption missing from figcaption:\n%s", chapter)
+	}
+	if !strings.Contains(chapter, `alt="Input Encoder Output"`) {
+		t.Errorf("labels missing from figure alt:\n%s", chapter)
+	}
+	for _, label := range []string{"<p>Input</p>", "<p>Encoder</p>", "<p>Output</p>"} {
+		if strings.Contains(chapter, label) {
+			t.Errorf("label %q leaked into body prose:\n%s", label, chapter)
+		}
+	}
+	if result.Quality.Signals.FigureRegions != 1 || result.Quality.Signals.CaptionedFigures != 1 {
+		t.Errorf("signals = %d regions / %d captioned, want 1/1", result.Quality.Signals.FigureRegions, result.Quality.Signals.CaptionedFigures)
+	}
+}
+
+func TestSyntheticFlippedTilesBecomeOneUprightRaster(t *testing.T) {
+	c := syntheticCase(t, "flipped-tiles")
+	result := convertCase(t, c)
+
+	zr, err := zip.NewReader(bytes.NewReader(result.EPUB), int64(len(result.EPUB)))
+	if err != nil {
+		t.Fatalf("open epub: %v", err)
+	}
+	var images int
+	var img image.Image
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "OEBPS/images/") {
+			continue
+		}
+		images++
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		img, err = jpeg.Decode(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("decode %s: %v", f.Name, err)
+		}
+	}
+	if images != 1 {
+		t.Fatalf("image count = %d, want one rasterised figure", images)
+	}
+	b := img.Bounds()
+	topR, topG, topB, _ := img.At(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/4).RGBA()
+	botR, botG, botB, _ := img.At(b.Min.X+b.Dx()/2, b.Min.Y+3*b.Dy()/4).RGBA()
+	if topB>>8 < 180 || topR>>8 > 90 || topG>>8 > 90 {
+		t.Errorf("top pixel = (%d,%d,%d), want blue (upright raster)", topR>>8, topG>>8, topB>>8)
+	}
+	if botR>>8 < 180 || botG>>8 > 90 || botB>>8 > 90 {
+		t.Errorf("bottom pixel = (%d,%d,%d), want red (upright raster)", botR>>8, botG>>8, botB>>8)
+	}
+}
+
+func TestSyntheticVectorCoverBecomesEPUBCover(t *testing.T) {
+	c := syntheticCase(t, "vector-cover")
+	result := convertCase(t, c)
+	chapter := chapterXHTML(t, result.EPUB)
+
+	if strings.Contains(chapter, "VECTOR COVER") || strings.Contains(chapter, "by Test Author") {
+		t.Errorf("cover text stayed in the chapter:\n%s", chapter)
+	}
+	if result.Quality.Signals.FigureRegions != 1 || result.Quality.Signals.CaptionedFigures != 0 {
+		t.Errorf("signals = %d regions / %d captioned, want 1/0", result.Quality.Signals.FigureRegions, result.Quality.Signals.CaptionedFigures)
 	}
 }
 
@@ -214,6 +321,21 @@ func TestMaxFiguresCapIsEnforced(t *testing.T) {
 	}
 	if !strings.Contains(r.Failure, "figures =") {
 		t.Errorf("failure = %q, want a figure count problem", r.Failure)
+	}
+
+	withFigure := syntheticCase(t, "vector-figure")
+	one, zeroFigure := 1, 0
+	withFigure.MaxFigures = &zeroFigure
+	withFigure.Name = "figure-over-cap"
+	r = corpus.Run([]corpus.Case{withFigure})[0]
+	if r.Pass || r.Figures != 1 || !strings.Contains(r.Failure, "figures = 1, want <= 0") {
+		t.Errorf("cap 0 on a figure case = pass %v figures %d failure %q", r.Pass, r.Figures, r.Failure)
+	}
+
+	withFigure.MaxFigures = &one
+	withFigure.Name = "figure-at-cap"
+	if r = corpus.Run([]corpus.Case{withFigure})[0]; !r.Pass {
+		t.Errorf("a cap of 1 rejected one figure: %s", r.Failure)
 	}
 }
 
