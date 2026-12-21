@@ -66,9 +66,10 @@ type Metrics struct {
 const (
 	goldenChapters = 21
 	goldenPages    = 370
-	// 989 rather than the 1161 of ef2d1f6: diagram labels that were once
-	// code blocks now live in figure alt text instead of the reading flow.
-	goldenPre              = 989
+	// 661 rather than the 989 of c92f93e: listings that margin notes once
+	// split into several <pre> blocks are now one block each, with the notes
+	// attached as an annotation list.
+	goldenPre              = 661
 	goldenH2               = 120
 	goldenH3               = 52
 	goldenScore            = 94
