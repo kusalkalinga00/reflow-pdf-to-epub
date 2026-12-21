@@ -350,6 +350,39 @@ func rgbOf(c color.Color) [3]uint8 {
 	return [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}
 }
 
+// TestCompositeOnWhiteStraightAlpha checks the blending arithmetic on
+// hand-built straight-alpha RGBA pixels; PDFium renders opaque pages for the
+// testpdf fixtures, so this is the only way to exercise the alpha path.
+func TestCompositeOnWhiteStraightAlpha(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 3, 1))
+	copy(src.Pix, []byte{
+		255, 0, 0, 128, // half-transparent red
+		0, 255, 0, 0, // fully transparent green (contributes nothing)
+		0, 0, 255, 255, // opaque blue
+	})
+	got := compositeOnWhite(src, src.Bounds())
+
+	tests := []struct {
+		x    int
+		want [4]uint8
+	}{
+		{x: 0, want: [4]uint8{255, 127, 127, 255}},
+		{x: 1, want: [4]uint8{255, 255, 255, 255}},
+		{x: 2, want: [4]uint8{0, 0, 255, 255}},
+	}
+	for _, tt := range tests {
+		c := got.RGBAAt(tt.x, 0)
+		if absInt(int(c.R)-int(tt.want[0])) > 1 ||
+			absInt(int(c.G)-int(tt.want[1])) > 1 ||
+			absInt(int(c.B)-int(tt.want[2])) > 1 {
+			t.Errorf("pixel %d = %+v, want RGB %v (±1)", tt.x, c, tt.want[:3])
+		}
+		if c.A != 255 {
+			t.Errorf("pixel %d alpha = %d, want 255", tt.x, c.A)
+		}
+	}
+}
+
 // TestRenderRegionsBlankAreaIsWhite checks that unpainted page areas are
 // composited on white instead of being encoded as transparent black.
 func TestRenderRegionsBlankAreaIsWhite(t *testing.T) {
