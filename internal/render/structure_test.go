@@ -3,18 +3,36 @@ package render
 import (
 	"encoding/xml"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
+// structurePageFile maps every page referenced by the paragraphs to the chapter
+// being rendered, so inline page links resolve to same-chapter fragments.
+func structurePageFile(paras []Paragraph) map[int]string {
+	files := map[int]string{}
+	for _, p := range paras {
+		for _, s := range p.Spans {
+			if !strings.HasPrefix(s.Href, "#page-") {
+				continue
+			}
+			if n, err := strconv.Atoi(strings.TrimPrefix(s.Href, "#page-")); err == nil {
+				files[n] = "text/chapter-001.xhtml"
+			}
+		}
+	}
+	return files
+}
+
 func structureRenderChapter(paras []Paragraph) (string, []int) {
-	return chapterXHTML(chapter{paras: paras}, &assets{}, "text/chapter-001.xhtml", nil)
+	return chapterXHTML(chapter{paras: paras}, &assets{}, "text/chapter-001.xhtml", structurePageFile(paras))
 }
 
 func structureRenderChapterSections(paras []Paragraph, sections []section) (string, []int) {
-	return chapterXHTML(chapter{paras: paras, sections: sections}, &assets{}, "text/chapter-001.xhtml", nil)
+	return chapterXHTML(chapter{paras: paras, sections: sections}, &assets{}, "text/chapter-001.xhtml", structurePageFile(paras))
 }
 
 func TestChapterXHTMLSkipsNilImageFigureAndEquation(t *testing.T) {
@@ -307,9 +325,9 @@ func TestChapterXHTMLTOCAndIndexFlushPerPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		`id="page-7"`, `id="page-8"`,
-		`<li class="toc-depth-0"><a href="#page-1">Chapter One</a> 1</li>`,
-		`<li class="toc-depth-1">Section 2</li>`,
-		`<li class="toc-depth-0">Chapter Two 20</li>`,
+		`<li class="toc-depth-0"><a href="#page-1">Chapter One</a> <span class="toc-page-number">1</span></li>`,
+		`<li class="toc-depth-1">Section <span class="toc-page-number">2</span></li>`,
+		`<li class="toc-depth-0">Chapter Two <span class="toc-page-number">20</span></li>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q:\n%s", want, body)
