@@ -76,6 +76,9 @@ func markFootnotes(paras []Paragraph, pages []idm.Page) int {
 		band := footnoteBand * height
 		for _, i := range indexes {
 			p := &paras[i]
+			if p.Aside != nil {
+				continue
+			}
 			if p.Kind != idm.KindParagraph {
 				continue
 			}

@@ -91,7 +91,7 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.Page != entry.Page || !matchableKind(p.Kind) {
+		if p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.TitleMatches(p.Text, entry.Title) {
@@ -115,7 +115,7 @@ func findMergedHeading(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.Page != entry.Page || !matchableKind(p.Kind) {
+		if p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.InHeadingWindow(entry, p.Box.Y1) {
@@ -308,9 +308,18 @@ func sliceSpans(spans []idm.Span, start, end int) []idm.Span {
 }
 
 // matchableKind reports whether a paragraph may be reclassified from the
-// outline. Code, figures, tables and footnotes are deliberately excluded.
-func matchableKind(kind idm.Kind) bool {
-	return kind == idm.KindParagraph || kind == idm.KindHeading
+// outline. Code, figures, tables, footnotes, equations and printed
+// contents/index entries are deliberately excluded, as are title-role aside
+// lines.
+func matchableKind(p Paragraph) bool {
+	if isTitleAside(p.Aside) {
+		return false
+	}
+	switch p.Kind {
+	case idm.KindParagraph, idm.KindHeading:
+		return true
+	}
+	return false
 }
 
 // findSplitSibling looks for a same-baseline neighbour that together with the
@@ -324,7 +333,7 @@ func findSplitSibling(items []workItem, index int, entry idm.OutlineEntry) int {
 		if j < 0 || j >= len(items) {
 			continue
 		}
-		if items[j].matched || !matchableKind(items[j].p.Kind) {
+		if items[j].matched || !matchableKind(items[j].p) {
 			continue
 		}
 		if !sameBaseline(items[index].p, items[j].p) {
