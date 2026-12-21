@@ -25,27 +25,40 @@ import (
 
 // Metrics is the JSON report the golden test writes.
 type Metrics struct {
-	Score            int    `json:"score"`
-	Tier             string `json:"tier"`
-	Pages            int    `json:"pages"`
-	Chapters         int    `json:"chapters"`
-	Pre              int    `json:"pre"`
-	Figures          int    `json:"figures"`
-	FigCaptions      int    `json:"figcaptions"`
-	FigCaptionsFig   int    `json:"figcaptionsFigure"`
-	Cover            bool   `json:"cover"`
-	EPUBBytes        int    `json:"epubBytes"`
-	MaxImageBytes    int64  `json:"maxImageBytes"`
-	Images           int    `json:"images"`
-	H1               int    `json:"h1"`
-	H2               int    `json:"h2"`
-	H3               int    `json:"h3"`
-	H4Plus           int    `json:"h4plus"`
-	NotePara         int    `json:"notePara"`
-	SplitExamples    int    `json:"splitExamples"`
-	SpaceBeforePunct int    `json:"spaceBeforePunct"`
-	X02              int    `json:"x02"`
-	DurationMs       int64  `json:"durationMs"`
+	Score             int    `json:"score"`
+	Tier              string `json:"tier"`
+	Pages             int    `json:"pages"`
+	Chapters          int    `json:"chapters"`
+	Pre               int    `json:"pre"`
+	Figures           int    `json:"figures"`
+	FigCaptions       int    `json:"figcaptions"`
+	FigCaptionsFig    int    `json:"figcaptionsFigure"`
+	Cover             bool   `json:"cover"`
+	EPUBBytes         int    `json:"epubBytes"`
+	MaxImageBytes     int64  `json:"maxImageBytes"`
+	Images            int    `json:"images"`
+	H1                int    `json:"h1"`
+	H2                int    `json:"h2"`
+	H3                int    `json:"h3"`
+	H4Plus            int    `json:"h4plus"`
+	NotePara          int    `json:"notePara"`
+	SplitExamples     int    `json:"splitExamples"`
+	SpaceBeforePunct  int    `json:"spaceBeforePunct"`
+	X02               int    `json:"x02"`
+	AnnotationAsides  int    `json:"annotationAsides"`
+	AnnotationEntries int    `json:"annotationEntries"`
+	Asides            int    `json:"asides"`
+	AsidesNote        int    `json:"asidesNote"`
+	AsidesExercise    int    `json:"asidesExercise"`
+	AsidesSidebar     int    `json:"asidesSidebar"`
+	AsidesSummary     int    `json:"asidesSummary"`
+	Equations         int    `json:"equations"`
+	TOCEntries        int    `json:"tocEntries"`
+	IndexEntries      int    `json:"indexEntries"`
+	IndexLinks        int    `json:"indexLinks"`
+	Subs              int    `json:"subs"`
+	PUA               int    `json:"pua"`
+	DurationMs        int64  `json:"durationMs"`
 
 	// leakedBodyLabels holds figure text that reached a body paragraph. It is
 	// an assertion target, not part of the measured JSON report.
@@ -53,13 +66,17 @@ type Metrics struct {
 }
 
 // Baseline for llm.pdf (Manning, "Build a Large Language Model", 370 pages),
-// measured at c92f93e:
+// measured at cdefc20:
 //
-//	{"score":94,"tier":"T1","pages":370,"chapters":21,"pre":989,
-//	 "figures":159,"figcaptions":148,"figcaptionsFigure":148,"cover":true,
-//	 "epubBytes":12378665,"maxImageBytes":310811,"images":160,"h1":23,
+//	{"score":94,"tier":"T1","pages":370,"chapters":21,"pre":661,
+//	 "figures":169,"figcaptions":148,"figcaptionsFigure":148,"cover":true,
+//	 "epubBytes":12466476,"maxImageBytes":310811,"images":170,"h1":21,
 //	 "h2":120,"h3":52,"h4plus":0,"notePara":0,"splitExamples":0,
-//	 "spaceBeforePunct":0,"x02":0}
+//	 "spaceBeforePunct":0,"x02":0,"annotationAsides":118,
+//	 "annotationEntries":279,"asides":93,"asidesNote":29,
+//	 "asidesExercise":25,"asidesSidebar":32,"asidesSummary":7,
+//	 "equations":10,"tocEntries":98,"indexEntries":536,"indexLinks":846,
+//	 "subs":47,"pua":0}
 //
 // Thresholds lock in the structural counts and the milestone's gains (no
 // split examples, no leftover control hyphens, no figure labels as prose).
@@ -70,6 +87,7 @@ const (
 	// split into several <pre> blocks are now one block each, with the notes
 	// attached as an annotation list.
 	goldenPre              = 661
+	goldenH1               = 21
 	goldenH2               = 120
 	goldenH3               = 52
 	goldenScore            = 94
@@ -79,6 +97,20 @@ const (
 	goldenMinFigCaptions   = 145
 	goldenMaxEPUBBytes     = 15_000_000
 	goldenMaxImageBytes    = 500_000
+	goldenAsidesNote       = 29
+	goldenAsidesExercise   = 25
+	goldenAsidesSidebar    = 32
+	goldenAsidesSummary    = 7
+	goldenAsidesTotal      = 93
+	goldenEquations        = 10
+	goldenTOCEntries       = 98
+	// Heuristic counts get a 90% floor so a slightly different detector
+	// could move them without failing the gate.
+	goldenAnnotationAsides  = 118
+	goldenAnnotationEntries = 279
+	goldenIndexEntries      = 536
+	goldenIndexLinks        = 846
+	goldenSubs              = 47
 )
 
 // figureLabelParagraphs are labels drawn inside a diagram that must stay in
@@ -105,6 +137,8 @@ var splitExamplePhrases = []string{
 
 var paragraphPattern = regexp.MustCompile(`(?s)<p(?:\s[^>]*)?>(.*?)</p>`)
 var figcaptionPattern = regexp.MustCompile(`(?s)<figcaption(?:\s[^>]*)?>(.*?)</figcaption>`)
+var annotationAsidePattern = regexp.MustCompile(`(?s)<aside class="listing-annotations">(.*?)</aside>`)
+var indexEntryPattern = regexp.MustCompile(`(?s)<li class="index-depth-\d+">(.*?)</li>`)
 var tagPattern = regexp.MustCompile(`<[^>]*>`)
 
 func TestGoldenLLM(t *testing.T) {
@@ -172,6 +206,12 @@ func TestGoldenLLM(t *testing.T) {
 	if m.X02 != 0 {
 		t.Errorf("x02 = %d, want 0", m.X02)
 	}
+	if m.PUA != 0 {
+		t.Errorf("pua = %d, want 0 private-use code points in XHTML", m.PUA)
+	}
+	if m.H1 != goldenH1 {
+		t.Errorf("h1 = %d, want %d (outline headings only, no leaked running heads)", m.H1, goldenH1)
+	}
 	if float64(m.Pre) < 0.9*float64(goldenPre) {
 		t.Errorf("pre = %d, want >= %.1f (90%% of %d)", m.Pre, 0.9*float64(goldenPre), goldenPre)
 	}
@@ -181,6 +221,32 @@ func TestGoldenLLM(t *testing.T) {
 	if m.H3 < goldenH3 {
 		t.Errorf("h3 = %d, want >= %d", m.H3, goldenH3)
 	}
+	if m.AsidesNote != goldenAsidesNote {
+		t.Errorf("asidesNote = %d, want %d", m.AsidesNote, goldenAsidesNote)
+	}
+	if m.AsidesExercise != goldenAsidesExercise {
+		t.Errorf("asidesExercise = %d, want %d", m.AsidesExercise, goldenAsidesExercise)
+	}
+	if m.AsidesSidebar != goldenAsidesSidebar {
+		t.Errorf("asidesSidebar = %d, want %d", m.AsidesSidebar, goldenAsidesSidebar)
+	}
+	if m.AsidesSummary != goldenAsidesSummary {
+		t.Errorf("asidesSummary = %d, want %d", m.AsidesSummary, goldenAsidesSummary)
+	}
+	if m.Asides != goldenAsidesTotal {
+		t.Errorf("asides = %d, want %d", m.Asides, goldenAsidesTotal)
+	}
+	if m.Equations != goldenEquations {
+		t.Errorf("equations = %d, want %d", m.Equations, goldenEquations)
+	}
+	if m.TOCEntries != goldenTOCEntries {
+		t.Errorf("tocEntries = %d, want %d", m.TOCEntries, goldenTOCEntries)
+	}
+	checkFloor(t, "annotationAsides", m.AnnotationAsides, goldenAnnotationAsides)
+	checkFloor(t, "annotationEntries", m.AnnotationEntries, goldenAnnotationEntries)
+	checkFloor(t, "indexEntries", m.IndexEntries, goldenIndexEntries)
+	checkFloor(t, "indexLinks", m.IndexLinks, goldenIndexLinks)
+	checkFloor(t, "subs", m.Subs, goldenSubs)
 	if m.Score < goldenScore-2 {
 		t.Errorf("score = %d, want >= %d", m.Score, goldenScore-2)
 	}
@@ -211,6 +277,16 @@ func TestGoldenLLM(t *testing.T) {
 	}
 	if len(m.leakedBodyLabels) > 0 {
 		t.Errorf("body <p> leaked figure labels as prose: %q", m.leakedBodyLabels)
+	}
+}
+
+// checkFloor enforces a 90% floor for structural counts that follow heuristic
+// detectors and may move slightly between releases.
+func checkFloor(t *testing.T, name string, got, baseline int) {
+	t.Helper()
+	min := 0.9 * float64(baseline)
+	if float64(got) < min {
+		t.Errorf("%s = %d, want >= %.1f (90%% of %d)", name, got, min, baseline)
 	}
 }
 
@@ -246,6 +322,13 @@ func measure(epub []byte) (Metrics, error) {
 		}
 		text := string(content)
 		m.X02 += strings.Count(text, "\u0002")
+		if strings.HasSuffix(name, ".xhtml") {
+			for _, r := range text {
+				if r >= 0xE000 && r <= 0xF8FF {
+					m.PUA++
+				}
+			}
+		}
 
 		if strings.HasSuffix(name, ".opf") && strings.Contains(text, `properties="cover-image"`) {
 			m.Cover = true
@@ -256,6 +339,21 @@ func measure(epub []byte) (Metrics, error) {
 
 		m.Pre += strings.Count(text, "<pre")
 		m.Figures += strings.Count(text, "<figure")
+		m.Equations += strings.Count(text, `<figure class="equation">`)
+		m.AnnotationAsides += strings.Count(text, `<aside class="listing-annotations">`)
+		for _, match := range annotationAsidePattern.FindAllStringSubmatch(text, -1) {
+			m.AnnotationEntries += strings.Count(match[1], "<li>")
+		}
+		m.AsidesNote += strings.Count(text, `<aside class="note">`)
+		m.AsidesExercise += strings.Count(text, `<aside class="exercise">`)
+		m.AsidesSidebar += strings.Count(text, `<aside class="sidebar">`)
+		m.AsidesSummary += strings.Count(text, `<aside class="summary">`)
+		m.TOCEntries += strings.Count(text, `<li class="toc-depth-`)
+		m.IndexEntries += strings.Count(text, `<li class="index-depth-`)
+		for _, match := range indexEntryPattern.FindAllStringSubmatch(text, -1) {
+			m.IndexLinks += strings.Count(match[1], "<a ")
+		}
+		m.Subs += strings.Count(text, "<sub>")
 		for _, match := range figcaptionPattern.FindAllStringSubmatch(text, -1) {
 			caption := plainText(match[1])
 			m.FigCaptions++
@@ -280,6 +378,7 @@ func measure(epub []byte) (Metrics, error) {
 		m.SpaceBeforePunct += countSpacedPunctuation(text)
 	}
 
+	m.Asides = m.AsidesNote + m.AsidesExercise + m.AsidesSidebar + m.AsidesSummary
 	return m, nil
 }
 
