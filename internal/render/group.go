@@ -24,6 +24,10 @@ type Paragraph struct {
 	FontSize float64
 	// Image is set for figures.
 	Image *idm.Image
+	// Alt is the text drawn inside a figure, used as its alternative text.
+	Alt string
+	// Cover marks a figure as the book's cover rather than content.
+	Cover bool
 	// Table is set for recovered tables.
 	Table *idm.TableGrid
 	// Spans carry inline styling, when the source had any. They concatenate
@@ -65,7 +69,8 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		}
 		if b.Kind == idm.KindFigure && b.Image != nil {
 			out = append(out, Paragraph{
-				Kind: idm.KindFigure, Page: b.Page, Box: b.BBox, Image: b.Image,
+				Kind: idm.KindFigure, Text: b.Text, Alt: b.Alt, Cover: b.Cover,
+				Page: b.Page, Box: b.BBox, Image: b.Image, Spans: b.Spans,
 			})
 			continue
 		}
