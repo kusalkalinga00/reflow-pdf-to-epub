@@ -507,6 +507,10 @@ func pageLinkResolver(filename string, pageFile map[int]string) func(string) (st
 type assets struct {
 	names  map[string]string
 	images []epub.Image
+	// resolve maps a page link to its chapter file for the chapter being
+	// written. chapterXHTML sets it so list helpers (contents, index) link
+	// across chapters the same way paragraphs do. Nil means no resolution.
+	resolve func(string) (string, bool)
 }
 
 func (a *assets) add(img *idm.Image) string {
@@ -1089,6 +1093,7 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 	notes := chapterNotes(ch.paras)
 	refs := chapterRefs(ch.paras, notes)
 	resolve := pageLinkResolver(filename, pageFile)
+	assets.resolve = resolve
 
 	// One aside stays open across its members, including across page breaks:
 	// the page anchor is emitted inside it. It closes on an ID change, on a
