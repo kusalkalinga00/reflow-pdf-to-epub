@@ -70,13 +70,43 @@ type Metadata struct {
 	SourceName string   `json:"sourceName,omitempty"`
 }
 
+// GraphicKind classifies a drawn object on a page.
+type GraphicKind string
+
+const (
+	GraphicPath  GraphicKind = "path"
+	GraphicImage GraphicKind = "image"
+)
+
+// Graphic is one drawn object on a page (path or image, also inside Form XObjects).
+// It feeds figure detection; it is not content.
+type Graphic struct {
+	Page        int         `json:"page"` // 1-based
+	Kind        GraphicKind `json:"kind"`
+	BBox        Rect        `json:"bbox"`               // page USER space (form matrices applied)
+	Segments    int         `json:"segments,omitempty"` // path segment count
+	Curved      bool        `json:"curved,omitempty"`   // >=1 FPDF_SEGMENT_BEZIERTO segment
+	Filled      bool        `json:"filled,omitempty"`   // draw mode fillmode != NONE
+	Stroked     bool        `json:"stroked,omitempty"`  // draw mode stroke == true
+	Fill        [3]uint8    `json:"fill"`               // RGB, alpha ignored
+	Stroke      [3]uint8    `json:"stroke"`
+	StrokeWidth float64     `json:"strokeWidth,omitempty"`
+	PixelWidth  int         `json:"pixelWidth,omitempty"` // images (any size, incl. < 48 px)
+	PixelHeight int         `json:"pixelHeight,omitempty"`
+	InForm      bool        `json:"inForm,omitempty"`
+}
+
 // Page is one page of the source document.
 type Page struct {
 	// Number is 1-based and matches the PDF page index.
 	Number int `json:"number"`
-	// Width and Height are in PDF points (1/72 inch), before rotation.
+	// Width and Height are the displayed page size in PDF points (1/72 inch),
+	// after rotation.
 	Width  float64 `json:"width"`
 	Height float64 `json:"height"`
+	// Box is the unrotated CropBox ∩ MediaBox in user space (MediaBox when
+	// there is no CropBox).
+	Box Rect `json:"box"`
 	// Rotation is the page's display rotation in degrees.
 	Rotation int `json:"rotation"`
 	// Provenance says whether the text on this page is digital or OCR.
@@ -109,6 +139,10 @@ type Block struct {
 	// from JSON: a book's images are megabytes and the model is inspected as
 	// text.
 	Image *Image `json:"image,omitempty"`
+	// Alt is set for KindFigure only: the text drawn inside the figure (labels).
+	Alt string `json:"alt,omitempty"`
+	// Cover is set for KindFigure only, needs Image: the rasterized cover page.
+	Cover bool `json:"cover,omitempty"`
 	// FontSize is the effective text size in points. Extraction derives it from
 	// the glyph bounding box, not from the PDF's nominal font size, because
 	// producers routinely draw 10pt text with a 1pt font and a scaling matrix.
@@ -142,6 +176,9 @@ type Image struct {
 	MediaType   string `json:"mediaType"`
 	PixelWidth  int    `json:"pixelWidth,omitempty"`
 	PixelHeight int    `json:"pixelHeight,omitempty"`
+	// Upright is true for a top-level image on an unrotated page whose draw
+	// matrix has a>0, d>0 and b=c=0, so the encoded bytes can be reused as-is.
+	Upright bool `json:"upright,omitempty"`
 }
 
 // Span is a styled run of text inside a block.
@@ -236,6 +273,7 @@ type Document struct {
 	Meta     Metadata       `json:"meta"`
 	Pages    []Page         `json:"pages"`
 	Blocks   []Block        `json:"blocks"`
+	Graphics []Graphic      `json:"graphics,omitempty"`
 	Outline  []OutlineEntry `json:"outline,omitempty"`
 	Links    []Link         `json:"links,omitempty"`
 	Features Features       `json:"features,omitempty"`
