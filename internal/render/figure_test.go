@@ -252,6 +252,31 @@ func TestRenderTakesFlaggedCoverInASingleChapterBook(t *testing.T) {
 	}
 }
 
+func TestRenderKeepsACoverOnlyFlaggedFigureAsChapterContent(t *testing.T) {
+	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{cover}, 1)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover != nil {
+		t.Errorf("a one-page cover-only figure was taken as the cover: %+v", book.Cover)
+	}
+	if len(book.Chapters) != 1 {
+		t.Fatalf("got %d chapters, want 1: %v", len(book.Chapters), chapterTitlesOf(book))
+	}
+	if len(book.Images) != 1 || book.Images[0].Name != "fig-001.jpg" {
+		t.Fatalf("images = %+v, want the figure embedded once", book.Images)
+	}
+	want := `<figure><img src="../images/fig-001.jpg" alt=""/></figure>`
+	if body := book.Chapters[0].Body; !strings.Contains(body, want) {
+		t.Errorf("chapter body does not retain the figure:\n%s", body)
+	}
+}
+
 func TestRenderIgnoresFlaggedCoverAfterScanPages(t *testing.T) {
 	late := figureBlock("", "Page four art", 4, []byte("page-four"), "image/png")
 	late.Cover = true
