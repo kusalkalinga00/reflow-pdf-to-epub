@@ -85,10 +85,6 @@ func (e *PDFium) objectMatrix(obj references.FPDF_PAGEOBJECT) (matrix, bool) {
 // the form's children cannot be placed reliably and are skipped; the page's
 // top-level objects are still collected.
 func (e *PDFium) pageGraphics(page requests.Page, pageNumber int, pageBox idm.Rect) []idm.Graphic {
-	if !pageBox.Valid() || pageBox.Area() <= 0 {
-		return nil
-	}
-
 	count, err := e.instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
 	if err != nil {
 		return nil
@@ -250,6 +246,11 @@ func (e *PDFium) imageGraphic(page requests.Page, pageNumber int, obj references
 // to lie mostly on the page, and a full-page frame or white background is
 // page furniture rather than drawn artwork.
 func keepGraphic(g idm.Graphic, pageBox idm.Rect) bool {
+	// Without a usable page box there is nothing to measure against, so keep
+	// the object rather than silently erasing the page.
+	if !hasPageBox(pageBox) {
+		return true
+	}
 	if overlapFraction(g.BBox, pageBox) < 0.5 {
 		return false
 	}
@@ -257,9 +258,6 @@ func keepGraphic(g idm.Graphic, pageBox idm.Rect) bool {
 		return true
 	}
 	pageArea := pageBox.Area()
-	if pageArea <= 0 {
-		return false
-	}
 	if g.BBox.Area() >= 0.9*pageArea {
 		return false
 	}
@@ -267,6 +265,13 @@ func keepGraphic(g idm.Graphic, pageBox idm.Rect) bool {
 		return false
 	}
 	return true
+}
+
+// hasPageBox reports whether a page box is usable for geometry filters. A
+// zero box is allowed for hand-built documents, so callers fall back to
+// keeping everything rather than dropping all objects.
+func hasPageBox(box idm.Rect) bool {
+	return box.Valid() && box.Area() > 0
 }
 
 // whiteFill mirrors figures.WhiteFill. Extraction stays below figures in the

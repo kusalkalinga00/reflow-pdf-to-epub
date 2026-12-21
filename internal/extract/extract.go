@@ -771,7 +771,7 @@ func (e *PDFium) images(doc references.FPDF_DOCUMENT, index int, rotation int, p
 		if !box.Valid() || box.Area() <= 0 {
 			continue
 		}
-		if overlapFraction(box, pageBox) < 0.5 {
+		if hasPageBox(pageBox) && overlapFraction(box, pageBox) < 0.5 {
 			continue
 		}
 
