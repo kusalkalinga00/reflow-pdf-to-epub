@@ -295,6 +295,42 @@ func mapKeys(m map[string][]byte) []string {
 	return out
 }
 
+func TestSyntheticJSONBracesJoinedToFigure(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			testpdf.Line{Text: "The quick brown fox jumps over the lazy dog while the printer hums quietly in the background.", Size: 12, X: 72, Y: 790},
+			testpdf.Line{Text: "This second prose line keeps the character-weighted body font size stable at twelve points.", Size: 12, X: 72, Y: 776},
+			testpdf.Line{Text: "More ordinary prose sits above the JSON figure without any figure caption text here.", Size: 12, X: 72, Y: 762},
+			testpdf.Line{Text: `{"instruction": "Identify the correct word."}`, Size: 4.2, X: 100, Y: 520, Font: "mono"},
+			testpdf.Line{Text: `{"output": "The correct spelling is Occasion."}`, Size: 4.2, X: 100, Y: 450, Font: "mono"},
+			testpdf.Line{Text: `{"instruction": "Convert 45 kilometers."}`, Size: 4.2, X: 100, Y: 410, Font: "mono"},
+			testpdf.Line{Text: "{", Size: 6.35, X: 72, Y: 516, Font: "mono"},
+			testpdf.Line{Text: "}", Size: 6.19, X: 72, Y: 446, Font: "mono"},
+			testpdf.Line{Text: "{", Size: 6.02, X: 72, Y: 406, Font: "mono"},
+			testpdf.Line{Text: "}", Size: 6.36, X: 72, Y: 404, Font: "mono"},
+			testpdf.Line{Text: "Figure 9.1 JSON braces beside mono figure labels", Size: 9, X: 100, Y: 340},
+			testpdf.Line{Text: "Ordinary prose below the figure continues with body sized reading text on the page.", Size: 12, X: 72, Y: 300},
+		),
+		testpdf.WithPaths(1,
+			coloredRect(90, 370, 480, 590, 0.95, 0.94, 0.9),
+		),
+	)
+
+	result := runConvert(t, pdf)
+	body := chapterBody(t, result.EPUB)
+	if !strings.Contains(body, "<figcaption>Figure 9.1 JSON braces beside mono figure labels</figcaption>") {
+		t.Fatalf("figure caption missing:\n%s", body)
+	}
+	if strings.Contains(body, "<pre") {
+		t.Errorf("orphan brace-only code block remains in chapter:\n%s", body)
+	}
+	for _, brace := range []string{"<p>{</p>", "<p>}</p>", "<p>{\n}</p>"} {
+		if strings.Contains(body, brace) {
+			t.Errorf("orphan brace paragraph %q remains in chapter:\n%s", brace, body)
+		}
+	}
+}
+
 func TestSyntheticRotatedPageFigureIsUpright(t *testing.T) {
 	pdf := testpdf.Build(1,
 		testpdf.WithMediaBox(func(int) string { return "[0 0 600 800]" }),
