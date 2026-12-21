@@ -285,6 +285,84 @@ func bandBelowDocument() idm.Document {
 	return doc
 }
 
+func orNearCalloutDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 300, 340), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(120, 220, 280, 320), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(140, 240, 260, 300), [3]uint8{40, 160, 90}),
+	)
+	callout := para(1, "User input", rect(300, 280, 360, 286), 5.5)
+	callout.Words = []idm.Word{
+		{Text: "User", Box: rect(300, 280, 315, 286)},
+		{Text: "input", Box: rect(330, 280, 355, 286)},
+	}
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		callout,
+		para(1, "Figure 10.1 Callout just past the cluster", rect(120, 185, 280, 190), 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func unanchoredCaptionInsideDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 400, 280), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(100, 260, 400, 340), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(100, 320, 400, 400), [3]uint8{40, 160, 90}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 9.9 Unanchored caption text inside the cluster", rect(150, 390, 300, 396), 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 50, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func coverNilImageBlockDocument() idm.Document {
+	page := testPage(1)
+	page.TextCoverage = 0.02
+	doc := idm.Document{Pages: []idm.Page{page}}
+	doc.Graphics = append(doc.Graphics, imageG(1, rect(0, 0, 531, 666)))
+	doc.Blocks = append(doc.Blocks, idm.Block{
+		Kind: idm.KindFigure, Page: 1, BBox: rect(0, 0, 531, 666), Confidence: 1,
+	})
+	return doc
+}
+
+func bandBelowCaptionDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 300, 400), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(100, 180, 150, 240), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(154, 180, 204, 240), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(208, 180, 250, 240), [3]uint8{40, 160, 90}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 6.1 Captioned figure above", rect(120, 285, 280, 290), 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 50, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func imageUnionComplexityDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 400, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(100, 250, 400, 300), [3]uint8{200, 80, 60}),
+	)
+	for i := 0; i < 3; i++ {
+		doc.Graphics = append(doc.Graphics, imageG(1, rect(100, 210, 220, 290)))
+	}
+	return doc
+}
+
 func hollowUnionDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1183,6 +1261,56 @@ func detectCases() []detectCase {
 				if !rectNear(r.BBox, wantBox, 1e-9) {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
+			}),
+		detectingCase("callout centres outside expansion still label via line intersection", orNearCalloutDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{5}) {
+					t.Fatalf("Caption = %v, want [5]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{4}) {
+					t.Fatalf("Labels = %v, want [4]", r.Labels)
+				}
+			}),
+		detectingCase("unanchored caption line inside cluster is never a label", unanchoredCaptionInsideDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if len(r.Caption) != 0 {
+					t.Fatalf("Caption = %v, want none (line is unanchored)", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none (regex caption line excluded)", r.Labels)
+				}
+			}),
+		detectingCase("nil-Image figure block does not suppress cover detection", coverNilImageBlockDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !r.Cover {
+					t.Fatalf("Cover = false, want true: %+v", r)
+				}
+			}),
+		detectingCase("cluster below caption stays outside caption band", bandBelowCaptionDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				if len(regions) != 2 {
+					t.Fatalf("got %d regions, want 2 (captioned figure + separate lower diagram): %+v", len(regions), regions)
+				}
+				captioned := 0
+				for _, r := range regions {
+					if len(r.Caption) > 0 {
+						captioned++
+						wantBox := rect(100-3.365, 300-3.365, 300+3.365, 400+3.365)
+						if !rectNear(r.BBox, wantBox, 1e-9) {
+							t.Fatalf("captioned BBox = %v, want %v (lower cluster excluded)", r.BBox, wantBox)
+						}
+					}
+				}
+				if captioned != 1 {
+					t.Fatalf("got %d captioned regions, want 1", captioned)
+				}
+			}),
+		detectingCase("image dominance complexity uses exact image union", imageUnionComplexityDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
 			}),
 		detectingCase("labels never test the hollow union between clusters", hollowUnionDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
