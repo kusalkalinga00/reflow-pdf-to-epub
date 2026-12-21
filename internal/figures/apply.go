@@ -169,10 +169,17 @@ func regionTexts(doc idm.Document, r Region, ev *normalize.HyphenEvidence) (capt
 	}
 
 	caption = ""
-	for j, idx := range r.Caption {
+	seenCaption := make(map[int]bool, len(r.Caption))
+	firstCaption := true
+	for _, idx := range r.Caption {
+		if seenCaption[idx] {
+			continue
+		}
+		seenCaption[idx] = true
 		line := doc.Blocks[idx].Text
-		if j == 0 {
+		if firstCaption {
 			caption = line
+			firstCaption = false
 			continue
 		}
 		caption = ev.JoinLines(caption, line)
