@@ -82,41 +82,129 @@ func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan) [
 	for i, idx := range idxs {
 		lines[i] = blocks[idx]
 	}
-	median := medianPitch(lines)
+	breaks := codeRunBreakPositions(idxs, lines)
 
 	var out []idm.Block
 	appendRun := func(subIdx []int, subLines []idm.Block) {
 		styles := codeLineStyles(blocks, subIdx)
-		code, nums := makeStyledCodeBlock(subIdx, subLines, styles)
-		var anns []idm.CodeAnnotation
-		var planned []plannedAnnotation
-		for i, blockIdx := range subIdx {
+		orderedIdx, orderedLines := subIdx, subLines
+		if hasIndexGap(subIdx) {
+			orderedIdx, orderedLines = orderCodeLines(subIdx, subLines)
+		}
+		code, nums := makeStyledCodeBlock(orderedIdx, orderedLines, styles)
+		type attachedAnnotation struct {
+			ann  idm.CodeAnnotation
+			topY float64
+			topX float64
+		}
+		var items []attachedAnnotation
+		for i, blockIdx := range orderedIdx {
 			for _, item := range plan.byAnchor[blockIdx] {
-				anns = append(anns, idm.CodeAnnotation{Line: nums[i], Text: item.text})
-				planned = append(planned, item)
+				items = append(items, attachedAnnotation{
+					ann:  idm.CodeAnnotation{Line: nums[i], Text: item.text},
+					topY: item.topY,
+					topX: item.topX,
+				})
 			}
 		}
-		if len(anns) > 0 {
-			sort.SliceStable(anns, func(i, j int) bool {
-				if planned[i].topY != planned[j].topY {
-					return planned[i].topY > planned[j].topY
+		if len(items) > 0 {
+			sort.SliceStable(items, func(i, j int) bool {
+				if items[i].topY != items[j].topY {
+					return items[i].topY > items[j].topY
 				}
-				return planned[i].topX < planned[j].topX
+				return items[i].topX < items[j].topX
 			})
+			anns := make([]idm.CodeAnnotation, len(items))
+			for i, item := range items {
+				anns[i] = item.ann
+			}
 			code.Annotations = anns
 		}
 		out = append(out, code)
 	}
 
 	start := 0
-	for i := 1; i < len(idxs); i++ {
-		if pitchBreakAt(lines, i, median) {
-			appendRun(idxs[start:i], lines[start:i])
-			start = i
-		}
+	for _, b := range breaks {
+		appendRun(idxs[start:b], lines[start:b])
+		start = b
 	}
 	appendRun(idxs[start:], lines[start:])
 	return out
+}
+
+// codeRunBreakPositions returns the positions where a code segment splits into
+// separate runs. Pitch breaks are judged inside each originally contiguous
+// chunk, so a wide first gap that was part of an intact baseline chunk cannot
+// split it after annotation blocks have been absorbed.
+func codeRunBreakPositions(idxs []int, lines []idm.Block) []int {
+	var breaks []int
+	for start := 0; start < len(idxs); {
+		end := start + 1
+		for end < len(idxs) && idxs[end] == idxs[end-1]+1 {
+			end++
+		}
+		chunk := lines[start:end]
+		median := medianPitch(chunk)
+		for j := 1; j < len(chunk); j++ {
+			if pitchBreakAt(chunk, j, median) {
+				breaks = append(breaks, start+j)
+			}
+		}
+		start = end
+	}
+	return breaks
+}
+
+// hasIndexGap reports whether idxs contains more than one originally
+// contiguous chunk, meaning annotation blocks were absorbed between them.
+func hasIndexGap(idxs []int) bool {
+	for i := 1; i < len(idxs); i++ {
+		if idxs[i] != idxs[i-1]+1 {
+			return true
+		}
+	}
+	return false
+}
+
+// orderCodeLines puts the lines of a merged run in top-down source order
+// within their column, keeping side-by-side fragments on one baseline ordered
+// left to right. Runs that were already one contiguous chunk are left alone.
+func orderCodeLines(idxs []int, lines []idm.Block) ([]int, []idm.Block) {
+	type item struct {
+		idx  int
+		line idm.Block
+	}
+	items := make([]item, len(idxs))
+	for i := range idxs {
+		items[i] = item{idx: idxs[i], line: lines[i]}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].line.BBox.Y0 > items[j].line.BBox.Y0
+	})
+	const baselineTolerance = 1.0
+	var rows [][]item
+	for _, it := range items {
+		if n := len(rows); n > 0 {
+			row := rows[n-1]
+			if math.Abs(it.line.BBox.Y0-row[0].line.BBox.Y0) <= baselineTolerance {
+				rows[n-1] = append(row, it)
+				continue
+			}
+		}
+		rows = append(rows, []item{it})
+	}
+	outIdx := make([]int, 0, len(items))
+	outLines := make([]idm.Block, 0, len(items))
+	for _, row := range rows {
+		sort.SliceStable(row, func(i, j int) bool {
+			return row[i].line.BBox.X0 < row[j].line.BBox.X0
+		})
+		for _, it := range row {
+			outIdx = append(outIdx, it.idx)
+			outLines = append(outLines, it.line)
+		}
+	}
+	return outIdx, outLines
 }
 
 // pitchBreakAt reports whether the gap before lines[i] separates two runs.
