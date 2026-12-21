@@ -575,11 +575,11 @@ func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body floa
 		c := clusters[i].bbox
 		dist := math.Inf(1)
 
-		// Cluster above caption: its bottom is within 3x body of caption top
-		// with horizontal overlap.
+		// Cluster above caption: its top extends above the caption and its
+		// bottom is within 3x body of the caption top, with horizontal overlap.
 		aboveGap := c.Y0 - capBox.Y1
-		if aboveGap >= 0 && aboveGap <= captionAboveGapBodies*body && overlapX(c, capBox) > 0 {
-			dist = aboveGap
+		if c.Y1 > capBox.Y1 && math.Abs(aboveGap) <= captionAboveGapBodies*body && overlapX(c, capBox) > 0 {
+			dist = math.Abs(aboveGap)
 		}
 
 		// Cluster left of caption (p34/p280): right edge reaches at most 4 pt
