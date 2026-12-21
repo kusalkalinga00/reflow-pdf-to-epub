@@ -167,6 +167,9 @@ func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 			if p.Page < 1 || p.Page > coverScanPages || p.Page > pageCount {
 				continue
 			}
+			if !hasParagraphsOutsidePage(*chapters, ci, p.Page) {
+				return nil, false
+			}
 
 			kept := make([]Paragraph, 0, len(paras)-1)
 			kept = append(kept, paras[:pi]...)
@@ -178,6 +181,21 @@ func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 		}
 	}
 	return nil, false
+}
+
+// hasParagraphsOutsidePage reports whether the book keeps any paragraph when
+// one chapter's given page is removed. A cover is only taken when reading
+// content remains; a one-page image document keeps its figure in a chapter.
+func hasParagraphsOutsidePage(chapters []chapter, target, page int) bool {
+	for ci := range chapters {
+		for _, p := range chapters[ci].paras {
+			if ci == target && p.Page == page {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // dropEmptyChapters removes chapters whose content is now empty. The caller
