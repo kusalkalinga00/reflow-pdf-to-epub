@@ -69,7 +69,7 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 	}
 
 	if positioned > 0 && matched*100 >= outlineDemotionPercent*positioned && body > 0 {
-		demoteUnmatchedHeadings(items, body)
+		demoteUnmatchedHeadings(items, outline)
 	}
 
 	out := make([]Paragraph, 0, len(items))
@@ -97,11 +97,33 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 		if !idm.TitleMatches(p.Text, entry.Title) {
 			continue
 		}
-		if entry.Y <= 0 || idm.InHeadingWindow(entry, p.Box.Y1) {
-			return i
+		if entry.Y > 0 && !headingAtEntry(p, entry) {
+			continue
 		}
+		return i
 	}
 	return -1
+}
+
+// headingAtEntry reports whether paragraph p can be the printed heading the
+// outline entry points at. A single-line heading matches when its top edge is
+// inside the entry's heading window. A heading wrapped over several lines is
+// one paragraph whose box spans all its line tops; the destination may point
+// at any of those lines, so the entry's window matches when its position
+// falls inside the paragraph's vertical extent. Only an already-classified
+// heading takes the wrapped fallback: a body paragraph whose text happens to
+// match an outline title must stay body text.
+func headingAtEntry(p Paragraph, entry idm.OutlineEntry) bool {
+	if idm.InHeadingWindow(entry, p.Box.Y1) {
+		return true
+	}
+	if p.Kind != idm.KindHeading {
+		return false
+	}
+	if p.FontSize <= 0 || p.Box.Height() < 1.6*p.FontSize {
+		return false
+	}
+	return entry.Y >= p.Box.Y0 && entry.Y <= p.Box.Y1
 }
 
 // findMergedHeading looks for a paragraph that begins with the entry's title
@@ -450,17 +472,54 @@ func clampLevel(level int) int {
 	}
 }
 
-// demoteUnmatchedHeadings turns small font-size headings back into body text
-// once the outline has proved it describes the document: a heading the
-// outline does not mention is more likely a callout than a real heading.
-func demoteUnmatchedHeadings(items []workItem, body float64) {
+// demoteUnmatchedHeadings turns every heading the outline does not mention
+// back into body text once the outline has proved it describes the document.
+// Whatever its size, a heading absent from a trusted outline is display text
+// or a callout rather than a section heading.
+//
+// The title page is the one exception: the outline's first entry usually
+// points at the cover rather than the printed title, so the largest heading
+// on pages 1-5 matching entry 0 keeps its h1 (a tie goes to the later page,
+// the title after its half-title). Every other match is demoted.
+func demoteUnmatchedHeadings(items []workItem, outline []idm.OutlineEntry) {
+	keep := -1
 	for i := range items {
 		if items[i].removed || items[i].matched || items[i].p.Kind != idm.KindHeading {
 			continue
 		}
-		if items[i].p.FontSize < 1.8*body {
-			items[i].p.Kind = idm.KindParagraph
-			items[i].p.Level = 0
+		p := items[i].p
+		if !titlePageHeading(p, outline) {
+			continue
+		}
+		if keep < 0 {
+			keep = i
+			continue
+		}
+		best := items[keep].p
+		if p.FontSize > best.FontSize || (p.FontSize == best.FontSize && p.Page > best.Page) {
+			keep = i
 		}
 	}
+
+	for i := range items {
+		if items[i].removed || items[i].matched || items[i].p.Kind != idm.KindHeading {
+			continue
+		}
+		p := &items[i].p
+		if i == keep {
+			p.Level = 1
+			continue
+		}
+		p.Kind = idm.KindParagraph
+		p.Level = 0
+	}
+}
+
+// titlePageHeading reports whether p is the printed title on pages 1-5 that
+// matches the outline's first entry.
+func titlePageHeading(p Paragraph, outline []idm.OutlineEntry) bool {
+	if p.Page < 1 || p.Page > 5 || len(outline) == 0 {
+		return false
+	}
+	return idm.TitleMatches(p.Text, outline[0].Title)
 }

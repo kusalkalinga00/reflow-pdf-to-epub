@@ -414,15 +414,21 @@ func TestApplyOutlineHeadingsDemotion(t *testing.T) {
 
 			got := ApplyOutlineHeadings(paras, outline)
 			small := got[4]
+			large := got[5]
 			if tt.wantDemote {
 				if small.Kind != idm.KindParagraph || small.Level != 0 {
 					t.Errorf("small unmatched heading = %q/%d, want paragraph/0", small.Kind, small.Level)
 				}
-			} else if small.Kind != idm.KindHeading {
-				t.Errorf("small unmatched heading was demoted below threshold: %q", small.Kind)
-			}
-			if got[5].Kind != idm.KindHeading {
-				t.Errorf("large unmatched heading = %q, want heading", got[5].Kind)
+				if large.Kind != idm.KindParagraph || large.Level != 0 {
+					t.Errorf("large unmatched heading = %q/%d, want paragraph/0", large.Kind, large.Level)
+				}
+			} else {
+				if small.Kind != idm.KindHeading {
+					t.Errorf("small unmatched heading was demoted below threshold: %q", small.Kind)
+				}
+				if large.Kind != idm.KindHeading {
+					t.Errorf("large unmatched heading was demoted below threshold: %q", large.Kind)
+				}
 			}
 		})
 	}
@@ -449,7 +455,97 @@ func TestApplyOutlineHeadingsDemotionRatioIgnoresUnpositionedEntries(t *testing.
 	}
 }
 
-func TestApplyOutlineHeadingsDemotionFactorBoundary(t *testing.T) {
+func TestApplyOutlineHeadingsMatchesWrappedHeadingAtLineWindow(t *testing.T) {
+	// A wrapped title is one heading paragraph whose box spans several lines;
+	// its outline destination points inside that box, outside the single-line
+	// window of the top edge. Trusted entries make an unmatched heading get
+	// demoted, so this only passes when the wrapped match path runs.
+	p := Paragraph{
+		Kind:     idm.KindHeading,
+		Level:    3,
+		Text:     "part A Synthetic wrapped title",
+		Page:     12,
+		Box:      idm.Rect{X0: 100, Y0: 400, X1: 420, Y1: 470},
+		FontSize: 20,
+	}
+	paras := []Paragraph{
+		p,
+		bodyPara("First section", 12, 700, 10),
+		bodyPara("Second section", 12, 660, 10),
+		bodyPara("Body text that keeps the body size at ten points across the page.", 12, 600, 10),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "part A\u2014Synthetic wrapped title", Page: 12, Level: 1, Y: 430},
+		{Title: "First section", Page: 12, Level: 2, Y: 700},
+		{Title: "Second section", Page: 12, Level: 2, Y: 660},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[0].Kind != idm.KindHeading || got[0].Level != 1 {
+		t.Errorf("wrapped heading = %q/%d, want heading/1", got[0].Kind, got[0].Level)
+	}
+	if got[1].Kind != idm.KindHeading || got[1].Level != 2 {
+		t.Errorf("first matched heading = %q/%d, want heading/2", got[1].Kind, got[1].Level)
+	}
+	if got[2].Kind != idm.KindHeading || got[2].Level != 2 {
+		t.Errorf("second matched heading = %q/%d, want heading/2", got[2].Kind, got[2].Level)
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotPromoteBodyParagraphMatchingWrappedTitle(t *testing.T) {
+	body := Paragraph{
+		Kind:     idm.KindParagraph,
+		Text:     "Synthetic body block that matches an outline title.",
+		Page:     8,
+		Box:      idm.Rect{X0: 72, Y0: 400, X1: 400, Y1: 440},
+		FontSize: 10,
+	}
+	paras := []Paragraph{
+		body,
+		bodyPara("One", 8, 700, 10),
+		bodyPara("Two", 8, 680, 10),
+		bodyPara("Body text that keeps the body size at ten points across the page.", 8, 620, 10),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "Synthetic body block that matches an outline title.", Page: 8, Level: 1, Y: 420},
+		{Title: "One", Page: 8, Level: 2, Y: 700},
+		{Title: "Two", Page: 8, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[0].Kind != idm.KindParagraph || got[0].Level != 0 {
+		t.Errorf("body paragraph matching a wrapped outline title = %q/%d, want paragraph/0", got[0].Kind, got[0].Level)
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotWidenSingleLineHeadingWindow(t *testing.T) {
+	p := Paragraph{
+		Kind:     idm.KindHeading,
+		Level:    1,
+		Text:     "Heading",
+		Page:     1,
+		Box:      idm.Rect{X0: 72, Y0: 694, X1: 300, Y1: 704},
+		FontSize: 10,
+	}
+	paras := []Paragraph{
+		bodyPara("One", 1, 650, 10),
+		bodyPara("Two", 1, 620, 10),
+		bodyPara("Body text that sets the body size for the page at ten points.", 1, 580, 10),
+		p,
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "One", Page: 1, Level: 2, Y: 650},
+		{Title: "Two", Page: 1, Level: 2, Y: 620},
+		{Title: "Heading", Page: 1, Level: 1, Y: 700},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[3].Kind != idm.KindParagraph || got[3].Level != 0 {
+		t.Errorf("single-line paragraph above the window = %q/%d, want demoted paragraph/0", got[3].Kind, got[3].Level)
+	}
+}
+
+func TestApplyOutlineHeadingsDemotesLargeUnmatchedHeadings(t *testing.T) {
 	paras := []Paragraph{
 		bodyPara("One", 1, 700, 10),
 		bodyPara("Two", 1, 680, 10),
@@ -457,6 +553,7 @@ func TestApplyOutlineHeadingsDemotionFactorBoundary(t *testing.T) {
 		headingCandidate("Below factor", 1, 500, 17.9),
 		headingCandidate("At factor", 1, 460, 18.0),
 		headingCandidate("Above factor", 1, 420, 18.1),
+		headingCandidate("Display text", 1, 380, 40),
 	}
 	outline := []idm.OutlineEntry{
 		{Title: "One", Page: 1, Level: 2, Y: 700},
@@ -464,14 +561,117 @@ func TestApplyOutlineHeadingsDemotionFactorBoundary(t *testing.T) {
 	}
 
 	got := ApplyOutlineHeadings(paras, outline)
-	if got[3].Kind != idm.KindParagraph {
-		t.Errorf("17.9pt heading (body 10, 1.8x = 18) was not demoted: %q", got[3].Kind)
+	for i := 3; i < len(got); i++ {
+		if got[i].Kind != idm.KindParagraph || got[i].Level != 0 {
+			t.Errorf("unmatched %q at %vpt = %q/%d, want paragraph/0", got[i].Text, got[i].FontSize, got[i].Kind, got[i].Level)
+		}
 	}
-	if got[4].Kind != idm.KindHeading {
-		t.Errorf("18.0pt heading at exactly 1.8x body was demoted: %q", got[4].Kind)
+	if got[0].Kind != idm.KindHeading || got[0].Level != 2 || got[1].Kind != idm.KindHeading || got[1].Level != 2 {
+		t.Errorf("matched headings = %q/%d and %q/%d, want heading/2", got[0].Kind, got[0].Level, got[1].Kind, got[1].Level)
 	}
-	if got[5].Kind != idm.KindHeading {
-		t.Errorf("18.1pt heading above 1.8x body was demoted: %q", got[5].Kind)
+}
+
+func TestApplyOutlineHeadingsDemotesBackCoverTextWhenTrusted(t *testing.T) {
+	paras := []Paragraph{
+		bodyPara("One", 6, 700, 10),
+		bodyPara("Two", 6, 680, 10),
+		bodyPara("Body text keeps the body size at ten points across the page.", 6, 600, 10),
+		headingCandidate("DISPLAY HEADLINE FROM BACK COVER", 10, 600, 24),
+		headingCandidate("X", 10, 560, 36),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "One", Page: 6, Level: 2, Y: 700},
+		{Title: "Two", Page: 6, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	for _, i := range []int{3, 4} {
+		if got[i].Kind != idm.KindParagraph || got[i].Level != 0 {
+			t.Errorf("back-cover display text %q = %q/%d, want paragraph/0", got[i].Text, got[i].Kind, got[i].Level)
+		}
+	}
+}
+
+func TestApplyOutlineHeadingsKeepsTitlePageHeading(t *testing.T) {
+	title := headingCandidate("The Book Title", 5, 700, 30)
+	title.Level = 1
+	blurb := headingCandidate("Large back cover blurb", 10, 600, 30)
+	paras := []Paragraph{
+		title,
+		bodyPara("One", 10, 700, 10),
+		bodyPara("Two", 10, 680, 10),
+		bodyPara("Body text keeps the body size at ten points across the page.", 10, 620, 10),
+		blurb,
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "The Book Title", Page: 1, Level: 1, Y: 666},
+		{Title: "One", Page: 10, Level: 2, Y: 700},
+		{Title: "Two", Page: 10, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if len(got) != len(paras) {
+		t.Fatalf("got %d paragraphs, want %d: %+v", len(got), len(paras), got)
+	}
+	if got[0].Kind != idm.KindHeading || got[0].Level != 1 {
+		t.Errorf("title page heading = %q/%d, want heading/1", got[0].Kind, got[0].Level)
+	}
+	if got[4].Kind != idm.KindParagraph || got[4].Level != 0 {
+		t.Errorf("large unmatched back cover text = %q/%d, want paragraph/0", got[4].Kind, got[4].Level)
+	}
+}
+
+func TestApplyOutlineHeadingsKeepsOnlyLargestTitlePageHeading(t *testing.T) {
+	halfTitle := headingCandidate("The Book Title", 3, 680, 14)
+	halfTitle.Level = 2
+	title := headingCandidate("The Book Title", 5, 700, 30)
+	title.Level = 2
+	paras := []Paragraph{
+		halfTitle,
+		title,
+		bodyPara("One", 10, 700, 10),
+		bodyPara("Two", 10, 680, 10),
+		bodyPara("Body text keeps the body size at ten points across the page.", 10, 620, 10),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "The Book Title", Page: 1, Level: 1, Y: 666},
+		{Title: "One", Page: 10, Level: 2, Y: 700},
+		{Title: "Two", Page: 10, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[0].Kind != idm.KindParagraph || got[0].Level != 0 {
+		t.Errorf("small half-title = %q/%d, want paragraph/0", got[0].Kind, got[0].Level)
+	}
+	if got[1].Kind != idm.KindHeading || got[1].Level != 1 {
+		t.Errorf("large title page heading = %q/%d, want heading/1", got[1].Kind, got[1].Level)
+	}
+}
+
+func TestApplyOutlineHeadingsTitlePageTieKeepsLaterPage(t *testing.T) {
+	first := headingCandidate("The Book Title", 4, 700, 24)
+	first.Level = 2
+	later := headingCandidate("The Book Title", 5, 700, 24)
+	later.Level = 2
+	paras := []Paragraph{
+		first,
+		later,
+		bodyPara("One", 10, 700, 10),
+		bodyPara("Two", 10, 680, 10),
+		bodyPara("Body text keeps the body size at ten points across the page.", 10, 620, 10),
+	}
+	outline := []idm.OutlineEntry{
+		{Title: "The Book Title", Page: 1, Level: 1, Y: 666},
+		{Title: "One", Page: 10, Level: 2, Y: 700},
+		{Title: "Two", Page: 10, Level: 2, Y: 680},
+	}
+
+	got := ApplyOutlineHeadings(paras, outline)
+	if got[0].Kind != idm.KindParagraph || got[0].Level != 0 {
+		t.Errorf("earlier tied title heading = %q/%d, want paragraph/0", got[0].Kind, got[0].Level)
+	}
+	if got[1].Kind != idm.KindHeading || got[1].Level != 1 {
+		t.Errorf("later tied title heading = %q/%d, want heading/1", got[1].Kind, got[1].Level)
 	}
 }
 

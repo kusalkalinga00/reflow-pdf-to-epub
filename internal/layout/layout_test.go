@@ -1296,3 +1296,131 @@ func TestFoliosBelowTheSixPercentBandAreRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleOccurrenceOutlineRunningHeadIsHeader(t *testing.T) {
+	doc := document(4,
+		block("Body text on page one.", 1, 72, 600, 520, 612),
+		block("Body text on page two.", 2, 72, 600, 520, 612),
+		block("Body text on page three.", 3, 72, 600, 520, 612),
+		block("Synthetic Section Title", 3, 180, 806, 380, 816),
+		block("Body text on page four.", 4, 72, 600, 520, 612),
+	)
+	doc.Outline = []idm.OutlineEntry{{Title: "Synthetic Section Title", Page: 3, Level: 2, Y: 600}}
+
+	out := Apply(doc)
+	for _, b := range out.Blocks {
+		if b.Text != "Synthetic Section Title" {
+			continue
+		}
+		if b.Page != 3 || b.BBox.Y1 != 816 {
+			t.Fatalf("unexpected block %+v", b)
+		}
+		if b.Kind != idm.KindHeader {
+			t.Errorf("single-occurrence running head = %q, want header", b.Kind)
+		}
+	}
+}
+
+func TestSingleOccurrenceRunningHeadKeepsPrintedHeadingAtOutlineY(t *testing.T) {
+	doc := document(4,
+		block("Body text on page one.", 1, 72, 600, 520, 612),
+		block("Body text on page two.", 2, 72, 600, 520, 612),
+		block("Body text on page three.", 3, 72, 600, 520, 612),
+		block("Section Title", 3, 72, 802, 250, 812),
+		block("Body text on page four.", 4, 72, 600, 520, 612),
+	)
+	doc.Outline = []idm.OutlineEntry{{Title: "Section Title", Page: 3, Level: 1, Y: 810}}
+
+	out := Apply(doc)
+	for _, b := range out.Blocks {
+		if b.Text == "Section Title" && b.Kind.IsFurniture() {
+			t.Errorf("printed heading at outline Y was marked %q", b.Kind)
+		}
+	}
+}
+
+func TestSingleOccurrenceRunningHeadPositionlessOutlineUnaffected(t *testing.T) {
+	doc := document(4,
+		block("Body text on page one.", 1, 72, 600, 520, 612),
+		block("Body text on page two.", 2, 72, 600, 520, 612),
+		block("Body text on page three.", 3, 72, 600, 520, 612),
+		block("Section Title", 3, 72, 806, 250, 816),
+		block("Ghost Title", 3, 280, 806, 450, 816),
+		block("Body text on page four.", 4, 72, 600, 520, 612),
+	)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Section Title", Page: 3, Level: 1},
+		{Title: "Ghost Title", Page: 0, Level: 1, Y: 816},
+	}
+
+	out := Apply(doc)
+	for _, b := range out.Blocks {
+		if (b.Text == "Section Title" || b.Text == "Ghost Title") && b.Kind.IsFurniture() {
+			t.Errorf("positionless outline running head %q on page %d was marked %q", b.Text, b.Page, b.Kind)
+		}
+	}
+}
+
+func TestSingleOccurrenceRunningHeadShortDocumentUnaffected(t *testing.T) {
+	doc := document(2,
+		block("Body text on page one.", 1, 72, 600, 520, 612),
+		block("Section Title", 1, 72, 806, 250, 816),
+		block("Body text on page two.", 2, 72, 600, 520, 612),
+	)
+	doc.Outline = []idm.OutlineEntry{{Title: "Section Title", Page: 1, Level: 1, Y: 600}}
+
+	out := Apply(doc)
+	for _, b := range out.Blocks {
+		if b.Text == "Section Title" && b.Kind.IsFurniture() {
+			t.Errorf("running head in a two-page document was marked %q", b.Kind)
+		}
+	}
+}
+
+func TestSingleOccurrenceRunningHeadGuards(t *testing.T) {
+	long := strings.Repeat("x", runningHeadMaxRunes+1)
+	tests := []struct {
+		name    string
+		text    string
+		page    int
+		y0, y1  float64
+		outline idm.OutlineEntry
+	}{
+		{
+			name: "over 120 runes", text: long, page: 3, y0: 806, y1: 816,
+			outline: idm.OutlineEntry{Title: long, Page: 3, Level: 1, Y: 600},
+		},
+		{
+			name: "larger than body", text: "Section Title", page: 3, y0: 796, y1: 816,
+			outline: idm.OutlineEntry{Title: "Section Title", Page: 3, Level: 1, Y: 600},
+		},
+		{
+			name: "below the top band", text: "Section Title", page: 3, y0: 776, y1: 788,
+			outline: idm.OutlineEntry{Title: "Section Title", Page: 3, Level: 1, Y: 600},
+		},
+		{
+			name: "outline entry on a later page", text: "Section Title", page: 3, y0: 806, y1: 816,
+			outline: idm.OutlineEntry{Title: "Section Title", Page: 4, Level: 1, Y: 600},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := document(4,
+				block("Body text on page one.", 1, 72, 600, 520, 612),
+				block("Body text on page two.", 2, 72, 600, 520, 612),
+				block("Body text on page three.", 3, 72, 500, 520, 512),
+				block(tt.text, tt.page, 72, tt.y0, 450, tt.y1),
+				block("Body text on page four.", 4, 72, 600, 520, 612),
+			)
+			doc.Outline = []idm.OutlineEntry{tt.outline}
+
+			out := Apply(doc)
+			for _, b := range out.Blocks {
+				if b.Text == tt.text && b.Kind.IsFurniture() {
+					t.Errorf("running head candidate was marked %q", b.Kind)
+				}
+			}
+		})
+	}
+}
