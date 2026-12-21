@@ -165,13 +165,14 @@ func (e *PDFium) ExtractDoc(ctx context.Context, src io.ReaderAt, size int64, op
 			return out, err
 		}
 
-		page, blocks, links, err := e.extractPage(ctx, doc.Document, i)
+		page, blocks, links, graphics, err := e.extractPage(ctx, doc.Document, i)
 		if err != nil {
 			return out, fmt.Errorf("page %d: %w", i+1, err)
 		}
 		out.Pages = append(out.Pages, page)
 		out.Blocks = append(out.Blocks, blocks...)
 		out.Links = append(out.Links, links...)
+		out.Graphics = append(out.Graphics, graphics...)
 
 		if opts.Progress != nil {
 			opts.Progress(i+1, count.PageCount)
@@ -188,17 +189,17 @@ func (e *PDFium) ExtractDoc(ctx context.Context, src io.ReaderAt, size int64, op
 	return out, nil
 }
 
-func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, index int) (idm.Page, []idm.Block, []idm.Link, error) {
+func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, index int) (idm.Page, []idm.Block, []idm.Link, []idm.Graphic, error) {
 	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
 
 	size, err := e.instance.GetPageSize(&requests.GetPageSize{Page: page})
 	if err != nil {
-		return idm.Page{}, nil, nil, fmt.Errorf("page size: %w", err)
+		return idm.Page{}, nil, nil, nil, fmt.Errorf("page size: %w", err)
 	}
 
 	rotation, err := e.instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: page})
 	if err != nil {
-		return idm.Page{}, nil, nil, fmt.Errorf("page rotation: %w", err)
+		return idm.Page{}, nil, nil, nil, fmt.Errorf("page rotation: %w", err)
 	}
 
 	box := e.pageBox(page)
@@ -209,7 +210,7 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 		CollectFontInformation: true,
 	})
 	if err != nil {
-		return idm.Page{}, nil, nil, fmt.Errorf("page text: %w", err)
+		return idm.Page{}, nil, nil, nil, fmt.Errorf("page text: %w", err)
 	}
 
 	metrics := loadPageMetrics(e.instance, page, text.Chars)
@@ -225,13 +226,16 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 
 	// A page with no text layer is either blank or a scan. OCR is the only way
 	// to tell, and the only way to recover it.
-	figures, skipped := e.images(doc, index)
+	pageNumber := index + 1
+	rotationDegrees := int(rotation.PageRotation) * 90
+	graphics := e.pageGraphics(page, pageNumber, box)
+	figures, skipped := e.images(doc, index, rotationDegrees, box)
 	e.skippedImages += skipped
 
 	if len(lines) == 0 && e.opts.OCR != nil {
 		recognized, err := e.ocrPage(ctx, page, size.Width, size.Height)
 		if err != nil {
-			return idm.Page{}, nil, nil, fmt.Errorf("ocr: %w", err)
+			return idm.Page{}, nil, nil, nil, fmt.Errorf("ocr: %w", err)
 		}
 		if len(recognized) > 0 {
 			lines = recognized
@@ -239,20 +243,20 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 		}
 	}
 
-	links := e.links(doc, page, index+1)
-	blocks := append(blocksFromLines(lines, index+1, links), figures...)
+	links := e.links(doc, page, pageNumber)
+	blocks := append(blocksFromLines(lines, pageNumber, links), figures...)
 
 	out := idm.Page{
-		Number:       index + 1,
+		Number:       pageNumber,
 		Width:        size.Width,
 		Height:       size.Height,
 		Box:          box,
-		Rotation:     int(rotation.PageRotation) * 90,
+		Rotation:     rotationDegrees,
 		Provenance:   provenance,
 		TextCoverage: coverage(lines, size.Width, size.Height),
 	}
 
-	return out, blocks, links, nil
+	return out, blocks, links, graphics, nil
 }
 
 // links recovers the page's hyperlink annotations.
@@ -715,7 +719,11 @@ func abs(f float64) float64 {
 // image object's own bitmap, which PDFium rasterises for us. Only an object
 // PDFium cannot rasterise is counted as skipped: silence would be worse than a
 // reported gap.
-func (e *PDFium) images(doc references.FPDF_DOCUMENT, index int) ([]idm.Block, int) {
+// images() stays top-level only: form-nested images are left to Graphics and
+// figure rasterisation so they are never decoded twice. Images mostly off the
+// page are skipped silently (they are not a conversion failure and must not
+// inflate ImagesSkipped).
+func (e *PDFium) images(doc references.FPDF_DOCUMENT, index int, rotation int, pageBox idm.Rect) ([]idm.Block, int) {
 	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
 
 	objects, err := e.instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
@@ -763,11 +771,22 @@ func (e *PDFium) images(doc references.FPDF_DOCUMENT, index int) ([]idm.Block, i
 		if !box.Valid() || box.Area() <= 0 {
 			continue
 		}
+		if hasPageBox(pageBox) && overlapFraction(box, pageBox) < 0.5 {
+			continue
+		}
 
 		image, ok := e.imageObject(obj.PageObject, meta.ImageMetadata)
 		if !ok {
 			skipped++
 			continue
+		}
+		// Passing the encoded bytes through is only safe when the page is not
+		// displayed rotated and the object's matrix is a pure positive scale:
+		// a negative d flips raw samples vertically, and any rotation or shear
+		// means raw pixels are stored sideways.
+		if rotation == 0 {
+			m, known := e.objectMatrix(obj.PageObject)
+			image.Upright = uprightMatrix(m, known)
 		}
 
 		blocks = append(blocks, idm.Block{

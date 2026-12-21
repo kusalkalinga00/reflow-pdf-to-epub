@@ -1,6 +1,8 @@
 package extract
 
 import (
+	"github.com/klippa-app/go-pdfium/requests"
+
 	"bytes"
 	"context"
 	"fmt"
@@ -192,6 +194,11 @@ func TestExtractPageBoxInheritsMediaBoxFromPageTree(t *testing.T) {
 		t.Fatalf("Extract: %v", err)
 	}
 	want := idm.Rect{X0: 100, Y0: 100, X1: 695, Y1: 942}
+	if !boundingBoxSupported(t, e, pdf) {
+		// The plain build cannot read an inherited box: it keeps the page's
+		// size at the origin rather than an empty box.
+		want = idm.Rect{X1: 595, Y1: 842}
+	}
 	if got := doc.Pages[0].Box; got != want {
 		t.Errorf("Page.Box = %+v, want %+v", got, want)
 	}
@@ -237,4 +244,46 @@ func TestIntersectBoxes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSizedBoxUnrotatesTheDisplayedSize pins the plain-build fallback: the
+// displayed size of a quarter-turned page is swapped back to user space.
+func TestSizedBoxUnrotatesTheDisplayedSize(t *testing.T) {
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	for _, degrees := range []int{0, 90, 180, 270} {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[0 0 300 500]" }),
+			testpdf.WithRotate(1, degrees))
+		doc, err := e.instance.OpenDocument(&requests.OpenDocument{File: &pdf})
+		if err != nil {
+			t.Fatalf("open pdf: %v", err)
+		}
+		page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: 0}}
+		got := e.sizedBox(page)
+		e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+
+		want := idm.Rect{X1: 300, Y1: 500}
+		if got != want {
+			t.Errorf("rotate %d: sizedBox = %+v, want %+v", degrees, got, want)
+		}
+	}
+}
+
+// boundingBoxSupported reports whether this build exposes the experimental
+// FPDF_GetPageBoundingBox call.
+func boundingBoxSupported(t *testing.T, e *PDFium, pdf []byte) bool {
+	t.Helper()
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{File: &pdf})
+	if err != nil {
+		t.Fatalf("open pdf: %v", err)
+	}
+	defer e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: 0}}
+	_, err = e.instance.FPDF_GetPageBoundingBox(&requests.FPDF_GetPageBoundingBox{Page: page})
+	return err == nil
 }

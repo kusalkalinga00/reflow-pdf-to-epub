@@ -34,7 +34,7 @@ func (e *PDFium) pageBox(page requests.Page) idm.Rect {
 
 	mediaResp, err := e.instance.FPDFPage_GetMediaBox(&requests.FPDFPage_GetMediaBox{Page: page})
 	if err != nil {
-		return idm.Rect{}
+		return e.sizedBox(page)
 	}
 	media := idm.Rect{
 		X0: float64(mediaResp.Left), Y0: float64(mediaResp.Bottom),
@@ -56,6 +56,22 @@ func (e *PDFium) pageBox(page requests.Page) idm.Rect {
 		return media
 	}
 	return intersectBoxes(media, crop)
+}
+
+// sizedBox is the last resort when no box entry can be read, which is an
+// inherited MediaBox in the plain build: the page's displayed size, unrotated,
+// at the origin. An empty box would hide every graphic and image on the page.
+func (e *PDFium) sizedBox(page requests.Page) idm.Rect {
+	size, err := e.instance.GetPageSize(&requests.GetPageSize{Page: page})
+	if err != nil {
+		return idm.Rect{}
+	}
+	w, h := size.Width, size.Height
+	rot, err := e.instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: page})
+	if err == nil && int(rot.PageRotation)%2 == 1 {
+		w, h = h, w
+	}
+	return idm.Rect{X1: w, Y1: h}
 }
 
 // intersectBoxes returns the shared area of two rects. A degenerate result
