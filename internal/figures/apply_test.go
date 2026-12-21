@@ -339,6 +339,9 @@ func TestApplyOverlappingRegionsFirstWins(t *testing.T) {
 		if len(out.Blocks) != 1 {
 			t.Fatalf("blocks = %d, want 1 figure: %+v", len(out.Blocks), out.Blocks)
 		}
+		if out.Blocks[0].Text != "Figure 1.2" {
+			t.Errorf("Text = %q, want one copy of the caption", out.Blocks[0].Text)
+		}
 		if out.Blocks[0].Alt != "label" {
 			t.Errorf("Alt = %q, want one copy of the label", out.Blocks[0].Alt)
 		}
@@ -402,7 +405,7 @@ func TestApplyAltTruncation(t *testing.T) {
 }
 
 func TestApplyTruncatesLabelAlt(t *testing.T) {
-	longLabel := strings.Repeat("word ", 30) + "tail"
+	longLabel := strings.Repeat("word ", 60) + "tail"
 	doc := applyTestDoc(
 		textBlock(longLabel, 0),
 		textBlock("Figure 3. Long", 0),
@@ -416,12 +419,10 @@ func TestApplyTruncatesLabelAlt(t *testing.T) {
 		t.Fatalf("blocks = %d, want 1", len(out.Blocks))
 	}
 	alt := out.Blocks[0].Alt
-	if len([]rune(alt)) > altMaxRunes {
-		t.Fatalf("Alt has %d runes, want <= %d", len([]rune(alt)), altMaxRunes)
-	}
-	want := strings.Repeat("word ", 30) + "tail"
-	if !strings.HasPrefix(want, alt) || strings.HasSuffix(alt, " ") {
-		t.Errorf("Alt = %q, want prefix cut at last space", alt)
+	want := strings.Repeat("word ", 49) + "word"
+	if alt != want {
+		t.Errorf("Alt = %q (%d runes), want exact cut %q (%d runes)",
+			alt, len([]rune(alt)), want, len([]rune(want)))
 	}
 	assertValid(t, out)
 }
