@@ -755,6 +755,28 @@ func calloutContinuationDocument() idm.Document {
 	return doc
 }
 
+// inCropLabelsDocument places small annotation lines between two wide-set
+// panels: they are inside the final region bbox but outside every cluster's
+// capture pad, so only the in-crop pass can claim them. Full-width body prose
+// and a Figure prose mention stay text.
+func inCropLabelsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 130, 400), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(310, 300, 340, 400), [3]uint8{200, 80, 60}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 9.8 Wide panels with gap annotations", rect(100, 285, 340, 291), 5.5),
+		para(1, "callout text", rect(200, 350, 260, 356), 5.5),
+		para(1, "Short bold label", rect(200, 335, 250, 341), 6.7),
+		para(1, "This full width body prose stays in the text flow.", rect(138, 370, 302, 376), 6.7),
+		para(1, "Figure 1.2 trend", rect(190, 320, 290, 326), 7.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1155,6 +1177,16 @@ func detectCases() []detectCase {
 					if regionMentions(r, idx) {
 						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
 					}
+				}
+			}),
+		detectingCase("in-crop gap annotations become labels; body prose and Figure mention stay text", inCropLabelsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6}) {
+					t.Fatalf("Labels = %v, want [5 6]", r.Labels)
 				}
 			}),
 		detectingCase("wrapped callout lines grow transitively but body line stops", calloutContinuationDocument,
