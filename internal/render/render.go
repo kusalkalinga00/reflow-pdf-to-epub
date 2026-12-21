@@ -158,20 +158,23 @@ func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
 // takeFlaggedCover removes the first Cover-flagged figure on a page in the
 // cover scan range from whichever chapter holds it.
 func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
-	for ci := range *chapters {
-		paras := (*chapters)[ci].paras
-		for _, p := range paras {
+	for _, c := range *chapters {
+		for _, p := range c.paras {
 			if p.Kind != idm.KindFigure || !p.Cover || p.Image == nil || len(p.Image.Data) == 0 {
 				continue
 			}
 			if p.Page < 1 || p.Page > coverScanPages || p.Page > pageCount {
 				continue
 			}
-			if !hasParagraphsOutsidePage(*chapters, ci, p.Page) {
+			if !hasParagraphsOutsidePage(*chapters, p.Page) {
 				return nil, false
 			}
 
-			(*chapters)[ci].paras = withoutPage(paras, p.Page)
+			// Chapters can share a page; the cover page leaves every chapter
+			// together with its anchors and text.
+			for i := range *chapters {
+				(*chapters)[i].paras = withoutPage((*chapters)[i].paras, p.Page)
+			}
 			cover := &epub.Cover{Data: p.Image.Data, MediaType: p.Image.MediaType}
 			dropEmptyChapters(chapters)
 			return cover, true
@@ -180,16 +183,15 @@ func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 	return nil, false
 }
 
-// hasParagraphsOutsidePage reports whether the book keeps any paragraph when
-// one chapter's given page is removed. A cover is only taken when reading
-// content remains; a one-page image document keeps its figure in a chapter.
-func hasParagraphsOutsidePage(chapters []chapter, target, page int) bool {
-	for ci := range chapters {
-		for _, p := range chapters[ci].paras {
-			if ci == target && p.Page == page {
-				continue
+// hasParagraphsOutsidePage reports whether the book keeps any paragraph on a
+// page other than one given page. A cover is only taken when reading content
+// remains; a one-page image document keeps its figure in a chapter.
+func hasParagraphsOutsidePage(chapters []chapter, page int) bool {
+	for _, c := range chapters {
+		for _, p := range c.paras {
+			if p.Page != page {
+				return true
 			}
-			return true
 		}
 	}
 	return false
