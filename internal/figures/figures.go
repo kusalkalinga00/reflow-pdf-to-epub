@@ -11,6 +11,7 @@
 package figures
 
 import (
+	"math"
 	"sort"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -39,7 +40,8 @@ func BodyFontSize(blocks []idm.Block) float64 {
 	total := 0
 
 	for _, b := range blocks {
-		if b.Kind != idm.KindParagraph || b.Mono || b.FontSize <= 0 {
+		if b.Kind != idm.KindParagraph || b.Mono ||
+			b.FontSize <= 0 || math.IsNaN(b.FontSize) || math.IsInf(b.FontSize, 0) {
 			continue
 		}
 		n := len([]rune(b.Text))
@@ -60,9 +62,15 @@ func BodyFontSize(blocks []idm.Block) float64 {
 	sort.Float64s(sizes)
 
 	seen := 0
-	for _, size := range sizes {
+	for i, size := range sizes {
 		seen += chars[size]
-		if seen*2 >= total {
+		if seen*2 > total {
+			return size
+		}
+		if seen*2 == total {
+			if i+1 < len(sizes) {
+				return (size + sizes[i+1]) / 2
+			}
 			return size
 		}
 	}

@@ -34,6 +34,21 @@ func TestBodyFontSize(t *testing.T) {
 			want:   10,
 		},
 		{
+			name: "NaN and infinite sizes ignored",
+			blocks: []idm.Block{
+				para("not a number", math.NaN()),
+				para("positive infinity", math.Inf(1)),
+				para("negative infinity", math.Inf(-1)),
+				para("body", 10),
+			},
+			want: 10,
+		},
+		{
+			name:   "exact even split averages the two middle sizes",
+			blocks: []idm.Block{para("abcd", 10), para("efgh", 12)},
+			want:   11,
+		},
+		{
 			name:   "smaller size with more characters wins",
 			blocks: []idm.Block{para("abcdefghij", 10), para("123", 12)},
 			want:   10,
@@ -65,14 +80,14 @@ func TestBodyFontSize(t *testing.T) {
 			want:   12,
 		},
 		{
-			name: "median across three sizes",
+			name: "even split across three sizes averages the middle pair",
 			blocks: []idm.Block{
 				para("aaaaaaaaaa", 7),
 				para("bbbbbbbbbb", 7),
 				para("cccccccccc", 9),
 				para("dddddddddd", 11),
 			},
-			want: 7,
+			want: 8,
 		},
 	}
 
