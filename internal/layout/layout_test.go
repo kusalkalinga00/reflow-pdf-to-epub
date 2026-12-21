@@ -260,7 +260,7 @@ func TestDistinctFigureCaptionsMatchingOutlineTitleSurvive(t *testing.T) {
 	}
 }
 
-func TestRepeatedLogoWithOutlineTitleCaptionIsFurniture(t *testing.T) {
+func TestRepeatedLogoWithOutlineTitleCaptionSurvives(t *testing.T) {
 	logo := []byte("\x89PNG\r\n\x1a\nlogo-bytes")
 	var blocks []idm.Block
 	var outline []idm.OutlineEntry
@@ -295,11 +295,11 @@ func TestRepeatedLogoWithOutlineTitleCaptionIsFurniture(t *testing.T) {
 			figures++
 		}
 	}
-	if headers != 4 {
-		t.Errorf("headers = %d, want 4 (the repeated logo)", headers)
+	if headers != 0 {
+		t.Errorf("headers = %d, want 0 (figures are never furniture)", headers)
 	}
-	if figures != 0 {
-		t.Errorf("figures = %d, want 0", figures)
+	if figures != 4 {
+		t.Errorf("figures = %d, want 4", figures)
 	}
 }
 
@@ -338,7 +338,7 @@ func TestFiguresWithoutImageDataAreNeverFurniture(t *testing.T) {
 	}
 }
 
-func TestRepeatedLogoFigureInEdgeBandIsFurniture(t *testing.T) {
+func TestRepeatedLogoFigureInEdgeBandSurvives(t *testing.T) {
 	logo := []byte("\x89PNG\r\n\x1a\nlogo-bytes")
 	var blocks []idm.Block
 	for p := 1; p <= 4; p++ {
@@ -365,11 +365,11 @@ func TestRepeatedLogoFigureInEdgeBandIsFurniture(t *testing.T) {
 			figures++
 		}
 	}
-	if headers != 4 {
-		t.Errorf("headers = %d, want 4 (the repeated logo)", headers)
+	if headers != 0 {
+		t.Errorf("headers = %d, want 0 (figures are never furniture)", headers)
 	}
-	if figures != 0 {
-		t.Errorf("figures = %d, want 0", figures)
+	if figures != 4 {
+		t.Errorf("figures = %d, want 4", figures)
 	}
 }
 
