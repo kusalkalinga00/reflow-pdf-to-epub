@@ -2,7 +2,9 @@ package figures
 
 import (
 	"math"
+	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -513,6 +515,134 @@ func (c *graphicCluster) isAxisAlignedRectBox() bool {
 		}
 	}
 	return true
+}
+
+// figureCaptionPattern matches the first line of a figure caption. "Table ..."
+// lines deliberately do not match: tables stay text for applyTables.
+var figureCaptionPattern = regexp.MustCompile(`^Figure\s+[A-Z]?\d+(\.\d+)*\b`)
+
+// isCaptionStart reports whether b can open a figure caption: the Figure
+// pattern at a font size at most 0.97x body.
+func isCaptionStart(b idm.Block, body float64) bool {
+	if body <= 0 || b.Kind == idm.KindFigure {
+		return false
+	}
+	if b.FontSize > captionMaxFontRatio*body {
+		return false
+	}
+	return figureCaptionPattern.MatchString(b.Text)
+}
+
+// sameColumn reports whether two line boxes share a text column: their left
+// edges within 4 pt or at least half their narrower width overlapping.
+func sameColumn(a, b idm.Rect) bool {
+	if math.Abs(a.X0-b.X0) <= captionColumnX0Tol {
+		return true
+	}
+	minW := math.Min(a.Width(), b.Width())
+	if minW <= 0 {
+		return false
+	}
+	return overlapX(a, b) >= captionColumnOverlap*minW
+}
+
+// isCaptionContinuation reports whether nb continues the caption that started
+// at first, following prev.
+func isCaptionContinuation(nb, first, prev idm.Block, fs0 float64) bool {
+	if nb.Kind == idm.KindFigure || strings.TrimSpace(nb.Text) == "" {
+		return false
+	}
+	if math.Abs(nb.FontSize-fs0) > captionFontTol {
+		return false
+	}
+	if !sameColumn(first.BBox, nb.BBox) {
+		return false
+	}
+	if nb.BBox.Y1 >= prev.BBox.Y1 {
+		return false
+	}
+	gap := prev.BBox.Y0 - nb.BBox.Y1
+	return gap <= captionLineGapFactor*fs0
+}
+
+// bestClusterForCaption returns the cluster a caption box anchors to, either
+// directly above it or directly left of it, choosing the nearest match.
+func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body float64) (int, bool) {
+	best := -1
+	bestDist := math.Inf(1)
+	for i := range clusters {
+		c := clusters[i].bbox
+		dist := math.Inf(1)
+
+		// Cluster above caption: its bottom is within 3x body of caption top
+		// with horizontal overlap.
+		aboveGap := c.Y0 - capBox.Y1
+		if aboveGap >= 0 && aboveGap <= captionAboveGapBodies*body && overlapX(c, capBox) > 0 {
+			dist = aboveGap
+		}
+
+		// Cluster left of caption (p34/p280): right edge reaches at most 4 pt
+		// into the caption and vertical bands are within 2x body.
+		if c.X1 <= capBox.X0+captionRightEdgeSlack &&
+			gapY(c, capBox) <= captionSideGapBodies*body {
+			d := math.Max(0, capBox.X0-c.X1)
+			if d < dist {
+				dist = d
+			}
+		}
+
+		if dist < bestDist {
+			bestDist = dist
+			best = i
+		}
+	}
+	return best, best >= 0
+}
+
+// findCaptionAnchors groups caption first lines with their continuation lines
+// and maps each accepted group to its anchor cluster. used contains every block
+// index accepted as a caption line so labels never claim those lines.
+func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluster, pageBlocks []int) (map[int][]int, map[int]bool) {
+	anchors := make(map[int][]int, len(clusters))
+	used := make(map[int]bool)
+	if body <= 0 || len(clusters) == 0 {
+		return anchors, used
+	}
+	for pos, idx := range pageBlocks {
+		if used[idx] {
+			continue
+		}
+		first := doc.Blocks[idx]
+		if !isCaptionStart(first, body) {
+			continue
+		}
+		lines := []int{idx}
+		groupBox := first.BBox
+		prev := first
+		fs0 := first.FontSize
+		for k := pos + 1; k < len(pageBlocks); k++ {
+			j := pageBlocks[k]
+			if used[j] {
+				break
+			}
+			next := doc.Blocks[j]
+			if !isCaptionContinuation(next, first, prev, fs0) {
+				break
+			}
+			lines = append(lines, j)
+			groupBox = unionRect(groupBox, next.BBox)
+			prev = next
+		}
+		ci, ok := bestClusterForCaption(groupBox, clusters, body)
+		if !ok {
+			continue
+		}
+		for _, line := range lines {
+			used[line] = true
+		}
+		anchors[ci] = append(anchors[ci], lines...)
+	}
+	return anchors, used
 }
 
 // Detect finds figure regions in a document.
