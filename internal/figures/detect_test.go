@@ -597,6 +597,38 @@ func p7LikeDocument() idm.Document {
 	return doc
 }
 
+func splitDiagramDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 122, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(126, 200, 148, 250), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(152, 200, 174, 250), [3]uint8{40, 160, 90}),
+		curvedG(1, rect(194, 200, 216, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(218, 200, 240, 250), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(242, 200, 264, 250), [3]uint8{40, 160, 90}),
+	)
+	doc.Blocks = bodyRun(1, 650, 4)
+	return doc
+}
+
+func splitDiagramBoundaryDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 122, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(126, 200, 148, 250), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(152, 200, 174, 250), [3]uint8{40, 160, 90}),
+		curvedG(1, rect(224, 200, 246, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(248, 200, 270, 250), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(272, 200, 298, 250), [3]uint8{40, 160, 90}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "alpha beta gamma delta epsilon", rect(182, 215, 212, 221), testBody),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1315,6 +1347,20 @@ func detectCases() []detectCase {
 		detectingCase("small non-dominant image with two paths rejected", smallImageNotDominantDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("split uncaptioned diagram halves merge into one region", splitDiagramDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(100-3.365, 200-3.365, 264+3.365, 250+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("body boundary stops split-diagram merge", splitDiagramBoundaryDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				if len(regions) != 2 {
+					t.Fatalf("got %d regions, want 2: %+v", len(regions), regions)
+				}
 			}),
 		detectingCase("nested diagram boxes with short labels stay a region", p7LikeDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {

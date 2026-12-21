@@ -171,6 +171,15 @@ func overlapX(a, b idm.Rect) float64 {
 	return x
 }
 
+// overlapY is the height of the shared vertical band, or 0 when disjoint.
+func overlapY(a, b idm.Rect) float64 {
+	y := math.Min(a.Y1, b.Y1) - math.Max(a.Y0, b.Y0)
+	if y <= 0 {
+		return 0
+	}
+	return y
+}
+
 // rectCenter returns the centre point of r.
 func rectCenter(r idm.Rect) (x, y float64) {
 	return (r.X0 + r.X1) / 2, (r.Y0 + r.Y1) / 2
@@ -854,6 +863,33 @@ func separatedByBodyBoundary(cand, unionBox idm.Rect, boundaries []bodyBoundaryL
 		}
 		if overlapX(bl.box, cand) > 0 || overlapX(bl.box, unionBox) > 0 {
 			return true
+		}
+	}
+	return false
+}
+
+// boundaryBetween reports whether a boundary line separates two bboxes, either
+// across a vertical gap or across a horizontal gap.
+func boundaryBetween(a, b idm.Rect, boundaries []bodyBoundaryLine) bool {
+	if a.Y0 >= b.Y1 || b.Y0 >= a.Y1 {
+		return separatedByBodyBoundary(a, b, boundaries)
+	}
+	if a.X1 < b.X0 || b.X1 < a.X0 {
+		low, high := a.X1, b.X0
+		if b.X1 < a.X0 {
+			low, high = b.X1, a.X0
+		}
+		if high <= low {
+			return false
+		}
+		for _, bl := range boundaries {
+			cx := (bl.box.X0 + bl.box.X1) / 2
+			if cx <= low || cx >= high {
+				continue
+			}
+			if overlapY(bl.box, a) > 0 || overlapY(bl.box, b) > 0 {
+				return true
+			}
 		}
 	}
 	return false
@@ -1613,20 +1649,21 @@ func Detect(doc idm.Document) []Region {
 			}
 		}
 
+		mergeBoundaries := append([]bodyBoundaryLine(nil), boundaries...)
+		for _, st := range states {
+			for _, line := range st.lines {
+				mergeBoundaries = append(mergeBoundaries, bodyBoundaryLine{
+					idx:     line,
+					box:     doc.Blocks[line].BBox,
+					caption: true,
+				})
+			}
+		}
+
 		// Leftover fragments (only clusters with raw area < 2500 pt²) on the
 		// figure side of a caption merge into that captioned region, unless a
 		// body boundary or another anchored caption separates them.
 		if len(states) > 0 {
-			mergeBoundaries := append([]bodyBoundaryLine(nil), boundaries...)
-			for _, st := range states {
-				for _, line := range st.lines {
-					mergeBoundaries = append(mergeBoundaries, bodyBoundaryLine{
-						idx:     line,
-						box:     doc.Blocks[line].BBox,
-						caption: true,
-					})
-				}
-			}
 			for changed := true; changed; {
 				changed = false
 				for ci := range clusters {
@@ -1709,6 +1746,52 @@ func Detect(doc idm.Document) []Region {
 				labels:   parts.labels,
 				images:   make(map[int]float64),
 			})
+		}
+
+		// Adjacent uncaptioned diagram clusters with no boundary between them
+		// (p369's two halves) are one figure and merge into one region.
+		if len(cands) > 1 {
+			mergeGap := captionBandPadBodies * body
+			for merged := true; merged; {
+				merged = false
+				for i := 0; i < len(cands) && !merged; i++ {
+					if cands[i].captioned {
+						continue
+					}
+					boxI := clusterSetBBox(clusters, cands[i].clusters)
+					for j := i + 1; j < len(cands); j++ {
+						if cands[j].captioned {
+							continue
+						}
+						boxJ := clusterSetBBox(clusters, cands[j].clusters)
+						gx, gy := gapX(boxI, boxJ), gapY(boxI, boxJ)
+						if gx > mergeGap || gy > mergeGap || (gx > 0 && gy > 0) {
+							continue
+						}
+						if boundaryBetween(boxI, boxJ, mergeBoundaries) {
+							continue
+						}
+						ids := append([]int(nil), cands[i].clusters...)
+						for _, ci := range cands[j].clusters {
+							ids = insertSortedInt(ids, ci)
+						}
+						rawBox := clusterSetBBox(clusters, ids)
+						if rawBox.Area() < uncaptionedMinArea || rawBox.Area() > uncaptionedMaxPageFrac*box.Area() {
+							continue
+						}
+						parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
+						if !ok {
+							continue
+						}
+						cands[i].clusters = ids
+						cands[i].bbox = parts.bbox
+						cands[i].labels = parts.labels
+						cands = append(cands[:j], cands[j+1:]...)
+						merged = true
+						break
+					}
+				}
+			}
 		}
 		if len(cands) == 0 {
 			continue
