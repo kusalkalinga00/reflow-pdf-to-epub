@@ -87,10 +87,7 @@ func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan) [
 	var out []idm.Block
 	appendRun := func(subIdx []int, subLines []idm.Block) {
 		styles := codeLineStyles(blocks, subIdx)
-		orderedIdx, orderedLines := subIdx, subLines
-		if hasIndexGap(subIdx) {
-			orderedIdx, orderedLines = orderCodeLines(subIdx, subLines)
-		}
+		orderedIdx, orderedLines := orderCodeLines(subIdx, subLines)
 		code, nums := makeStyledCodeBlock(orderedIdx, orderedLines, styles)
 		type attachedAnnotation struct {
 			ann  idm.CodeAnnotation
@@ -155,20 +152,9 @@ func codeRunBreakPositions(idxs []int, lines []idm.Block) []int {
 	return breaks
 }
 
-// hasIndexGap reports whether idxs contains more than one originally
-// contiguous chunk, meaning annotation blocks were absorbed between them.
-func hasIndexGap(idxs []int) bool {
-	for i := 1; i < len(idxs); i++ {
-		if idxs[i] != idxs[i-1]+1 {
-			return true
-		}
-	}
-	return false
-}
-
-// orderCodeLines puts the lines of a merged run in top-down source order
-// within their column, keeping side-by-side fragments on one baseline ordered
-// left to right. Runs that were already one contiguous chunk are left alone.
+// orderCodeLines puts the lines of a run in top-down source order within
+// their column, keeping side-by-side fragments on one baseline ordered left
+// to right.
 func orderCodeLines(idxs []int, lines []idm.Block) ([]int, []idm.Block) {
 	type item struct {
 		idx  int
