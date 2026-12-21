@@ -1,0 +1,872 @@
+package figures
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+)
+
+const (
+	testBody   = 6.73
+	bodySample = "The quick brown fox jumps over the lazy dog while the printer hums quietly in the background."
+)
+
+func testPage(num int) idm.Page {
+	return idm.Page{
+		Number:       num,
+		Width:        531,
+		Height:       666,
+		Box:          idm.Rect{X0: 0, Y0: 0, X1: 531, Y1: 666},
+		Provenance:   idm.ProvenanceDigital,
+		TextCoverage: 0.2,
+	}
+}
+
+func rect(x0, y0, x1, y1 float64) idm.Rect {
+	return idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}
+}
+
+func para(page int, text string, box idm.Rect, fs float64) idm.Block {
+	return idm.Block{
+		Kind:       idm.KindParagraph,
+		Text:       text,
+		Page:       page,
+		BBox:       box,
+		Confidence: 1,
+		FontSize:   fs,
+	}
+}
+
+func monoLine(page int, text string, box idm.Rect, fs float64) idm.Block {
+	b := para(page, text, box, fs)
+	b.Mono = true
+	return b
+}
+
+func figureBlock(page int, box idm.Rect, upright bool) idm.Block {
+	return idm.Block{
+		Kind:       idm.KindFigure,
+		Page:       page,
+		BBox:       box,
+		Confidence: 1,
+		Image: &idm.Image{
+			MediaType:   "image/png",
+			PixelWidth:  200,
+			PixelHeight: 200,
+			Upright:     upright,
+		},
+	}
+}
+
+func pathG(page int, box idm.Rect) idm.Graphic {
+	return idm.Graphic{
+		Page:     page,
+		Kind:     idm.GraphicPath,
+		BBox:     box,
+		Segments: 5,
+		Filled:   true,
+		Fill:     [3]uint8{100, 150, 200},
+	}
+}
+
+func curvedG(page int, box idm.Rect, fill [3]uint8) idm.Graphic {
+	g := pathG(page, box)
+	g.Curved = true
+	g.Fill = fill
+	return g
+}
+
+func ruleG(page int, box idm.Rect) idm.Graphic {
+	return idm.Graphic{
+		Page:     page,
+		Kind:     idm.GraphicPath,
+		BBox:     box,
+		Segments: 2,
+		Filled:   true,
+		Fill:     [3]uint8{0, 0, 0},
+	}
+}
+
+func imageG(page int, box idm.Rect) idm.Graphic {
+	return idm.Graphic{
+		Page:        page,
+		Kind:        idm.GraphicImage,
+		BBox:        box,
+		PixelWidth:  200,
+		PixelHeight: 200,
+	}
+}
+
+// bodyRun returns count long body lines at the given font size, descending
+// from yTop, spanning the text column.
+func bodyRun(page int, yTop float64, count int) []idm.Block {
+	out := make([]idm.Block, count)
+	for i := 0; i < count; i++ {
+		y1 := yTop - float64(i)*8
+		out[i] = para(page, bodySample, rect(60, y1-6, 470, y1), testBody)
+	}
+	return out
+}
+
+// labelLine builds a small one-line label centred at (cx, cy).
+func labelLine(page int, text string, cx, cy, fs float64) idm.Block {
+	return para(page, text, rect(cx-20, cy-3, cx+20, cy+3), fs)
+}
+
+// lineBlock builds a text line from its left edge, bottom and top.
+func lineBlock(page int, text string, x0, y0, y1, fs float64) idm.Block {
+	width := float64(len([]rune(text))) * fs * 0.45
+	return para(page, text, rect(x0, y0, x0+width, y1), fs)
+}
+
+func p25Paths(page int) []idm.Graphic {
+	out := make([]idm.Graphic, 0, 22)
+	for row := 0; row < 11; row++ {
+		y0 := 201 + float64(row)*13
+		for col := 0; col < 2; col++ {
+			x0, x1 := 100.0, 198.0
+			if col == 1 {
+				x0, x1 = 202.0, 300.0
+			}
+			g := pathG(page, rect(x0, y0, x1, y0+9))
+			if (row+col)%2 == 1 {
+				g.Fill = [3]uint8{200, 100, 50}
+			}
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func p25Document() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, p25Paths(1)...)
+
+	var blocks []idm.Block
+	blocks = append(blocks, bodyRun(1, 640, 2)...)
+	blocks = append(blocks,
+		labelLine(1, "Output", 302, 280, 5.5),
+		labelLine(1, "Input", 98, 260, 5.5),
+	)
+	captionTexts := []string{
+		"Figure 1.1 Vector figure",
+		"with five lines of",
+		"caption text wrapped",
+		"under the diagram in",
+		"small type here",
+	}
+	captionSizes := []float64{5.32, 5.45, 5.86, 5.5, 5.4}
+	for i := range captionTexts {
+		y1 := 190 - float64(i)*6.5
+		blocks = append(blocks, lineBlock(1, captionTexts[i], 110, y1-5, y1, captionSizes[i]))
+	}
+	blocks = append(blocks, bodyRun(1, 120, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func p27Document() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	tile1 := rect(102.3, 395.8, 301.4, 611.4)
+	tile2 := rect(300.8, 360.5, 400.3, 611.4)
+	tile3 := rect(102.3, 360.5, 301.4, 396.4)
+	doc.Graphics = append(doc.Graphics,
+		imageG(1, tile1),
+		imageG(1, tile2),
+		imageG(1, tile3),
+		idm.Graphic{
+			Page: 1, Kind: idm.GraphicPath, BBox: rect(400, 450, 430, 458),
+			Segments: 2, Stroked: true, StrokeWidth: 1,
+		},
+		idm.Graphic{
+			Page: 1, Kind: idm.GraphicPath, BBox: rect(400, 350, 430, 358),
+			Segments: 2, Stroked: true, StrokeWidth: 1,
+		},
+	)
+
+	blocks := []idm.Block{
+		figureBlock(1, tile1, true),
+		figureBlock(1, tile2, true),
+		figureBlock(1, tile3, true),
+	}
+	blocks = append(blocks, bodyRun(1, 660, 2)...)
+	blocks = append(blocks,
+		labelLine(1, "User input", 110, 480, 5.6),
+		labelLine(1, "Model output", 420, 380, 5.6),
+		lineBlock(1, "Figure 1.2 A chat screenshot", 120, 335, 340, 5.5),
+		lineBlock(1, "with callout labels", 120, 328.5, 333.5, 5.6),
+	)
+	blocks = append(blocks, bodyRun(1, 150, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func rightCaptionDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(80, 300, 110, 320), [3]uint8{220, 80, 60}),
+		curvedG(1, rect(115, 300, 145, 320), [3]uint8{80, 160, 90}),
+		curvedG(1, rect(150, 300, 180, 320), [3]uint8{70, 120, 200}),
+		pathG(1, rect(185, 300, 200, 320)),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 1.7 Right-side caption", 213, 306, 312, 5.5),
+		lineBlock(1, "second caption line", 213, 298, 304, 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+func caption645Document() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		pathG(1, rect(100, 200, 150, 220)),
+		pathG(1, rect(154, 200, 204, 220)),
+		pathG(1, rect(208, 200, 258, 220)),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 2.3 Borderline caption at 6.45 pt", 120, 186, 192, 6.45),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+func proseMentionDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 180, 230)))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 3.7 shows the pipeline in detail.", rect(100, 184, 300, 190), testBody),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+func tableDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		ruleG(1, rect(100, 300, 400, 301.5)),
+		ruleG(1, rect(100, 280, 400, 281.5)),
+		ruleG(1, rect(100, 260, 400, 261.5)),
+		pathG(1, rect(110, 255, 180, 305)),
+		pathG(1, rect(210, 255, 280, 305)),
+		pathG(1, rect(310, 255, 380, 305)),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Table 1.1 The pretraining dataset", 110, 240, 245, 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+func sidebarDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	box := pathG(1, rect(100, 300, 350, 400))
+	box.Fill = [3]uint8{247, 245, 232}
+	doc.Graphics = append(doc.Graphics, box)
+	lines := []string{
+		"Sidebar body line one keeps the callout in the text flow.",
+		"Sidebar body line two keeps the callout in the text flow.",
+		"Sidebar body line three keeps the callout in the text flow.",
+		"Sidebar body line four keeps the callout in the text flow.",
+	}
+	for i, text := range lines {
+		y1 := 390 - float64(i)*10
+		doc.Blocks = append(doc.Blocks, para(1, text, rect(110, y1-6, 340, y1), testBody))
+	}
+	return doc
+}
+
+func listingBarDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	bar := pathG(1, rect(100, 300, 472, 314))
+	bar.Fill = [3]uint8{112, 166, 204}
+	doc.Graphics = append(doc.Graphics, bar)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "Listing 2.1 A code listing title", rect(110, 302, 440, 310), testBody),
+	)
+	return doc
+}
+
+func chapterOpenerDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 353, 420), [3]uint8{240, 235, 210}),
+		curvedG(1, rect(110, 310, 160, 410), [3]uint8{120, 120, 120}),
+		curvedG(1, rect(180, 300, 350, 420), [3]uint8{70, 100, 160}),
+	)
+	doc.Blocks = bodyRun(1, 120, 4)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "Chapter opener title", rect(170, 360, 320, 390), 28),
+	)
+	return doc
+}
+
+func annotatedCodeDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 140, 220), [3]uint8{220, 80, 60}),
+		pathG(1, rect(144, 200, 184, 220)),
+		pathG(1, rect(188, 200, 228, 220)),
+	)
+	doc.Graphics[1].Fill = [3]uint8{80, 160, 90}
+	doc.Graphics[2].Fill = [3]uint8{70, 120, 200}
+	code := []string{
+		"func main() {",
+		"    x := 1",
+		"    y := 2",
+		"}",
+	}
+	for i, text := range code {
+		y1 := 216 - float64(i)*5
+		doc.Blocks = append(doc.Blocks, monoLine(1, text, rect(105, y1-4, 223, y1), 5))
+	}
+	return doc
+}
+
+func annotatedBodyTextDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 150, 260), [3]uint8{220, 80, 60}),
+		curvedG(1, rect(154, 200, 204, 260), [3]uint8{80, 160, 90}),
+		curvedG(1, rect(208, 200, 258, 260), [3]uint8{70, 120, 200}),
+	)
+	lines := []string{
+		"alpha beta gamma delta epsilon",
+		"zeta eta theta iota kappa",
+		"lambda mu nu xi omicron",
+		"pi rho sigma tau upsilon",
+	}
+	for i, text := range lines {
+		y1 := 250 - float64(i)*10
+		doc.Blocks = append(doc.Blocks, para(1, text, rect(105, y1-6, 230, y1), testBody))
+	}
+	return doc
+}
+
+func captionedCodeDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 140, 260), [3]uint8{220, 80, 60}),
+		pathG(1, rect(144, 200, 184, 260)),
+		pathG(1, rect(188, 200, 228, 260)),
+	)
+	doc.Graphics[1].Fill = [3]uint8{80, 160, 90}
+	doc.Graphics[2].Fill = [3]uint8{70, 120, 200}
+	blocks := bodyRun(1, 650, 4)
+	code := []string{
+		"func main() {",
+		"    x := 1",
+		"    y := 2",
+		"    print(x + y)",
+		"}",
+	}
+	for i, text := range code {
+		y1 := 250 - float64(i)*8
+		blocks = append(blocks, monoLine(1, text, rect(105, y1-5, 225, y1), 5))
+	}
+	blocks = append(blocks,
+		lineBlock(1, "Figure 4.1 Annotated listing", 100, 185, 190, 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+func slideDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(20, 20, 520, 480), [3]uint8{235, 230, 205}),
+		curvedG(1, rect(100, 100, 140, 140), [3]uint8{220, 80, 60}),
+		curvedG(1, rect(200, 200, 240, 240), [3]uint8{80, 160, 90}),
+	)
+	return doc
+}
+
+func smallDiagramDocument() idm.Document {
+	page := idm.Page{
+		Number:     1,
+		Width:      531,
+		Height:     666,
+		Provenance: idm.ProvenanceDigital,
+	}
+	doc := idm.Document{Pages: []idm.Page{page}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 150, 240), [3]uint8{100, 150, 200}),
+		pathG(1, rect(154, 200, 204, 240)),
+		pathG(1, rect(208, 200, 250, 240)),
+	)
+	doc.Graphics[1].Fill = [3]uint8{200, 80, 40}
+	doc.Graphics[2].Fill = [3]uint8{40, 160, 90}
+	return doc
+}
+
+func passThroughDocument(upright bool, rotation int, withLabel bool) idm.Document {
+	page := testPage(1)
+	page.Rotation = rotation
+	doc := idm.Document{Pages: []idm.Page{page}}
+	box := rect(100, 200, 300, 400)
+	doc.Graphics = append(doc.Graphics, imageG(1, box))
+	doc.Blocks = append(doc.Blocks, figureBlock(1, box, upright))
+	if withLabel {
+		doc.Blocks = append(doc.Blocks, labelLine(1, "Inside label", 200, 300, testBody))
+	}
+	return doc
+}
+
+func coverLLMDocument() idm.Document {
+	page := testPage(1)
+	page.TextCoverage = 0.026
+	doc := idm.Document{Pages: []idm.Page{page}}
+	full := imageG(1, rect(-1.1, -1.1, 532.2, 667.1))
+	full.InForm = true
+	triangle := pathG(1, rect(398.4, 533, 540.4, 675))
+	triangle.Fill = [3]uint8{209, 35, 42}
+	doc.Graphics = append(doc.Graphics, full, triangle)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "SCRATCH", rect(100, 500, 400, 530), 30),
+		para(1, "FROM BUILD A Sebastian Raschka MANNING", rect(100, 440, 420, 470), 20),
+	)
+	return doc
+}
+
+func coverInvoiceP2Document() idm.Document {
+	page := testPage(1)
+	page.Width, page.Height = 595.5, 841.9
+	page.Box = rect(0, 0, 595.5, 841.9)
+	page.TextCoverage = 0.021
+	doc := idm.Document{Pages: []idm.Page{page}}
+	for i := 0; i < 5; i++ {
+		white := pathG(1, rect(0, 697.9, 595.5, 841.9))
+		white.Fill = [3]uint8{255, 255, 255}
+		doc.Graphics = append(doc.Graphics, white)
+	}
+	doc.Blocks = append(doc.Blocks,
+		para(1, strings.Repeat("a", 205), rect(60, 100, 500, 110), testBody),
+	)
+	return doc
+}
+
+func coverInvoiceP1Document() idm.Document {
+	page := testPage(1)
+	page.Width, page.Height = 595.5, 841.9
+	page.Box = rect(0, 0, 595.5, 841.9)
+	page.TextCoverage = 0.077
+	doc := idm.Document{Pages: []idm.Page{page}}
+	for i := 0; i < 16; i++ {
+		y := 100 + float64(i)*30
+		doc.Graphics = append(doc.Graphics, ruleG(1, rect(80, y, 500, y+1.5)))
+	}
+	doc.Blocks = append(doc.Blocks,
+		para(1, strings.Repeat("b", 300), rect(60, 650, 500, 660), testBody),
+		para(1, strings.Repeat("c", 286), rect(60, 630, 500, 640), testBody),
+	)
+	return doc
+}
+
+func coverHarryDocument() idm.Document {
+	page := testPage(1)
+	page.TextCoverage = 0
+	doc := idm.Document{Pages: []idm.Page{page}}
+	box := rect(20, 20, 511, 646) // ~0.87 of the page
+	doc.Graphics = append(doc.Graphics, imageG(1, box))
+	doc.Blocks = append(doc.Blocks, figureBlock(1, box, true))
+	return doc
+}
+
+func coverPage4Document() idm.Document {
+	var pages []idm.Page
+	for i := 1; i <= 4; i++ {
+		p := testPage(i)
+		p.TextCoverage = 0.05
+		pages = append(pages, p)
+	}
+	pages[3].TextCoverage = 0.01
+	doc := idm.Document{Pages: pages}
+	for i := 1; i <= 3; i++ {
+		doc.Blocks = append(doc.Blocks, para(i, "Page text on an early page.", rect(60, 600, 300, 608), testBody))
+	}
+	doc.Blocks = append(doc.Blocks, para(4, "Cover text", rect(60, 600, 200, 620), 20))
+	full := pathG(4, rect(0, 0, 531, 666))
+	full.Segments = 4
+	doc.Graphics = append(doc.Graphics, full)
+	return doc
+}
+
+type detectCase struct {
+	name  string
+	build func() idm.Document
+	check func(t *testing.T, doc idm.Document, regions []Region)
+}
+
+func detectingCase(name string, build func() idm.Document, check func(t *testing.T, doc idm.Document, regions []Region)) detectCase {
+	return detectCase{name: name, build: build, check: check}
+}
+
+func expectNoRegions(t *testing.T, doc idm.Document, regions []Region) {
+	t.Helper()
+	if len(regions) != 0 {
+		t.Fatalf("got %d regions, want none: %+v", len(regions), regions)
+	}
+}
+
+func expectOneRegion(t *testing.T, doc idm.Document, regions []Region) Region {
+	t.Helper()
+	if len(regions) != 1 {
+		t.Fatalf("got %d regions, want 1: %+v", len(regions), regions)
+	}
+	return regions[0]
+}
+
+func detectCases() []detectCase {
+	return []detectCase{
+		detectingCase("p25-like captioned vector figure", p25Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if r.Page != 1 || r.Cover || r.Raster || r.PassThrough != -1 {
+					t.Fatalf("unexpected region flags: %+v", r)
+				}
+				if !reflect.DeepEqual(r.Caption, []int{4, 5, 6, 7, 8}) {
+					t.Fatalf("Caption = %v, want [4 5 6 7 8]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{2, 3}) {
+					t.Fatalf("Labels = %v, want [2 3]", r.Labels)
+				}
+				if len(r.Images) != 0 {
+					t.Fatalf("Images = %v, want none", r.Images)
+				}
+				wantBox := rect(100-3.365, 201-3.365, 300+3.365, 340+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+				for _, idx := range []int{0, 1, 9, 10} {
+					if regionMentions(r, idx) {
+						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
+					}
+				}
+			}),
+		detectingCase("p27-like tiled screenshot with callouts", p27Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !r.Raster {
+					t.Fatalf("Raster = false, want true: %+v", r)
+				}
+				if r.PassThrough != -1 {
+					t.Fatalf("PassThrough = %d, want -1", r.PassThrough)
+				}
+				if !reflect.DeepEqual(r.Images, []int{0, 1, 2}) {
+					t.Fatalf("Images = %v, want [0 1 2]", r.Images)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6}) {
+					t.Fatalf("Labels = %v, want [5 6]", r.Labels)
+				}
+				if !reflect.DeepEqual(r.Caption, []int{7, 8}) {
+					t.Fatalf("Caption = %v, want [7 8]", r.Caption)
+				}
+			}),
+		detectingCase("p34/p280-like right-side caption", rightCaptionDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4, 5}) {
+					t.Fatalf("Caption = %v, want [4 5]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				wantBox := rect(80-3.365, 300-3.365, 200+3.365, 320+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("caption at 6.45pt (0.96x body) accepted", caption645Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+			}),
+		detectingCase("body-size prose mention is not a caption", proseMentionDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("Table caption and ruled table cluster rejected", tableDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("sidebar box stays text", sidebarDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("listing title bar stays text", listingBarDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("chapter opener title rejects cluster", chapterOpenerDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("annotated code with mono lines rejected", annotatedCodeDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("annotated body-size lines rejected by D2", annotatedBodyTextDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("captioned region may hold code-like lines", captionedCodeDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{9}) {
+					t.Fatalf("Caption = %v, want [9]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{4, 5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [4 5 6 7 8]", r.Labels)
+				}
+			}),
+		detectingCase("whole-slide uncaptioned cluster rejected", slideDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("small complex uncaptioned diagram accepted (zero Box fallback)", smallDiagramDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if r.Caption != nil || len(r.Labels) != 0 || len(r.Images) != 0 {
+					t.Fatalf("unexpected members: %+v", r)
+				}
+				if r.Raster || r.Cover || r.PassThrough != -1 {
+					t.Fatalf("unexpected flags: %+v", r)
+				}
+				wantBox := rect(100-2, 200-2, 250+2, 240+2)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("single upright image passes through", func() idm.Document {
+			return passThroughDocument(true, 0, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Images, []int{0}) || r.PassThrough != 0 {
+				t.Fatalf("Images=%v PassThrough=%d, want [0] and 0", r.Images, r.PassThrough)
+			}
+			if !r.Raster || r.Cover {
+				t.Fatalf("unexpected flags: %+v", r)
+			}
+		}),
+		detectingCase("non-upright image rasterizes", func() idm.Document {
+			return passThroughDocument(false, 0, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Images, []int{0}) || r.PassThrough != -1 {
+				t.Fatalf("Images=%v PassThrough=%d, want [0] and -1", r.Images, r.PassThrough)
+			}
+		}),
+		detectingCase("image with label inside rasterizes", func() idm.Document {
+			return passThroughDocument(true, 0, true)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Images, []int{0}) || !reflect.DeepEqual(r.Labels, []int{1}) {
+				t.Fatalf("Images=%v Labels=%v, want [0] and [1]", r.Images, r.Labels)
+			}
+			if r.PassThrough != -1 {
+				t.Fatalf("PassThrough = %d, want -1", r.PassThrough)
+			}
+		}),
+		detectingCase("rotated page image rasterizes", func() idm.Document {
+			return passThroughDocument(true, 90, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if r.PassThrough != -1 {
+				t.Fatalf("PassThrough = %d, want -1", r.PassThrough)
+			}
+		}),
+		detectingCase("llm page 1-like cover", coverLLMDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !r.Cover || !r.Raster || r.PassThrough != -1 {
+					t.Fatalf("unexpected flags: %+v", r)
+				}
+				if r.Page != 1 || !rectNear(r.BBox, doc.Pages[0].Box, 1e-9) {
+					t.Fatalf("Page=%d BBox=%v, want page 1 box %v", r.Page, r.BBox, doc.Pages[0].Box)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{0, 1}) {
+					t.Fatalf("Labels = %v, want [0 1]", r.Labels)
+				}
+				if len(r.Images) != 0 || r.Caption != nil {
+					t.Fatalf("unexpected images/caption: %+v", r)
+				}
+			}),
+		detectingCase("invoice page 2-like white rects are not a cover", coverInvoiceP2Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("invoice page 1-like rules are not a cover", coverInvoiceP1Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("Harry-like raw image cover is not re-detected", coverHarryDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("cover candidate on page 4 is ignored", coverPage4Document,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+	}
+}
+
+func rectNear(a, b idm.Rect, eps float64) bool {
+	abs := func(v float64) float64 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	return abs(a.X0-b.X0) <= eps && abs(a.Y0-b.Y0) <= eps &&
+		abs(a.X1-b.X1) <= eps && abs(a.Y1-b.Y1) <= eps
+}
+
+func regionMentions(r Region, idx int) bool {
+	for _, v := range r.Caption {
+		if v == idx {
+			return true
+		}
+	}
+	for _, v := range r.Labels {
+		if v == idx {
+			return true
+		}
+	}
+	for _, v := range r.Images {
+		if v == idx {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDetect(t *testing.T) {
+	for _, tc := range detectCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := tc.build()
+			regions := Detect(doc)
+			tc.check(t, doc, regions)
+		})
+	}
+}
+
+func TestDetectDeterminismAndDisjointness(t *testing.T) {
+	for _, tc := range detectCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := tc.build()
+			first := Detect(doc)
+			second := Detect(doc)
+			if !reflect.DeepEqual(first, second) {
+				t.Fatalf("Detect is not deterministic:\nfirst  %+v\nsecond %+v", first, second)
+			}
+
+			seen := make(map[int]string)
+			claim := func(kind string, ri, idx int) {
+				if prev, ok := seen[idx]; ok {
+					t.Fatalf("block %d claimed by both %s and region %d %s", idx, prev, ri, kind)
+				}
+				seen[idx] = "region " + string(rune('0'+ri)) + " " + kind
+			}
+			for ri, r := range first {
+				if r.Page < 1 || r.Page > len(doc.Pages) {
+					t.Fatalf("region %d page = %d out of range", ri, r.Page)
+				}
+				box := pageBox(doc.Pages[r.Page-1])
+				if !r.BBox.Valid() || r.BBox.Area() <= 0 {
+					t.Fatalf("region %d has invalid bbox %v", ri, r.BBox)
+				}
+				if r.BBox.X0 < box.X0-1e-9 || r.BBox.Y0 < box.Y0-1e-9 ||
+					r.BBox.X1 > box.X1+1e-9 || r.BBox.Y1 > box.Y1+1e-9 {
+					t.Fatalf("region %d bbox %v escapes page box %v", ri, r.BBox, box)
+				}
+				for _, idx := range r.Caption {
+					if idx < 0 || idx >= len(doc.Blocks) || doc.Blocks[idx].Page != r.Page {
+						t.Fatalf("region %d caption index %d invalid", ri, idx)
+					}
+					claim("caption", ri, idx)
+				}
+				for _, idx := range r.Labels {
+					if idx < 0 || idx >= len(doc.Blocks) || doc.Blocks[idx].Page != r.Page {
+						t.Fatalf("region %d label index %d invalid", ri, idx)
+					}
+					if isImageBlock(doc.Blocks[idx]) {
+						t.Fatalf("region %d labels image block %d", ri, idx)
+					}
+					claim("label", ri, idx)
+				}
+				for _, idx := range r.Images {
+					if idx < 0 || idx >= len(doc.Blocks) || !isImageBlock(doc.Blocks[idx]) ||
+						doc.Blocks[idx].Page != r.Page {
+						t.Fatalf("region %d image index %d invalid", ri, idx)
+					}
+					claim("image", ri, idx)
+				}
+				if r.PassThrough >= 0 {
+					if r.Cover {
+						t.Fatalf("region %d cover has PassThrough %d", ri, r.PassThrough)
+					}
+					found := false
+					for _, idx := range r.Images {
+						if idx == r.PassThrough {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatalf("region %d PassThrough %d not in Images %v", ri, r.PassThrough, r.Images)
+					}
+					if len(r.Labels) != 0 {
+						t.Fatalf("region %d PassThrough with labels %v", ri, r.Labels)
+					}
+					b := doc.Blocks[r.PassThrough]
+					if b.Image == nil || !b.Image.Upright || doc.Pages[r.Page-1].Rotation != 0 {
+						t.Fatalf("region %d PassThrough not allowed for block %+v", ri, b)
+					}
+				}
+				for i := 1; i < len(r.Caption); i++ {
+					if doc.Blocks[r.Caption[i]].BBox.Y1 > doc.Blocks[r.Caption[i-1]].BBox.Y1 {
+						t.Fatalf("region %d captions not top to bottom: %v", ri, r.Caption)
+					}
+				}
+				for i := 1; i < len(r.Labels); i++ {
+					if r.Labels[i] <= r.Labels[i-1] {
+						t.Fatalf("region %d labels not ascending: %v", ri, r.Labels)
+					}
+				}
+				for i := 1; i < len(r.Images); i++ {
+					if r.Images[i] <= r.Images[i-1] {
+						t.Fatalf("region %d images not ascending: %v", ri, r.Images)
+					}
+				}
+			}
+			for i := 1; i < len(first); i++ {
+				a, b := first[i-1], first[i]
+				if a.Page > b.Page {
+					t.Fatalf("regions not sorted by page: %d before %d", a.Page, b.Page)
+				}
+				if a.Page == b.Page && a.BBox.Y1 < b.BBox.Y1 {
+					t.Fatalf("regions not top to bottom on page %d: %v before %v", a.Page, a.BBox, b.BBox)
+				}
+			}
+			covers := 0
+			for _, r := range first {
+				if r.Cover {
+					covers++
+					if r.Page > coverScanPages {
+						t.Fatalf("cover on page %d beyond scan range", r.Page)
+					}
+				}
+			}
+			if covers > 1 {
+				t.Fatalf("got %d cover regions, want at most 1", covers)
+			}
+		})
+	}
+}
