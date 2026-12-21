@@ -270,6 +270,71 @@ func belowCaptionDocument(gap float64, caption string, fs float64) idm.Document 
 	return doc
 }
 
+func bandBelowDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 260, 190, 340), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(215, 260, 310, 340), [3]uint8{60, 120, 200}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 5.2 Two panels side by side in the same figure", 120, 245, 250, 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func boundaryBandDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 200, 340), [3]uint8{200, 80, 60}),
+		pathG(1, rect(100, 450, 200, 480)),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 5.3 Panel separated from the upper cluster", 110, 285, 290, 5.5),
+		para(1, "This body paragraph line separates the figures on the page.", rect(100, 396, 350, 402), testBody),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func sideBandDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 140, 340), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(160, 300, 200, 340), [3]uint8{60, 120, 200}),
+		curvedG(1, rect(100, 360, 140, 400), [3]uint8{80, 160, 90}),
+		curvedG(1, rect(160, 360, 200, 400), [3]uint8{180, 140, 40}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure A.6 Tensors with different ranks", 220, 325, 330, 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func leftoverMergeDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 300, 400), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(120, 240, 160, 260), [3]uint8{60, 120, 200}),
+		curvedG(1, rect(164, 240, 204, 260), [3]uint8{80, 160, 90}),
+		curvedG(1, rect(208, 240, 250, 260), [3]uint8{180, 140, 40}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 5.5 Captioned figure above", 120, 285, 290, 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func proseMentionDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 180, 230)))
@@ -733,6 +798,50 @@ func detectCases() []detectCase {
 				t.Fatalf("Caption = %v, want [4 6]", r.Caption)
 			}
 		}),
+		detectingCase("caption band captures both sub-panels", bandBelowDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				wantBox := rect(100-3.365, 260-3.365, 310+3.365, 340+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("body boundary stops caption band growth", boundaryBandDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				wantBox := rect(100-3.365, 300-3.365, 200+3.365, 340+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v (upper cluster must stay separate)", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("appendix side caption captures all left clusters in band", sideBandDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				wantBox := rect(100-3.365, 300-3.365, 200+3.365, 400+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("leftover fragment merges into captioned region", leftoverMergeDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				wantBox := rect(100-3.365, 240-3.365, 300+3.365, 400+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
 		detectingCase("body-size prose mention is not a caption", proseMentionDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
