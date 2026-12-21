@@ -30,6 +30,7 @@ import (
 
 type config struct {
 	mediaBox      func(page int) string
+	rotations     map[int]int
 	pages         [][]Line
 	hasPages      bool
 	rules         []LineRule
@@ -124,6 +125,24 @@ type Option func(*config)
 // 1-based.
 func WithMediaBox(fn func(page int) string) Option {
 	return func(c *config) { c.mediaBox = fn }
+}
+
+// WithRotate sets the /Rotate entry of the given 1-based page. Degrees is
+// normalized modulo 360; values that are not a multiple of 90 are ignored
+// because PDF only allows quarter turns. A later call for the same page
+// replaces the earlier value, and pages outside 1..Build's page count are
+// ignored.
+func WithRotate(page int, degrees int) Option {
+	return func(c *config) {
+		d := ((degrees % 360) + 360) % 360
+		if d%90 != 0 {
+			return
+		}
+		if c.rotations == nil {
+			c.rotations = make(map[int]int)
+		}
+		c.rotations[page] = d
+	}
 }
 
 // WithLines replaces the first page's content with the given lines, each drawn
@@ -429,9 +448,13 @@ func Build(pages int, opts ...Option) []byte {
 				resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
 			}
 		}
+		rotate := ""
+		if deg, ok := cfg.rotations[i+1]; ok {
+			rotate = fmt.Sprintf(" /Rotate %d", deg)
+		}
 		objects[pageNum] = fmt.Sprintf(
-			"<< /Type /Page /Parent %d 0 R /MediaBox %s /Resources << %s >> /Contents %d 0 R >>",
-			pagesObj, cfg.mediaBox(i+1), resources, contentNum,
+			"<< /Type /Page /Parent %d 0 R /MediaBox %s%s /Resources << %s >> /Contents %d 0 R >>",
+			pagesObj, cfg.mediaBox(i+1), rotate, resources, contentNum,
 		)
 		objects[contentNum] = fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream)
 	}

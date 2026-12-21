@@ -52,6 +52,18 @@ func pageAt(doc references.FPDF_DOCUMENT, index int) requests.Page {
 	return requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
 }
 
+func pageRotation(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) int {
+	t.Helper()
+
+	rotation, err := instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{
+		Page: pageAt(doc, index),
+	})
+	if err != nil {
+		t.Fatalf("page %d rotation: %v", index+1, err)
+	}
+	return int(rotation.PageRotation) * 90
+}
+
 func structuredChars(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) []*responses.GetPageTextStructuredChar {
 	t.Helper()
 
@@ -252,6 +264,61 @@ func TestHelveticaLineEndHyphenDocumentsPDFiumQuirk(t *testing.T) {
 	if got.String() != want {
 		t.Errorf("extracted text = %q, want %q", got.String(), want)
 	}
+}
+
+func TestWithRotateSetsPageRotation(t *testing.T) {
+	cases := []struct {
+		name    string
+		degrees int
+		want    int
+	}{
+		{name: "zero", degrees: 0, want: 0},
+		{name: "90", degrees: 90, want: 90},
+		{name: "180", degrees: 180, want: 180},
+		{name: "270", degrees: 270, want: 270},
+		{name: "normalized", degrees: 450, want: 90},
+		{name: "negative", degrees: -90, want: 270},
+		{name: "invalid ignored", degrees: 45, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdf := testpdf.Build(2,
+				testpdf.WithPages(nil, nil),
+				testpdf.WithRotate(2, tc.degrees),
+			)
+			instance, doc := openPDF(t, pdf)
+			if got := pageRotation(t, instance, doc, 0); got != 0 {
+				t.Errorf("page 1 rotation = %d, want 0", got)
+			}
+			if got := pageRotation(t, instance, doc, 1); got != tc.want {
+				t.Errorf("page 2 rotation = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("out of range ignored", func(t *testing.T) {
+		base := testpdf.Build(1, testpdf.WithPages(nil))
+		withIgnored := testpdf.Build(1,
+			testpdf.WithPages(nil),
+			testpdf.WithRotate(0, 90),
+			testpdf.WithRotate(2, 180),
+		)
+		if !bytes.Equal(base, withIgnored) {
+			t.Error("out-of-range rotations changed the output PDF")
+		}
+	})
+
+	t.Run("last call wins", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithPages(nil),
+			testpdf.WithRotate(1, 90),
+			testpdf.WithRotate(1, 270),
+		)
+		instance, doc := openPDF(t, pdf)
+		if got := pageRotation(t, instance, doc, 0); got != 270 {
+			t.Errorf("page 1 rotation = %d, want 270", got)
+		}
+	})
 }
 
 func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
