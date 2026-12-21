@@ -377,6 +377,57 @@ func TestRenderRegionsBlankAreaIsWhite(t *testing.T) {
 	}
 }
 
+// TestRenderRegionsDownscaleCapsLongSide requests a crop larger than 1600 px
+// at 144 DPI and checks it is downscaled with its aspect ratio and colours
+// intact, while a smaller crop is left at full resolution.
+func TestRenderRegionsDownscaleCapsLongSide(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 1200 900]" }),
+		testpdf.WithPaths(1,
+			filledRect(0, 0, 600, 900, regionRed),
+			filledRect(600, 0, 1200, 900, regionBlue),
+		),
+	)
+	e := newRegionExtractor(t)
+	full := idm.Rect{X0: 0, Y0: 0, X1: 1200, Y1: 900}
+	images := renderRegionImages(t, e, pdf,
+		RegionRequest{Page: 1, BBox: full, JPEG: false},
+		RegionRequest{Page: 1, BBox: full, JPEG: true},
+		RegionRequest{Page: 1, BBox: idm.Rect{X0: 100, Y0: 100, X1: 600, Y1: 500}, JPEG: false},
+	)
+
+	for i, mediaType := range []string{"image/png", "image/jpeg"} {
+		img := images[i]
+		if img == nil {
+			t.Fatalf("%s image is nil", mediaType)
+		}
+		if img.MediaType != mediaType {
+			t.Errorf("MediaType = %q, want %q", img.MediaType, mediaType)
+		}
+		if img.PixelWidth != 1600 || img.PixelHeight != 1200 {
+			t.Errorf("%s size = %dx%d, want 1600x1200", mediaType, img.PixelWidth, img.PixelHeight)
+		}
+		decoded := decodeRegion(t, img)
+		if b := decoded.Bounds(); b.Dx() != 1600 || b.Dy() != 1200 {
+			t.Errorf("%s decoded size = %dx%d, want 1600x1200", mediaType, b.Dx(), b.Dy())
+		}
+		if !nearRGB(decoded.At(400, 600), [3]uint8{255, 0, 0}, 20) {
+			t.Errorf("%s left half = %v, want red", mediaType, decoded.At(400, 600))
+		}
+		if !nearRGB(decoded.At(1200, 600), [3]uint8{0, 0, 255}, 20) {
+			t.Errorf("%s right half = %v, want blue", mediaType, decoded.At(1200, 600))
+		}
+	}
+
+	small := images[2]
+	if small == nil {
+		t.Fatal("small region image is nil")
+	}
+	if small.PixelWidth != 1000 || small.PixelHeight != 800 {
+		t.Errorf("small region size = %dx%d, want 1000x800 (no downscale)", small.PixelWidth, small.PixelHeight)
+	}
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
 func renderFullPageRegion(t *testing.T, e *PDFium, pdf []byte, pageIndex int) *image.RGBA {
