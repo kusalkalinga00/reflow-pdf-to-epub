@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/epub"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
@@ -218,6 +219,108 @@ func TestParagraphTextIncludesFigureCaptionsNotAlt(t *testing.T) {
 	}
 	if strings.Contains(got, "ALT LABEL") {
 		t.Errorf("ParagraphText includes alt text: %q", got)
+	}
+}
+
+func TestRenderTakesFlaggedCoverInASingleChapterBook(t *testing.T) {
+	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Chapter body starts here.", 2, 700, 710, 10),
+	}, 2)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover == nil || string(book.Cover.Data) != "cover-art" {
+		t.Fatalf("cover = %+v, want the flagged cover", book.Cover)
+	}
+	if len(book.Chapters) != 1 {
+		t.Fatalf("got %d chapters, want 1 with no empty chapter: %v", len(book.Chapters), chapterTitlesOf(book))
+	}
+	body := book.Chapters[0].Body
+	if strings.Contains(body, "<figure") {
+		t.Errorf("the flagged cover is still in the chapter:\n%s", body)
+	}
+	if strings.Contains(body, `id="page-1"`) {
+		t.Errorf("the cover page still has an anchor:\n%s", body)
+	}
+	if !strings.HasPrefix(body, `<span id="page-2"`) {
+		t.Errorf("chapter content does not start after the cover:\n%s", body)
+	}
+	if len(book.Images) != 0 {
+		t.Errorf("cover was also embedded as a figure: %+v", book.Images)
+	}
+	if len(book.PageList) != 1 || book.PageList[0].Label != "2" ||
+		book.PageList[0].Href != "text/chapter-001.xhtml#page-2" {
+		t.Errorf("page list = %+v, want only page 2 in chapter 1", book.PageList)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("book with cover and one chapter is invalid: %v", err)
+	}
+}
+
+func TestRenderIgnoresFlaggedCoverAfterScanPages(t *testing.T) {
+	late := figureBlock("", "Page four art", 4, []byte("page-four"), "image/png")
+	late.Cover = true
+	late.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		line("Page one text.", 1, 700, 710, 10),
+		line("Page two text.", 2, 700, 710, 10),
+		line("Page three text.", 3, 700, 710, 10),
+		late,
+	}, 4)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover != nil {
+		t.Fatalf("page four figure was taken as the cover: %+v", book.Cover)
+	}
+	if len(book.Images) != 1 || book.Images[0].Name != "fig-001.png" {
+		t.Fatalf("images = %+v, want the page-four figure embedded", book.Images)
+	}
+	want := `<figure><img src="../images/fig-001.png" alt="Page four art"/></figure>`
+	if body := book.Chapters[0].Body; !strings.Contains(body, want) {
+		t.Errorf("body does not contain %q:\n%s", want, body)
+	}
+}
+
+func TestRenderDropsAChapterLeftEmptyByAFlaggedCover(t *testing.T) {
+	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Chapter one body.", 2, 700, 710, 10),
+		line("Chapter two body.", 4, 700, 710, 10),
+	}, 4)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Chapter One", Page: 2, Level: 1, Y: 720},
+		{Title: "Chapter Two", Page: 4, Level: 1, Y: 720},
+	}
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover == nil || string(book.Cover.Data) != "cover-art" {
+		t.Fatalf("cover = %+v, want the flagged cover", book.Cover)
+	}
+	if got := chapterTitlesOf(book); len(got) != 2 || got[0] != "Chapter One" || got[1] != "Chapter Two" {
+		t.Fatalf("chapters = %v, want Chapter One and Chapter Two", got)
+	}
+	if len(book.PageList) != 2 ||
+		book.PageList[0].Href != "text/chapter-001.xhtml#page-2" ||
+		book.PageList[1].Href != "text/chapter-002.xhtml#page-4" {
+		t.Errorf("page list = %+v, want chapters renumbered after dropping the cover chapter", book.PageList)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("renumbered book is invalid: %v", err)
 	}
 }
 
