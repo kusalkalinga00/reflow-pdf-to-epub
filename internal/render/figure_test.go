@@ -332,6 +332,127 @@ func TestRenderTakesFlaggedCoverFromALaterChapter(t *testing.T) {
 	}
 }
 
+func TestRenderTakesSharedPageFlaggedCoverWithAnotherPage(t *testing.T) {
+	cover := figureBlock("", "", 1, []byte("cover-art"), "image/png")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Chapter one page one text.", 1, 700, 710, 10),
+		line("Chapter two page one text.", 1, 300, 310, 10),
+		line("Chapter two page two text.", 2, 700, 710, 10),
+	}, 2)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Chapter One", Page: 1, Level: 1, Y: 842},
+		{Title: "Chapter Two", Page: 1, Level: 1, Y: 500},
+	}
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover == nil || string(book.Cover.Data) != "cover-art" {
+		t.Fatalf("cover = %+v, want the flagged cover", book.Cover)
+	}
+	if got := chapterTitlesOf(book); len(got) != 1 || got[0] != "Chapter Two" {
+		t.Fatalf("chapters = %v, want just Chapter Two", got)
+	}
+	body := book.Chapters[0].Body
+	if strings.Contains(body, "Chapter one page one text.") {
+		t.Errorf("chapter one's page-1 text stayed in the chapter:\n%s", body)
+	}
+	if strings.Contains(body, "Chapter two page one text.") {
+		t.Errorf("chapter two's page-1 text stayed in the chapter:\n%s", body)
+	}
+	if strings.Contains(body, `id="page-1"`) {
+		t.Errorf("shared cover page still has an anchor:\n%s", body)
+	}
+	if !strings.Contains(body, "Chapter two page two text.") {
+		t.Errorf("page two text is missing:\n%s", body)
+	}
+	if len(book.PageList) != 1 || book.PageList[0].Label != "2" ||
+		book.PageList[0].Href != "text/chapter-001.xhtml#page-2" {
+		t.Errorf("page list = %+v, want it to start at page 2", book.PageList)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("book after shared cover page removal is invalid: %v", err)
+	}
+}
+
+func TestRenderDeclinesFlaggedCoverWhenSharedPageIsTheOnlyPage(t *testing.T) {
+	cover := figureBlock("Caption", "cover art", 1, []byte("cover-art"), "image/png")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Chapter one page one text.", 1, 700, 710, 10),
+		line("Chapter two page one text.", 1, 300, 310, 10),
+	}, 1)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Chapter One", Page: 1, Level: 1, Y: 842},
+		{Title: "Chapter Two", Page: 1, Level: 1, Y: 500},
+	}
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover != nil {
+		t.Fatalf("a shared one-page book was taken as a cover: %+v", book.Cover)
+	}
+	if len(book.Images) != 1 || book.Images[0].Name != "fig-001.png" {
+		t.Fatalf("images = %+v, want the cover figure kept as a figure", book.Images)
+	}
+	first := book.Chapters[0].Body
+	if !strings.Contains(first, `<figure><img src="../images/fig-001.png" alt="cover art"/><figcaption>Caption</figcaption></figure>`) {
+		t.Errorf("chapter one does not keep the figure:\n%s", first)
+	}
+	if !strings.Contains(first, "Chapter one page one text.") {
+		t.Errorf("chapter one text is missing:\n%s", first)
+	}
+	if len(book.Chapters) < 2 || !strings.Contains(book.Chapters[1].Body, "Chapter two page one text.") {
+		t.Errorf("chapter two text is missing: %+v", book.Chapters)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("book retaining the shared page is invalid: %v", err)
+	}
+}
+
+func TestRenderDeclinesFlaggedCoverWhenTheOnlyPageAlsoHasText(t *testing.T) {
+	cover := figureBlock("Cover caption", "cover art", 1, []byte("cover-art"), "image/png")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Page one text.", 1, 700, 710, 10),
+	}, 1)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover != nil {
+		t.Fatalf("a one-page book with text was taken as a cover: %+v", book.Cover)
+	}
+	if len(book.Chapters) != 1 {
+		t.Fatalf("got %d chapters, want 1: %v", len(book.Chapters), chapterTitlesOf(book))
+	}
+	body := book.Chapters[0].Body
+	want := `<figure><img src="../images/fig-001.png" alt="cover art"/><figcaption>Cover caption</figcaption></figure>`
+	if !strings.Contains(body, want) {
+		t.Errorf("chapter does not keep the figure:\n%s", body)
+	}
+	if !strings.Contains(body, "Page one text.") {
+		t.Errorf("chapter does not keep the page text:\n%s", body)
+	}
+	if len(book.Images) != 1 {
+		t.Errorf("images = %+v, want the figure embedded", book.Images)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("one-chapter book is invalid: %v", err)
+	}
+}
+
 func TestRenderKeepsACoverOnlyFlaggedFigureAsChapterContent(t *testing.T) {
 	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
 	cover.Cover = true
