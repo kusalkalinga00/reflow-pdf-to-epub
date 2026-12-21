@@ -311,7 +311,9 @@ func classifyHeadings(paras []Paragraph) {
 
 	for i := range paras {
 		p := &paras[i]
-		if p.Kind == idm.KindCode {
+		// Code and figures are separate roles already: a big label inside a
+		// figure or a short code line is not a section title.
+		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure {
 			continue
 		}
 		if p.FontSize < 1.2*body {
