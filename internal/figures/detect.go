@@ -60,6 +60,15 @@ const (
 	// A text line belongs to a figure when at least 60% of its word centres
 	// fall inside the padded region.
 	labelWordCenterFraction = 0.6
+	// Callout continuations: a bold multi-line annotation wraps within 1.6x
+	// its line height at nearly the same size (±0.6 pt); grown transitively.
+	calloutGapFactor   = 1.6
+	calloutFontSizeTol = 0.6
+	// A body line is body-size text spanning at least 60% of the text
+	// column. Bold callouts are narrow, so even body-size callouts qualify
+	// as labels rather than prose.
+	bodyLineFontRatio   = 0.95
+	bodyLineWidthFactor = 0.6
 
 	// Uncaptioned regions must be big enough to be a figure: real figures are
 	// > 2,500 pt² while llm tensor cells and token boxes are smaller (the v3
@@ -1078,6 +1087,109 @@ func wordCenterFraction(b idm.Block, region idm.Rect) float64 {
 	return float64(inside) / float64(len(b.Words))
 }
 
+// isBodyLine reports whether b is full-width body text: at least 0.95x the
+// body font size and spanning at least 60% of limit. limit is the page's text
+// column width for callout growth, or a region's width for in-crop labels.
+func isBodyLine(b idm.Block, body, limit float64) bool {
+	if body <= 0 || limit <= 0 || b.FontSize < bodyLineFontRatio*body {
+		return false
+	}
+	return b.BBox.Width() >= bodyLineWidthFactor*limit
+}
+
+// pageTextColumnWidth estimates the page's text column width from the widest
+// body-size, multi-word line on the page. Pages carrying only short labels
+// fall back to the page width so narrow callouts stay below the body-line
+// threshold instead of defining their own tiny column.
+func pageTextColumnWidth(doc idm.Document, pageBlocks []int, box idm.Rect, body float64) float64 {
+	if body <= 0 {
+		if box.Width() > 0 {
+			return box.Width()
+		}
+		return 0
+	}
+	maxW := 0.0
+	for _, idx := range pageBlocks {
+		b := doc.Blocks[idx]
+		if b.Kind == idm.KindFigure || b.Mono || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if b.FontSize < bodyLineFontRatio*body {
+			continue
+		}
+		if len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
+			continue
+		}
+		if w := b.BBox.Width(); w > maxW {
+			maxW = w
+		}
+	}
+	if maxW > 0 {
+		return maxW
+	}
+	if box.Width() > 0 {
+		return box.Width()
+	}
+	return 0
+}
+
+// growCalloutLabels extends labels transitively to wrapped callout lines: a
+// non-caption text line within 1.6x its line height vertically of an existing
+// label with horizontal overlap, font size within ±0.6 pt, not a body line,
+// and not separated by a body boundary. Grown lines inherit the label score.
+func growCalloutLabels(doc idm.Document, labels map[int]float64, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, columnWidth, body float64) {
+	if len(labels) == 0 {
+		return
+	}
+	queue := make([]int, 0, len(labels))
+	for idx := range labels {
+		queue = append(queue, idx)
+	}
+	sort.Ints(queue)
+	for len(queue) > 0 {
+		parentIdx := queue[0]
+		queue = queue[1:]
+		parent := doc.Blocks[parentIdx]
+		parentScore := labels[parentIdx]
+		lineHeight := parent.BBox.Height()
+		if lineHeight <= 0 {
+			lineHeight = parent.FontSize
+		}
+		for _, idx := range pageBlocks {
+			if _, ok := labels[idx]; ok {
+				continue
+			}
+			if neverLabel[idx] {
+				continue
+			}
+			b := doc.Blocks[idx]
+			if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
+				continue
+			}
+			if figureCaptionPattern.MatchString(b.Text) {
+				continue
+			}
+			if math.Abs(b.FontSize-parent.FontSize) > calloutFontSizeTol {
+				continue
+			}
+			if isBodyLine(b, body, columnWidth) {
+				continue
+			}
+			if overlapX(b.BBox, parent.BBox) <= 0 {
+				continue
+			}
+			if gapY(b.BBox, parent.BBox) > calloutGapFactor*lineHeight {
+				continue
+			}
+			if boundaryBetween(b.BBox, parent.BBox, boundaries) {
+				continue
+			}
+			labels[idx] = parentScore
+			queue = append(queue, idx)
+		}
+	}
+}
+
 // labelFractions returns the text blocks captured by the selected clusters. A
 // line is a label when, for ANY single cluster, at least 60% of its word
 // centres fall inside that cluster's bbox expanded by max(6, body), or the
@@ -1148,7 +1260,7 @@ func clusterSetBBox(clusters []graphicCluster, ids []int) idm.Rect {
 // computeRegionPartsForBoxes captures labels around the selected cluster boxes
 // and derives the final region bbox: union(cluster bbox, label bboxes) + pad
 // max(2, 0.5x body), clamped to the page box.
-func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
 	if len(clusterBoxes) == 0 {
 		return regionParts{}, false
 	}
@@ -1157,6 +1269,7 @@ func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageB
 		clusterBox = unionRect(clusterBox, box)
 	}
 	labels := labelFractions(doc, clusterBoxes, pageBlocks, neverLabel, body)
+	growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
 	bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
 	if !ok {
 		return regionParts{}, false
@@ -1165,13 +1278,13 @@ func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageB
 }
 
 // computeRegionParts is computeRegionPartsForBoxes for a single cluster box.
-func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
-	return computeRegionPartsForBoxes(doc, []idm.Rect{clusterBox}, pageBlocks, neverLabel, pageBox, body)
+func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
+	return computeRegionPartsForBoxes(doc, []idm.Rect{clusterBox}, pageBlocks, neverLabel, boundaries, pageBox, columnWidth, body)
 }
 
 // computeRegionPartsForClusters is computeRegionPartsForBoxes over a set of
 // clusters.
-func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
 	if len(ids) == 0 {
 		return regionParts{}, false
 	}
@@ -1179,7 +1292,7 @@ func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, 
 	for i, ci := range ids {
 		boxes[i] = clusters[ci].bbox
 	}
-	return computeRegionPartsForBoxes(doc, boxes, pageBlocks, neverLabel, pageBox, body)
+	return computeRegionPartsForBoxes(doc, boxes, pageBlocks, neverLabel, boundaries, pageBox, columnWidth, body)
 }
 
 // finalRegionBBox expands the cluster union and its labels by the region pad
@@ -1724,6 +1837,7 @@ func Detect(doc idm.Document) []Region {
 		pageBlocks := blocksByPage[pi]
 		spatial := spatialOrder(doc, pageBlocks)
 		groups, neverLabel := findCaptionGroups(doc, body, clusters, spatial)
+		columnWidth := pageTextColumnWidth(doc, pageBlocks, box, body)
 		boundaries := bodyBoundaryLines(doc, clusters, spatial, neverLabel, body)
 		plans := buildCaptionPlans(doc, groups, clusters, body, boundaries)
 
@@ -1731,7 +1845,7 @@ func Detect(doc idm.Document) []Region {
 		var states []captionRegionState
 		for _, p := range plans {
 			ids := sortedClusterIDs(p.clusters)
-			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
+			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, boundaries, box, columnWidth, body)
 			if !ok {
 				continue
 			}
@@ -1807,7 +1921,7 @@ func Detect(doc idm.Document) []Region {
 					}
 					consumed[ci] = true
 					states[best].ids = insertSortedInt(states[best].ids, ci)
-					if parts, ok := computeRegionPartsForClusters(doc, clusters, states[best].ids, pageBlocks, neverLabel, box, body); ok {
+					if parts, ok := computeRegionPartsForClusters(doc, clusters, states[best].ids, pageBlocks, neverLabel, boundaries, box, columnWidth, body); ok {
 						states[best].parts = parts
 					}
 					changed = true
@@ -1841,7 +1955,7 @@ func Detect(doc idm.Document) []Region {
 		}
 		for _, ids := range groupAdjacentClusters(clusters, unconsumed, mergeBoundaries, mergeGap) {
 			merged := mergeClusterSet(clusters, ids)
-			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, box, body)
+			parts, ok := computeRegionPartsForClusters(doc, clusters, ids, pageBlocks, neverLabel, boundaries, box, columnWidth, body)
 			if !ok {
 				continue
 			}
