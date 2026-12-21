@@ -470,6 +470,18 @@ func smallComplexDocument() idm.Document {
 	return doc
 }
 
+func rawAreaBelowFloorDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	// Raw cluster bbox 70x35 = 2450 pt² (< 2500); the padded region box is
+	// 74x39 = 2886 pt², which must not rescue it.
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 122, 235), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(126, 200, 148, 235), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(152, 200, 170, 235), [3]uint8{40, 160, 90}),
+	)
+	return doc
+}
+
 func sameFillPathsDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1121,6 +1133,10 @@ func detectCases() []detectCase {
 				expectNoRegions(t, doc, regions)
 			}),
 		detectingCase("complex cluster below 2500pt region rejected", smallComplexDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("raw cluster area below 2500 rejected despite padded region", rawAreaBelowFloorDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
 			}),

@@ -1166,11 +1166,11 @@ func clusterMeetsComplexity(c *graphicCluster) bool {
 // acceptUncaptioned reports whether a cluster without a caption is a figure.
 // All guards must hold: size range (D5), drawn complexity, not a ruled table,
 // D2 text stays outside, not a sidebar/listing box, not a chapter opener.
-func acceptUncaptioned(c *graphicCluster, regionBox, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
-	// The 2500 pt² floor measures the rendered region box, while the 0.6
-	// page cap measures the whole-slide cluster bbox (D5); padding a slide
-	// diagram can push a 0.57-page cluster past 0.6.
-	if regionBox.Area() < uncaptionedMinArea || c.bbox.Area() > uncaptionedMaxPageFrac*pageBox.Area() {
+func acceptUncaptioned(c *graphicCluster, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
+	// Both bounds use the raw cluster bbox (v3.1); padding and labels never
+	// count toward the 2500 pt² floor or the 0.6-page D5 cap.
+	rawArea := c.bbox.Area()
+	if rawArea < uncaptionedMinArea || rawArea > uncaptionedMaxPageFrac*pageBox.Area() {
 		return false
 	}
 	if !clusterMeetsComplexity(c) {
@@ -1578,7 +1578,7 @@ func Detect(doc idm.Document) []Region {
 			if !ok {
 				continue
 			}
-			if !acceptUncaptioned(c, parts.bbox, box, parts.labels, doc, body) {
+			if !acceptUncaptioned(c, box, parts.labels, doc, body) {
 				continue
 			}
 			cands = append(cands, &regionCandidate{
@@ -1602,7 +1602,8 @@ func Detect(doc idm.Document) []Region {
 			}
 			cd.bbox = bbox
 			if !cd.captioned {
-				if bbox.Area() < uncaptionedMinArea || cbox.Area() > uncaptionedMaxPageFrac*box.Area() {
+				rawArea := cbox.Area()
+				if rawArea < uncaptionedMinArea || rawArea > uncaptionedMaxPageFrac*box.Area() {
 					continue
 				}
 			}
