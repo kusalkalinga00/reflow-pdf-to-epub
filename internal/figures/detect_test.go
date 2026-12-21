@@ -558,6 +558,28 @@ func smallImageNotDominantDocument() idm.Document {
 	return doc
 }
 
+func subBodyAnnotationLinesDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 160, 300), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(164, 200, 224, 300), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(228, 200, 300, 300), [3]uint8{40, 160, 90}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	annotations := []string{
+		"Implements the data sampling and",
+		"Pretrains the LLM on unlabeled",
+		"model for further fine-tuning",
+	}
+	for i, text := range annotations {
+		y1 := 285 - float64(i)*25
+		blocks = append(blocks, para(1, text, rect(110, y1-6, 290, y1), 0.90*testBody))
+	}
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func twoBodyLinesDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1109,6 +1131,13 @@ func detectCases() []detectCase {
 		detectingCase("sidebar panel with embedded logo rejected by rect guard", sidebarWithLogoDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("three 0.90x body annotation lines stay labels", subBodyAnnotationLinesDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if len(r.Labels) != 3 {
+					t.Fatalf("Labels = %v, want 3 annotation lines", r.Labels)
+				}
 			}),
 		detectingCase("image-dominant cluster passes complexity via image area", imageDominantDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {

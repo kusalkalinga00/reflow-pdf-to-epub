@@ -71,9 +71,13 @@ const (
 	uncaptionedMinPathCount   = 3
 	uncaptionedMaxMonoLines   = 4
 	// D2 allows at most one body-size multi-word line; two reject the cluster.
+	// Its body-size factor is 0.95x body (v3.1): p2's STAGE annotations are
+	// 0.902x body and stay labels, while Devops card prose is >=1.02x body.
 	uncaptionedMaxBodyLines   = 2
 	uncaptionedBodyMinWords   = 5
-	uncaptionedBodyFontFactor = 0.9
+	uncaptionedBodyFontFactor = 0.95
+	// Caption-band body boundaries still use the wider 0.9x body size.
+	bodyBoundaryFontFactor = 0.9
 	// Tables carry >= 3 RuleLike rows/columns spanning half the cluster.
 	tableRuleMinCount = 3
 	tableRuleMinSpan  = 0.5
@@ -771,7 +775,7 @@ func bodyBoundaryLines(doc idm.Document, clusters []graphicCluster, spatial []in
 		if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
 			continue
 		}
-		if b.FontSize < uncaptionedBodyFontFactor*body {
+		if b.FontSize < bodyBoundaryFontFactor*body {
 			continue
 		}
 		if len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
