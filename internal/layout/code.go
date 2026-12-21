@@ -35,26 +35,320 @@ const (
 // otherwise unchanged.
 func GroupCode(doc idm.Document) idm.Document {
 	blocks := doc.Blocks
-	out := make([]idm.Block, 0, len(blocks))
+	plan := detectCodeAnnotations(doc)
 
-	for i := 0; i < len(blocks); {
-		if !isCodeLine(blocks[i]) {
-			out = append(out, blocks[i])
-			i++
+	kept := make([]int, 0, len(blocks))
+	for i := range blocks {
+		if plan.skip[i] {
+			continue
+		}
+		kept = append(kept, i)
+	}
+
+	out := make([]idm.Block, 0, len(kept))
+	for pos := 0; pos < len(kept); {
+		idx := kept[pos]
+		if !isCodeLine(blocks[idx]) {
+			out = append(out, blocks[idx])
+			pos++
 			continue
 		}
 
-		j := i + 1
-		for j < len(blocks) && isCodeLine(blocks[j]) &&
-			blocks[j].Page == blocks[i].Page &&
-			blocks[j].Column == blocks[i].Column {
-			j++
+		start := pos
+		pos++
+		for pos < len(kept) {
+			next := kept[pos]
+			if !isCodeLine(blocks[next]) ||
+				blocks[next].Page != blocks[idx].Page ||
+				blocks[next].Column != blocks[idx].Column {
+				break
+			}
+			pos++
 		}
-		out = append(out, codeRuns(blocks[i:j])...)
-		i = j
+		out = append(out, annotateCodeRuns(blocks, kept[start:pos], plan)...)
 	}
 
 	return doc.WithBlocks(out)
+}
+
+// annotateCodeRuns splits one consecutive same-page, same-column monospaced
+// sequence into runs, builds each KindCode block and attaches any planned
+// annotations whose anchor line belongs to that run.
+func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan) []idm.Block {
+	if len(idxs) == 0 {
+		return nil
+	}
+	lines := make([]idm.Block, len(idxs))
+	for i, idx := range idxs {
+		lines[i] = blocks[idx]
+	}
+	breaks := codeRunBreakPositions(idxs, lines)
+
+	var out []idm.Block
+	appendRun := func(subIdx []int, subLines []idm.Block) {
+		styles := codeLineStyles(blocks, subIdx)
+		orderedIdx, orderedLines := orderCodeLines(subIdx, subLines)
+		code, nums := makeStyledCodeBlock(orderedIdx, orderedLines, styles)
+		type attachedAnnotation struct {
+			ann  idm.CodeAnnotation
+			topY float64
+			topX float64
+		}
+		var items []attachedAnnotation
+		for i, blockIdx := range orderedIdx {
+			for _, item := range plan.byAnchor[blockIdx] {
+				items = append(items, attachedAnnotation{
+					ann:  idm.CodeAnnotation{Line: nums[i], Text: item.text},
+					topY: item.topY,
+					topX: item.topX,
+				})
+			}
+		}
+		if len(items) > 0 {
+			sort.SliceStable(items, func(i, j int) bool {
+				if items[i].topY != items[j].topY {
+					return items[i].topY > items[j].topY
+				}
+				return items[i].topX < items[j].topX
+			})
+			anns := make([]idm.CodeAnnotation, len(items))
+			for i, item := range items {
+				anns[i] = item.ann
+			}
+			code.Annotations = anns
+		}
+		out = append(out, code)
+	}
+
+	start := 0
+	for _, b := range breaks {
+		appendRun(idxs[start:b], lines[start:b])
+		start = b
+	}
+	appendRun(idxs[start:], lines[start:])
+	return out
+}
+
+// codeRunBreakPositions returns the positions where a code segment splits into
+// separate runs. Pitch breaks are judged inside each originally contiguous
+// chunk, so a wide first gap that was part of an intact baseline chunk cannot
+// split it after annotation blocks have been absorbed.
+func codeRunBreakPositions(idxs []int, lines []idm.Block) []int {
+	var breaks []int
+	for start := 0; start < len(idxs); {
+		end := start + 1
+		for end < len(idxs) && idxs[end] == idxs[end-1]+1 {
+			end++
+		}
+		chunk := lines[start:end]
+		median := medianPitch(chunk)
+		for j := 1; j < len(chunk); j++ {
+			if pitchBreakAt(chunk, j, median) {
+				breaks = append(breaks, start+j)
+			}
+		}
+		start = end
+	}
+	return breaks
+}
+
+// orderCodeLines puts the lines of a run in top-down source order within
+// their column, keeping side-by-side fragments on one baseline ordered left
+// to right.
+func orderCodeLines(idxs []int, lines []idm.Block) ([]int, []idm.Block) {
+	type item struct {
+		idx  int
+		line idm.Block
+	}
+	items := make([]item, len(idxs))
+	for i := range idxs {
+		items[i] = item{idx: idxs[i], line: lines[i]}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].line.BBox.Y0 > items[j].line.BBox.Y0
+	})
+	const baselineTolerance = 1.0
+	var rows [][]item
+	for _, it := range items {
+		if n := len(rows); n > 0 {
+			row := rows[n-1]
+			if math.Abs(it.line.BBox.Y0-row[0].line.BBox.Y0) <= baselineTolerance {
+				rows[n-1] = append(row, it)
+				continue
+			}
+		}
+		rows = append(rows, []item{it})
+	}
+	outIdx := make([]int, 0, len(items))
+	outLines := make([]idm.Block, 0, len(items))
+	for _, row := range rows {
+		sort.SliceStable(row, func(i, j int) bool {
+			return row[i].line.BBox.X0 < row[j].line.BBox.X0
+		})
+		for _, it := range row {
+			outIdx = append(outIdx, it.idx)
+			outLines = append(outLines, it.line)
+		}
+	}
+	return outIdx, outLines
+}
+
+// pitchBreakAt reports whether the gap before lines[i] separates two runs.
+// A gap that has another line of the same segment vertically inside it is not
+// a real break: the lines arrived out of vertical order, as happens when
+// layout interleaves margin notes with the code they annotate.
+func pitchBreakAt(lines []idm.Block, i int, median float64) bool {
+	if i <= 0 || i >= len(lines) || median <= 0 {
+		return false
+	}
+	if linePitch(lines[i-1], lines[i]) <= codePitchBreak*median {
+		return false
+	}
+	return !lineBetween(lines, i)
+}
+
+// lineBetween reports whether any other line of the segment has its baseline
+// between the previous line's baseline and lines[i]'s baseline.
+func lineBetween(lines []idm.Block, i int) bool {
+	upper := lines[i-1].BBox.Y0
+	lower := lines[i].BBox.Y0
+	for j, line := range lines {
+		if j == i-1 || j == i {
+			continue
+		}
+		y := line.BBox.Y0
+		if y < upper && y > lower {
+			return true
+		}
+	}
+	return false
+}
+
+// codeLineStyle is how one source line is rendered in its code block: its
+// leading indentation and whether a blank line precedes it.
+type codeLineStyle struct {
+	prefix      string
+	blankBefore bool
+}
+
+// codeLineStyles computes the indentation and blank-line style of every line
+// in idxs as the original grouping would have rendered it. Lines separated by
+// an annotation block belonged to separate code blocks before annotations
+// were absorbed; keeping each original chunk's indentation preserves the code
+// bytes exactly while the chunks are joined into one listing.
+func codeLineStyles(blocks []idm.Block, idxs []int) map[int]codeLineStyle {
+	styles := make(map[int]codeLineStyle, len(idxs))
+	if len(idxs) == 0 {
+		return styles
+	}
+	start := 0
+	for i := 1; i <= len(idxs); i++ {
+		if i == len(idxs) || idxs[i] != idxs[i-1]+1 {
+			styleOriginalChunk(blocks, idxs[start:i], styles)
+			start = i
+		}
+	}
+	return styles
+}
+
+// styleOriginalChunk renders one run of originally adjacent code lines with
+// the same pitch splitting and indentation as codeRuns/makeCodeBlock.
+func styleOriginalChunk(blocks []idm.Block, idxs []int, styles map[int]codeLineStyle) {
+	if len(idxs) == 0 {
+		return
+	}
+	lines := make([]idm.Block, len(idxs))
+	for i, idx := range idxs {
+		lines[i] = blocks[idx]
+	}
+	median := medianPitch(lines)
+	styleRun := func(sub []int, subLines []idm.Block) {
+		if len(subLines) == 0 {
+			return
+		}
+		minX0 := subLines[0].BBox.X0
+		for _, b := range subLines[1:] {
+			minX0 = math.Min(minX0, b.BBox.X0)
+		}
+		advance := medianValue(subLines, func(b idm.Block) float64 { return b.Advance })
+		emSize := medianValue(subLines, func(b idm.Block) float64 { return b.EmSize })
+		fontSize := medianValue(subLines, func(b idm.Block) float64 { return b.FontSize })
+		scale := emSize
+		if scale <= 0 {
+			scale = fontSize
+		}
+		indent := advance > 0 && scale > 0 && advance >= codeMinAdvanceFraction*scale
+		pitch := medianPitch(subLines)
+		for i, b := range subLines {
+			style := codeLineStyle{}
+			if indent {
+				spaces := int(math.Round((b.BBox.X0 - minX0) / advance))
+				if spaces > codeMaxIndent {
+					spaces = codeMaxIndent
+				}
+				if spaces > 0 {
+					style.prefix = strings.Repeat(" ", spaces)
+				}
+			}
+			if i > 0 && pitch > 0 && linePitch(subLines[i-1], b) > codeBlankGap*pitch {
+				style.blankBefore = true
+			}
+			styles[sub[i]] = style
+		}
+	}
+	runStart := 0
+	for i := 1; i < len(idxs); i++ {
+		if median > 0 && linePitch(lines[i-1], lines[i]) > codePitchBreak*median {
+			styleRun(idxs[runStart:i], lines[runStart:i])
+			runStart = i
+		}
+	}
+	styleRun(idxs[runStart:], lines[runStart:])
+}
+
+// makeStyledCodeBlock builds one KindCode block using precomputed per-line
+// styles, and returns the 1-based text line number of each source line.
+func makeStyledCodeBlock(subIdx []int, lines []idm.Block, styles map[int]codeLineStyle) (idm.Block, []int) {
+	first := lines[0]
+	box := first.BBox
+	confidence := first.Confidence
+	for _, b := range lines[1:] {
+		box = unionRect(box, b.BBox)
+		confidence = math.Min(confidence, b.Confidence)
+	}
+	advance := medianValue(lines, func(b idm.Block) float64 { return b.Advance })
+	emSize := medianValue(lines, func(b idm.Block) float64 { return b.EmSize })
+	fontSize := medianValue(lines, func(b idm.Block) float64 { return b.FontSize })
+
+	var text strings.Builder
+	nums := make([]int, len(lines))
+	lineNo := 1
+	for i, b := range lines {
+		if i > 0 {
+			text.WriteByte('\n')
+			lineNo++
+			if styles[subIdx[i]].blankBefore {
+				text.WriteByte('\n')
+				lineNo++
+			}
+		}
+		text.WriteString(styles[subIdx[i]].prefix)
+		text.WriteString(b.Text)
+		nums[i] = lineNo
+	}
+	block := idm.Block{
+		Kind:       idm.KindCode,
+		Text:       text.String(),
+		Page:       first.Page,
+		BBox:       box,
+		Confidence: confidence,
+		FontSize:   fontSize,
+		Mono:       true,
+		EmSize:     emSize,
+		Advance:    advance,
+		Column:     first.Column,
+	}
+	return block, nums
 }
 
 // isCodeLine reports whether a block is a monospaced line that GroupCode may
@@ -78,7 +372,7 @@ func codeRuns(lines []idm.Block) []idm.Block {
 	var runs []idm.Block
 	start := 0
 	for i := 1; i < len(lines); i++ {
-		if median > 0 && linePitch(lines[i-1], lines[i]) > codePitchBreak*median {
+		if pitchBreakAt(lines, i, median) {
 			runs = append(runs, makeCodeBlock(lines[start:i]))
 			start = i
 		}
@@ -142,7 +436,7 @@ func makeCodeBlock(lines []idm.Block) idm.Block {
 	for i, b := range lines {
 		if i > 0 {
 			text.WriteByte('\n')
-			if pitch > 0 && linePitch(lines[i-1], b) > codeBlankGap*pitch {
+			if pitch > 0 && linePitch(lines[i-1], b) > codeBlankGap*pitch && !lineBetween(lines, i) {
 				text.WriteByte('\n')
 			}
 		}

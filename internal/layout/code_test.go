@@ -191,7 +191,7 @@ func TestGroupCode(t *testing.T) {
 				monoLine("second", 1, 72, 100, 0),
 				monoLine("third", 1, 72, 110, 0),
 			},
-			want: []codeWant{{idm.KindCode, "first\nsecond\nthird"}},
+			want: []codeWant{{idm.KindCode, "third\nfirst\nsecond"}},
 		},
 		{
 			name:  "two lines with one large gap stay one block",
