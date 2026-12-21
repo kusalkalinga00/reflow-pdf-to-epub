@@ -6,9 +6,11 @@
 // # Fixture API
 //
 // Build composes options. WithPages and WithLines draw text lines; Line.Font
-// selects the face, with "" for Helvetica and "mono" for Courier. WithPaths
-// draws vector paths (Path and PathOp: moveto, lineto, curveto, closepath and
-// rectangle, with fill/stroke colours and line width) on any 1-based page.
+// selects the face, with "" for Helvetica, "mono" for Courier, "bold" for
+// Helvetica-Bold and "symbol" for Symbol. WithLinks adds link annotations.
+// WithPaths draws vector paths (Path and PathOp: moveto, lineto, curveto,
+// closepath and rectangle, with fill/stroke colours and line width) on any
+// 1-based page.
 //
 // WithImage, WithFlateImage and WithIndexedImage keep their original first-page
 // behaviour. For more control, ImageSpec describes an image and JPEGImage,
@@ -44,6 +46,7 @@ type config struct {
 	imageDisplayW float64
 	imageDisplayH float64
 	images        []placedImage
+	links         []Link
 }
 
 type placedImage struct {
@@ -77,6 +80,39 @@ func imagesInPageRange(images []placedImage, pages int) []placedImage {
 		}
 	}
 	return kept
+}
+
+func linksInPageRange(links []Link, pages int) []Link {
+	kept := make([]Link, 0, len(links))
+	for _, l := range links {
+		if l.Page < 1 || l.Page > pages {
+			continue
+		}
+		if l.TargetPage < 0 || l.TargetPage > pages {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	return kept
+}
+
+// Link is one link annotation on a 1-based page.
+type Link struct {
+	Page           int
+	X0, Y0, X1, Y1 float64
+	TargetPage     int
+	TargetY        float64
+	URI            string
+}
+
+// WithLinks adds link annotations to their pages. An internal link has
+// TargetPage > 0 and jumps to that page at TargetY. An external link has
+// TargetPage == 0 and opens URI. Links outside the document's pages or pointing
+// at a missing target page are ignored.
+func WithLinks(links ...Link) Option {
+	return func(c *config) {
+		c.links = append(c.links, links...)
+	}
 }
 
 // LineRule is one stroked line drawn on the first page, for table fixtures.
@@ -145,7 +181,8 @@ type Bookmark struct {
 }
 
 // Line is one line of text. Font selects the base-14 face: "" draws Helvetica
-// (/F1) and "mono" draws Courier (/F2). Any other value falls back to Helvetica.
+// (/F1), "mono" draws Courier (/F2), "symbol" draws Symbol (/F3) and "bold"
+// draws Helvetica-Bold (/F4). Any other value falls back to Helvetica.
 type Line struct {
 	Text string
 	Size float64
@@ -352,6 +389,7 @@ func Build(pages int, opts ...Option) []byte {
 	}
 	cfg.images = imagesInPageRange(cfg.images, pages)
 	cfg.formPaths = formPathsInPageRange(cfg.formPaths, pages)
+	cfg.links = linksInPageRange(cfg.links, pages)
 
 	const (
 		catalog   = 1
@@ -364,11 +402,15 @@ func Build(pages int, opts ...Option) []byte {
 	hasLegacyImage := cfg.image != nil && len(cfg.image.Data) > 0
 
 	monoPages := make([]bool, pages)
-	hasMono := false
+	symbolPages := make([]bool, pages)
+	boldPages := make([]bool, pages)
+	hasMono, hasSymbol, hasBold := false, false, false
 	if cfg.hasPages {
 		for i := 0; i < pages && i < len(cfg.pages); i++ {
-			monoPages[i] = linesUseMono(cfg.pages[i])
+			monoPages[i], symbolPages[i], boldPages[i] = linesUseFonts(cfg.pages[i])
 			hasMono = hasMono || monoPages[i]
+			hasSymbol = hasSymbol || symbolPages[i]
+			hasBold = hasBold || boldPages[i]
 		}
 	}
 
@@ -436,6 +478,23 @@ func Build(pages int, opts ...Option) []byte {
 		courierFont = nextObj
 		nextObj++
 	}
+	symbolFont := 0
+	if hasSymbol {
+		symbolFont = nextObj
+		nextObj++
+	}
+	boldFont := 0
+	if hasBold {
+		boldFont = nextObj
+		nextObj++
+	}
+	linkObjs := make([]int, len(cfg.links))
+	pageAnnots := make([][]int, pages)
+	for i, l := range cfg.links {
+		linkObjs[i] = nextObj
+		nextObj++
+		pageAnnots[l.Page-1] = append(pageAnnots[l.Page-1], linkObjs[i])
+	}
 	maxObj := nextObj - 1
 
 	objects := make(map[int]string, maxObj+1)
@@ -485,6 +544,12 @@ func Build(pages int, opts ...Option) []byte {
 		if monoPages[i] {
 			resources += fmt.Sprintf(" /F2 %d 0 R", courierFont)
 		}
+		if symbolPages[i] {
+			resources += fmt.Sprintf(" /F3 %d 0 R", symbolFont)
+		}
+		if boldPages[i] {
+			resources += fmt.Sprintf(" /F4 %d 0 R", boldFont)
+		}
 		resources += " >>"
 		var xobjects []string
 		if hasLegacyImage {
@@ -518,9 +583,17 @@ func Build(pages int, opts ...Option) []byte {
 		if deg, ok := cfg.rotations[i+1]; ok {
 			extra += fmt.Sprintf(" /Rotate %d", deg)
 		}
+		annots := ""
+		if refs := pageAnnots[i]; len(refs) > 0 {
+			parts := make([]string, len(refs))
+			for j, obj := range refs {
+				parts[j] = fmt.Sprintf("%d 0 R", obj)
+			}
+			annots = fmt.Sprintf(" /Annots [%s]", strings.Join(parts, " "))
+		}
 		objects[pageNum] = fmt.Sprintf(
-			"<< /Type /Page /Parent %d 0 R /MediaBox %s%s /Resources << %s >> /Contents %d 0 R >>",
-			pagesObj, cfg.mediaBox(i+1), extra, resources, contentNum,
+			"<< /Type /Page /Parent %d 0 R /MediaBox %s%s /Resources << %s >>%s /Contents %d 0 R >>",
+			pagesObj, cfg.mediaBox(i+1), extra, resources, annots, contentNum,
 		)
 		objects[contentNum] = fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream)
 	}
@@ -575,6 +648,15 @@ func Build(pages int, opts ...Option) []byte {
 
 	if hasMono {
 		objects[courierFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
+	}
+	if hasSymbol {
+		objects[symbolFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>"
+	}
+	if hasBold {
+		objects[boldFont] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+	}
+	for i, l := range cfg.links {
+		objects[linkObjs[i]] = linkAnnotation(l, firstPage)
 	}
 
 	objects[catalog] = catalogBody
@@ -654,10 +736,29 @@ func contentStream(lines []Line) string {
 }
 
 func fontResource(font string) string {
-	if font == "mono" {
+	switch font {
+	case "mono":
 		return "/F2"
+	case "symbol":
+		return "/F3"
+	case "bold":
+		return "/F4"
+	default:
+		return "/F1"
 	}
-	return "/F1"
+}
+
+func linkAnnotation(l Link, firstPage int) string {
+	rect := fmt.Sprintf("[%s %s %s %s]",
+		fmtNum(l.X0), fmtNum(l.Y0), fmtNum(l.X1), fmtNum(l.Y1))
+	body := fmt.Sprintf("<< /Type /Annot /Subtype /Link /Rect %s /Border [0 0 0]", rect)
+	if l.TargetPage > 0 {
+		pageRef := firstPage + 2*(l.TargetPage-1)
+		body += fmt.Sprintf(" /Dest [%d 0 R /XYZ 0 %s 0]", pageRef, fmtNum(l.TargetY))
+	} else {
+		body += fmt.Sprintf(" /A << /S /URI /URI (%s) >>", escapeText(l.URI))
+	}
+	return body + " >>"
 }
 
 func pathsContent(paths []Path) string {
@@ -832,13 +933,18 @@ func cleanNum(v float64) float64 {
 	return v
 }
 
-func linesUseMono(lines []Line) bool {
+func linesUseFonts(lines []Line) (mono, symbol, bold bool) {
 	for _, l := range lines {
-		if l.Font == "mono" {
-			return true
+		switch l.Font {
+		case "mono":
+			mono = true
+		case "symbol":
+			symbol = true
+		case "bold":
+			bold = true
 		}
 	}
-	return false
+	return mono, symbol, bold
 }
 
 // escapeText escapes the three characters that are special inside a PDF string.
