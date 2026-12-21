@@ -44,6 +44,13 @@ func TestBodyFontSize(t *testing.T) {
 			want: 10,
 		},
 		{
+			// NaN alone: a NaN map key never matches on lookup, so only the
+			// guard keeps it from counting toward the total.
+			name:   "NaN only returns zero",
+			blocks: []idm.Block{para("not a number", math.NaN())},
+			want:   0,
+		},
+		{
 			name:   "exact even split averages the two middle sizes",
 			blocks: []idm.Block{para("abcd", 10), para("efgh", 12)},
 			want:   11,
