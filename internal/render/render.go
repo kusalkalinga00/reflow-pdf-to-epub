@@ -160,7 +160,7 @@ func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
 func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 	for ci := range *chapters {
 		paras := (*chapters)[ci].paras
-		for pi, p := range paras {
+		for _, p := range paras {
 			if p.Kind != idm.KindFigure || !p.Cover || p.Image == nil || len(p.Image.Data) == 0 {
 				continue
 			}
@@ -171,10 +171,7 @@ func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 				return nil, false
 			}
 
-			kept := make([]Paragraph, 0, len(paras)-1)
-			kept = append(kept, paras[:pi]...)
-			kept = append(kept, paras[pi+1:]...)
-			(*chapters)[ci].paras = kept
+			(*chapters)[ci].paras = withoutPage(paras, p.Page)
 			cover := &epub.Cover{Data: p.Image.Data, MediaType: p.Image.MediaType}
 			dropEmptyChapters(chapters)
 			return cover, true
