@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,6 +51,9 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"code-listing",
 		"hyphenated-break",
 		"scanned",
+		"vector-figure",
+		"flipped-tiles",
+		"vector-cover",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)
@@ -90,6 +95,32 @@ func TestCodeListingRendersAsOnePreformattedBlock(t *testing.T) {
 	if strings.Count(chapter, "</code></pre>") != 1 {
 		t.Errorf("closing code tag count = %d, want 1:\n%s", strings.Count(chapter, "</code></pre>"), chapter)
 	}
+}
+
+func syntheticCase(t *testing.T, name string) corpus.Case {
+	t.Helper()
+	for _, c := range corpus.Synthetic() {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("corpus has no %q case", name)
+	return corpus.Case{}
+}
+
+func convertCase(t *testing.T, c corpus.Case) convert.Result {
+	t.Helper()
+	converter, err := convert.New(convert.Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer converter.Close()
+	result, err := converter.Run(context.Background(), bytes.NewReader(c.PDF), int64(len(c.PDF)),
+		convert.DocOptions{Name: c.Name + ".pdf"})
+	if err != nil {
+		t.Fatalf("Run %s: %v", c.Name, err)
+	}
+	return result
 }
 
 func chapterXHTML(t *testing.T, data []byte) string {
@@ -144,6 +175,82 @@ func TestExpectationSidecarIsLoaded(t *testing.T) {
 	}
 }
 
+func TestSyntheticVectorFigureKeepsLabelsInAlt(t *testing.T) {
+	c := syntheticCase(t, "vector-figure")
+	result := convertCase(t, c)
+	chapter := chapterXHTML(t, result.EPUB)
+
+	if got := strings.Count(chapter, "<figure"); got != 1 {
+		t.Fatalf("figure count = %d, want 1:\n%s", got, chapter)
+	}
+	if !strings.Contains(chapter, "<figcaption>Figure 1.1 Synthetic vector flow with labels</figcaption>") {
+		t.Errorf("caption missing from figcaption:\n%s", chapter)
+	}
+	if !strings.Contains(chapter, `alt="Input Encoder Output"`) {
+		t.Errorf("labels missing from figure alt:\n%s", chapter)
+	}
+	for _, label := range []string{"<p>Input</p>", "<p>Encoder</p>", "<p>Output</p>"} {
+		if strings.Contains(chapter, label) {
+			t.Errorf("label %q leaked into body prose:\n%s", label, chapter)
+		}
+	}
+	if result.Quality.Signals.FigureRegions != 1 || result.Quality.Signals.CaptionedFigures != 1 {
+		t.Errorf("signals = %d regions / %d captioned, want 1/1", result.Quality.Signals.FigureRegions, result.Quality.Signals.CaptionedFigures)
+	}
+}
+
+func TestSyntheticFlippedTilesBecomeOneUprightRaster(t *testing.T) {
+	c := syntheticCase(t, "flipped-tiles")
+	result := convertCase(t, c)
+
+	zr, err := zip.NewReader(bytes.NewReader(result.EPUB), int64(len(result.EPUB)))
+	if err != nil {
+		t.Fatalf("open epub: %v", err)
+	}
+	var images int
+	var img image.Image
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "OEBPS/images/") {
+			continue
+		}
+		images++
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		img, err = jpeg.Decode(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("decode %s: %v", f.Name, err)
+		}
+	}
+	if images != 1 {
+		t.Fatalf("image count = %d, want one rasterised figure", images)
+	}
+	b := img.Bounds()
+	topR, topG, topB, _ := img.At(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/4).RGBA()
+	botR, botG, botB, _ := img.At(b.Min.X+b.Dx()/2, b.Min.Y+3*b.Dy()/4).RGBA()
+	if topB>>8 < 180 || topR>>8 > 90 || topG>>8 > 90 {
+		t.Errorf("top pixel = (%d,%d,%d), want blue (upright raster)", topR>>8, topG>>8, topB>>8)
+	}
+	if botR>>8 < 180 || botG>>8 > 90 || botB>>8 > 90 {
+		t.Errorf("bottom pixel = (%d,%d,%d), want red (upright raster)", botR>>8, botG>>8, botB>>8)
+	}
+}
+
+func TestSyntheticVectorCoverBecomesEPUBCover(t *testing.T) {
+	c := syntheticCase(t, "vector-cover")
+	result := convertCase(t, c)
+	chapter := chapterXHTML(t, result.EPUB)
+
+	if strings.Contains(chapter, "VECTOR COVER") || strings.Contains(chapter, "by Test Author") {
+		t.Errorf("cover text stayed in the chapter:\n%s", chapter)
+	}
+	if result.Quality.Signals.FigureRegions != 1 || result.Quality.Signals.CaptionedFigures != 0 {
+		t.Errorf("signals = %d regions / %d captioned, want 1/0", result.Quality.Signals.FigureRegions, result.Quality.Signals.CaptionedFigures)
+	}
+}
+
 func TestMalformedExpectationSidecarFails(t *testing.T) {
 	dir := t.TempDir()
 	writeCaseFiles(t, dir, "book", "{not json")
@@ -169,6 +276,66 @@ func TestCaseThresholdsOverrideTheDefaults(t *testing.T) {
 	lenient.MinCharRecall = 0.5
 	if results := corpus.Run([]corpus.Case{lenient}); !results[0].Pass {
 		t.Errorf("overridden thresholds still failed: %s", results[0].Failure)
+	}
+}
+
+func TestExpectationMaxFiguresDistinguishesZeroFromAbsent(t *testing.T) {
+	dir := t.TempDir()
+	writeCaseFiles(t, dir, "capped", `{"maxFigures": 0}`)
+	writeCaseFiles(t, dir, "open", `{}`)
+
+	cases, err := corpus.LoadDir(dir, corpus.LoadOptions{})
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	seen := make(map[string]corpus.Case)
+	for _, c := range cases {
+		seen[c.Name] = c
+	}
+	if capped := seen["capped"]; capped.MaxFigures == nil || *capped.MaxFigures != 0 {
+		t.Errorf("capped MaxFigures = %v, want an explicit 0", capped.MaxFigures)
+	}
+	if open := seen["open"]; open.MaxFigures != nil {
+		t.Errorf("open MaxFigures = %d, want absent (nil)", *open.MaxFigures)
+	}
+}
+
+func TestMaxFiguresCapIsEnforced(t *testing.T) {
+	base := corpus.Synthetic()[0]
+	zero, negative := 0, -1
+
+	atCap := base
+	atCap.Name = "at-cap"
+	atCap.MaxFigures = &zero
+	if r := corpus.Run([]corpus.Case{atCap})[0]; !r.Pass {
+		t.Errorf("a cap of 0 rejected a book with %d figures: %s", r.Figures, r.Failure)
+	}
+
+	overCap := base
+	overCap.Name = "over-cap"
+	overCap.MaxFigures = &negative
+	r := corpus.Run([]corpus.Case{overCap})[0]
+	if r.Pass {
+		t.Error("a cap of -1 passed a book with a figure")
+	}
+	if !strings.Contains(r.Failure, "figures =") {
+		t.Errorf("failure = %q, want a figure count problem", r.Failure)
+	}
+
+	withFigure := syntheticCase(t, "vector-figure")
+	one, zeroFigure := 1, 0
+	withFigure.MaxFigures = &zeroFigure
+	withFigure.Name = "figure-over-cap"
+	r = corpus.Run([]corpus.Case{withFigure})[0]
+	if r.Pass || r.Figures != 1 || !strings.Contains(r.Failure, "figures = 1, want <= 0") {
+		t.Errorf("cap 0 on a figure case = pass %v figures %d failure %q", r.Pass, r.Figures, r.Failure)
+	}
+
+	withFigure.MaxFigures = &one
+	withFigure.Name = "figure-at-cap"
+	if r = corpus.Run([]corpus.Case{withFigure})[0]; !r.Pass {
+		t.Errorf("a cap of 1 rejected one figure: %s", r.Failure)
 	}
 }
 
@@ -233,5 +400,58 @@ func writeCaseFiles(t *testing.T, dir, name, expect string) {
 	write(name+".txt", "Some expected text.")
 	if expect != "" {
 		write(name+".expect.json", expect)
+	}
+}
+
+func TestStructuralExpectationsApplyToReferenceAndNoExpectationCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		reference   bool
+		noExpect    bool
+		mutate      func(*corpus.Case)
+		wantFailure string
+	}{
+		{
+			name:      "reference case exceeds max figures",
+			reference: true,
+			mutate: func(c *corpus.Case) {
+				limit := 0
+				c.MaxFigures = &limit
+			},
+			wantFailure: "figures = 1, want <= 0",
+		},
+		{
+			name:     "no-expectation case misses want figures",
+			noExpect: true,
+			mutate: func(c *corpus.Case) {
+				want := 2
+				c.WantFigures = &want
+			},
+			wantFailure: "figures = 1, want 2",
+		},
+		{
+			name:      "reference case misses cover",
+			reference: true,
+			mutate: func(c *corpus.Case) {
+				c.WantCover = true
+			},
+			wantFailure: "cover-image missing from package.opf",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, "vector-figure")
+			c.Name = "structural"
+			c.Reference = tt.reference
+			c.NoExpectation = tt.noExpect
+			tt.mutate(&c)
+			r := corpus.Run([]corpus.Case{c})[0]
+			if r.Pass {
+				t.Fatalf("case passed despite structural expectation; failure=%q", r.Failure)
+			}
+			if !strings.Contains(r.Failure, tt.wantFailure) {
+				t.Errorf("failure = %q, want it to contain %q", r.Failure, tt.wantFailure)
+			}
+		})
 	}
 }

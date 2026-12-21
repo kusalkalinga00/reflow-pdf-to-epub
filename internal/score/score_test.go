@@ -335,6 +335,77 @@ func TestRecoveredTablesAreReported(t *testing.T) {
 	}
 }
 
+func TestFigureRegionsSignalAndIssue(t *testing.T) {
+	raw := figureBlock()
+	captioned := figureBlock()
+	captioned.Text = "Figure 1. Pipeline"
+	labelled := figureBlock()
+	labelled.Alt = "Input Output"
+	cover := figureBlock()
+	cover.Cover = true
+	blankCaption := figureBlock()
+	blankCaption.Text = "   "
+
+	tests := []struct {
+		name          string
+		blocks        []idm.Block
+		wantRegions   int
+		wantCaptioned int
+		wantIssue     bool
+	}{
+		{name: "raw extracted image", blocks: []idm.Block{raw}},
+		{name: "blank caption is not detection", blocks: []idm.Block{blankCaption}},
+		{name: "captioned figure", blocks: []idm.Block{captioned}, wantRegions: 1, wantCaptioned: 1, wantIssue: true},
+		{name: "labels only", blocks: []idm.Block{labelled}, wantRegions: 1, wantIssue: true},
+		{name: "cover figure", blocks: []idm.Block{cover}, wantRegions: 1, wantIssue: true},
+		{
+			name:          "mixed raw and detected",
+			blocks:        []idm.Block{raw, captioned, blankCaption, labelled, cover},
+			wantRegions:   3,
+			wantCaptioned: 1,
+			wantIssue:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			blocks := append([]idm.Block{block(idm.KindParagraph, 1)}, tt.blocks...)
+			report := score.Evaluate(document(2, 0.3, blocks...), paragraphs(), []string{"Chapter One"})
+
+			if report.Signals.FigureRegions != tt.wantRegions {
+				t.Errorf("figure regions = %d, want %d", report.Signals.FigureRegions, tt.wantRegions)
+			}
+			if report.Signals.CaptionedFigures != tt.wantCaptioned {
+				t.Errorf("captioned figures = %d, want %d", report.Signals.CaptionedFigures, tt.wantCaptioned)
+			}
+			if got := hasIssue(report, "FIGURES_RECOVERED"); got != tt.wantIssue {
+				t.Errorf("FIGURES_RECOVERED = %v, want %v (issues: %v)", got, tt.wantIssue, report.Issues)
+			}
+			if report.Score != 100 {
+				t.Errorf("score = %d, want 100: reporting recovered figures must not change the score: %v", report.Score, report.Issues)
+			}
+		})
+	}
+
+	mixed := score.Evaluate(
+		document(2, 0.3, block(idm.KindParagraph, 1), captioned, labelled, cover),
+		paragraphs(),
+		[]string{"Chapter One"},
+	)
+	var message string
+	for _, issue := range mixed.Issues {
+		if issue.Code == "FIGURES_RECOVERED" {
+			message = issue.Message
+			if issue.Severity != score.SeverityInfo {
+				t.Errorf("severity = %q, want info", issue.Severity)
+			}
+		}
+	}
+	if want := "3 figures with a caption, alt text or cover flag recovered, 1 with captions."; message != want {
+		t.Errorf("message = %q, want %q", message, want)
+	}
+}
+
 func TestSummaryMatchesTier(t *testing.T) {
 	structured := score.Evaluate(document(1, 0.3, block(idm.KindParagraph, 1)), paragraphs(), []string{"Chapter One"})
 	if !strings.Contains(structured.Summary, "Structured") {

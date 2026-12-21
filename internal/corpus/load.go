@@ -40,6 +40,9 @@ type Expectations struct {
 	WantOrder []string `json:"wantOrder"`
 	// Chapters lists the chapter titles the book must have, in order.
 	Chapters []string `json:"chapters"`
+	// MaxFigures caps the number of <figure> elements the EPUB may carry. A
+	// pointer keeps an explicit 0 distinct from an absent key.
+	MaxFigures *int `json:"maxFigures,omitempty"`
 }
 
 // LoadDir builds cases from a directory of real documents.
@@ -129,5 +132,9 @@ func (c *Case) loadExpectations(path string) error {
 	c.MaxWordErrorRate = exp.MaxWordErrorRate
 	c.WantOrder = exp.WantOrder
 	c.WantChapters = exp.Chapters
+	if exp.MaxFigures != nil {
+		limit := *exp.MaxFigures
+		c.MaxFigures = &limit
+	}
 	return nil
 }
