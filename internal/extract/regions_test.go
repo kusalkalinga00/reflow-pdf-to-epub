@@ -7,9 +7,13 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
+	"os"
+	"sort"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/klippa-app/go-pdfium/requests"
 
@@ -242,7 +246,7 @@ func TestRenderRegionsRotatedSpanMatchesFullPage(t *testing.T) {
 				),
 			)
 			e := newRegionExtractor(t)
-			full := renderFullPageRegion(t, e, pdf, 0)
+			full := renderFullPageRegion(t, e, bytes.NewReader(pdf), int64(len(pdf)), 0)
 
 			fullRedX, fullRedY, fullRedN := colorCentroid(full, isRed)
 			fullBlueX, fullBlueY, fullBlueN := colorCentroid(full, isBlue)
@@ -300,7 +304,7 @@ func TestRenderRegionsFlippedImageMatchesFullPage(t *testing.T) {
 		testpdf.WithImageAt(1, testpdf.FlateImage(rgb, 4, 4), [6]float64{100, 0, 0, -100, 50, 200}),
 	)
 	e := newRegionExtractor(t)
-	full := renderFullPageRegion(t, e, pdf, 0)
+	full := renderFullPageRegion(t, e, bytes.NewReader(pdf), int64(len(pdf)), 0)
 
 	images := renderRegionImages(t, e, pdf, RegionRequest{
 		Page: 1,
@@ -494,13 +498,310 @@ func TestRenderRegionsErrors(t *testing.T) {
 	})
 }
 
+const llmPDFPath = "/Users/kusalkalinga/Developer/personal/tool-factory-epub-converter/.swarm/llm.pdf"
+
+func openLLM(t *testing.T) (*os.File, int64) {
+	t.Helper()
+	f, err := os.Open(llmPDFPath)
+	if err != nil {
+		t.Skipf("llm.pdf not available: %v", err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatalf("stat llm.pdf: %v", err)
+	}
+	return f, info.Size()
+}
+
+// bandLuma returns the mean grayscale value of rows [y0, y1) in img.
+func bandLuma(img image.Image, y0, y1 int) float64 {
+	b := img.Bounds()
+	if y1 > b.Max.Y {
+		y1 = b.Max.Y
+	}
+	var sum, n float64
+	for y := y0; y < y1; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			sum += 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / n
+}
+
+// meanAbsDiff compares img to the region of ref starting at origin, optionally
+// vertically flipped, and returns the mean absolute channel difference.
+func meanAbsDiff(img, ref image.Image, origin image.Point, flip bool) float64 {
+	b := img.Bounds()
+	rb := ref.Bounds()
+	var sum float64
+	var n int
+	for y := 0; y < b.Dy(); y++ {
+		srcY := origin.Y + y
+		if flip {
+			srcY = origin.Y + b.Dy() - 1 - y
+		}
+		if srcY < rb.Min.Y || srcY >= rb.Max.Y {
+			continue
+		}
+		for x := 0; x < b.Dx(); x++ {
+			srcX := origin.X + x
+			if srcX < rb.Min.X || srcX >= rb.Max.X {
+				continue
+			}
+			ar, ag, ab, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			br, bg, bb, _ := ref.At(srcX, srcY).RGBA()
+			sum += math.Abs(float64(ar>>8)-float64(br>>8)) +
+				math.Abs(float64(ag>>8)-float64(bg>>8)) +
+				math.Abs(float64(ab>>8)-float64(bb>>8))
+			n += 3
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+// TestRenderRegionsLLMPage27 renders the Figure 1.2 screenshot region from the
+// private book and checks it is upright and matches a full-page render.
+func TestRenderRegionsLLMPage27(t *testing.T) {
+	src, size := openLLM(t)
+	e := newRegionExtractor(t)
+	req := RegionRequest{
+		Page: 27,
+		BBox: idm.Rect{X0: 102.3, Y0: 360.5, X1: 474, Y1: 612},
+	}
+
+	start := time.Now()
+	images, err := e.RenderRegions(context.Background(), src, size, "", []RegionRequest{req})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("RenderRegions: %v", err)
+	}
+	if images[0] == nil {
+		t.Fatal("page 27 region is nil")
+	}
+	img := images[0]
+	t.Logf("page 27 region %dx%d %s in %v (%d bytes)", img.PixelWidth, img.PixelHeight, img.MediaType, elapsed, len(img.Data))
+	if img.Upright {
+		t.Error("Upright = true, want false")
+	}
+	if img.MediaType != "image/png" {
+		t.Errorf("MediaType = %q, want image/png", img.MediaType)
+	}
+	if absInt(img.PixelWidth-744) > 1 || absInt(img.PixelHeight-503) > 1 {
+		t.Errorf("size = %dx%d, want 744x503 (±1)", img.PixelWidth, img.PixelHeight)
+	}
+
+	full := renderFullPageRegion(t, e, src, size, 26)
+	decoded := decodeRegion(t, img)
+
+	// Rotation 0 on the 531x666pt page: x 102.3..474, y 360.5..612 map to
+	// pixels (204,108)-(948,611).
+	origin := image.Pt(204, 108)
+	direct := meanAbsDiff(decoded, full, origin, false)
+	flipped := meanAbsDiff(decoded, full, origin, true)
+	h := decoded.Bounds().Dy()
+	top, bottom := bandLuma(decoded, 0, h/10), bandLuma(decoded, h-h/10, h)
+	fullTop := bandLuma(full, origin.Y, origin.Y+h/10)
+	fullBottom := bandLuma(full, origin.Y+h-h/10, origin.Y+h)
+	t.Logf("page 27 vs full-page crop: direct diff %.3f, flipped diff %.3f; top/bottom luma %.1f/%.1f (full %.1f/%.1f)",
+		direct, flipped, top, bottom, fullTop, fullBottom)
+	if direct > 1 {
+		t.Errorf("region differs from full-page crop: mean abs diff %.3f", direct)
+	}
+	if direct >= flipped {
+		t.Errorf("region is not upright: direct diff %.3f >= flipped diff %.3f", direct, flipped)
+	}
+	dark := darkPixelFraction(decoded, 200)
+	t.Logf("page 27 dark-pixel fraction (luma < 200): %.3f", dark)
+	if dark < 0.01 {
+		t.Errorf("region looks blank: dark-pixel fraction %.3f", dark)
+	}
+}
+
+func darkPixelFraction(img image.Image, threshold float64) float64 {
+	b := img.Bounds()
+	var dark, total int
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			luma := 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+			if luma < threshold {
+				dark++
+			}
+			total++
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return float64(dark) / float64(total)
+}
+
+// TestRenderRegionsLLMTimings logs per-region render and encode timings on the
+// private book and the full cover page as JPEG.
+func TestRenderRegionsLLMTimings(t *testing.T) {
+	src, size := openLLM(t)
+	e := newRegionExtractor(t)
+
+	specs := []struct {
+		page       int
+		l, b, r, t float64
+		jpeg       bool
+	}{
+		{25, 66, 338, 476, 478, false},
+		{27, 102, 360, 474, 612, true},
+		{28, 70, 275, 474, 466, false},
+		{30, 60, 430, 476, 606, false},
+		{31, 60, 290, 474, 600, false},
+		{32, 60, 410, 474, 585, false},
+		{34, 94, 241, 460, 299, false},
+		{35, 60, 350, 474, 610, false},
+		{36, 60, 350, 474, 610, false},
+		{41, 60, 410, 474, 610, false},
+		{42, 60, 350, 474, 610, false},
+		{43, 60, 350, 474, 610, false},
+		{47, 70, 380, 474, 610, false},
+		{48, 60, 350, 474, 610, false},
+		{50, 70, 470, 474, 610, false},
+		{51, 60, 350, 474, 610, false},
+		{52, 70, 415, 474, 600, false},
+		{57, 60, 350, 474, 610, false},
+		{101, 70, 390, 474, 610, false},
+		{305, 60, 360, 474, 600, true},
+	}
+	reqs := make([]RegionRequest, len(specs))
+	for i, s := range specs {
+		reqs[i] = RegionRequest{
+			Page: s.page,
+			BBox: idm.Rect{X0: s.l, Y0: s.b, X1: s.r, Y1: s.t},
+			JPEG: s.jpeg,
+		}
+	}
+
+	// End-to-end RenderRegions wall time for all 20 regions in one call.
+	start := time.Now()
+	images, err := e.RenderRegions(context.Background(), src, size, "", reqs)
+	total := time.Since(start)
+	if err != nil {
+		t.Fatalf("RenderRegions: %v", err)
+	}
+	valid := 0
+	totalBytes := 0
+	for _, img := range images {
+		if img != nil {
+			valid++
+			totalBytes += len(img.Data)
+		}
+	}
+	t.Logf("20 regions in one RenderRegions call: %v total, avg %v/region, %d/%d non-nil, %d KB",
+		total, total/time.Duration(len(reqs)), valid, len(reqs), totalBytes/1024)
+
+	// Split render and encode costs by rendering each page once and timing
+	// crop+downscale+encode per region.
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     io.NewSectionReader(src, 0, size),
+		FileReaderSize: size,
+	})
+	if err != nil {
+		t.Fatalf("OpenDocument: %v", err)
+	}
+	defer e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+
+	var renderTimes, encodeTimes, regionTotals []time.Duration
+	byPage := map[int][]int{}
+	for i, r := range reqs {
+		byPage[r.Page] = append(byPage[r.Page], i)
+	}
+	pageOrder := make([]int, 0, len(byPage))
+	for page := range byPage {
+		pageOrder = append(pageOrder, page)
+	}
+	sort.Ints(pageOrder)
+	for _, pageNum := range pageOrder {
+		page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: pageNum - 1}}
+		rotation, err := e.instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: page})
+		if err != nil {
+			t.Fatalf("rotation page %d: %v", pageNum, err)
+		}
+		box := e.pageBox(page)
+		renderStart := time.Now()
+		rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: regionDPI})
+		renderDur := time.Since(renderStart)
+		renderTimes = append(renderTimes, renderDur)
+		if err != nil {
+			t.Fatalf("render page %d: %v", pageNum, err)
+		}
+		img, ok := rendered.Result.RenderedImage.(*image.RGBA)
+		if !ok || img == nil {
+			rendered.Cleanup()
+			t.Fatalf("page %d render is not RGBA", pageNum)
+		}
+		for _, idx := range byPage[pageNum] {
+			encodeStart := time.Now()
+			crop := cropRegion(img, box, rotation.PageRotation, reqs[idx].BBox)
+			if crop == nil {
+				t.Errorf("region %d on page %d cropped to nil", idx, pageNum)
+				continue
+			}
+			crop = downscaleToMax(crop, regionMaxSide)
+			if _, ok := encodeRegion(crop, reqs[idx].JPEG); !ok {
+				t.Errorf("region %d on page %d failed to encode", idx, pageNum)
+			}
+			encodeDur := time.Since(encodeStart)
+			encodeTimes = append(encodeTimes, encodeDur)
+			regionTotals = append(regionTotals, renderDur+encodeDur)
+		}
+		rendered.Cleanup()
+	}
+	t.Logf("page render median %v (n=%d); crop+encode median %v (n=%d); per-region render+encode median %v (n=%d)",
+		medianDuration(renderTimes), len(renderTimes),
+		medianDuration(encodeTimes), len(encodeTimes),
+		medianDuration(regionTotals), len(regionTotals))
+
+	// Full cover page 1 as JPEG, median of three runs.
+	coverReq := RegionRequest{Page: 1, BBox: idm.Rect{X0: 0, Y0: 0, X1: 531, Y1: 666}, JPEG: true}
+	var coverTimes []time.Duration
+	var cover *idm.Image
+	for i := 0; i < 3; i++ {
+		coverStart := time.Now()
+		res, err := e.RenderRegions(context.Background(), src, size, "", []RegionRequest{coverReq})
+		coverTimes = append(coverTimes, time.Since(coverStart))
+		if err != nil {
+			t.Fatalf("cover RenderRegions: %v", err)
+		}
+		cover = res[0]
+	}
+	if cover == nil {
+		t.Fatal("cover image is nil")
+	}
+	t.Logf("cover page 1 JPEG: %dx%d %d KB, median %v (runs %v)",
+		cover.PixelWidth, cover.PixelHeight, len(cover.Data)/1024, medianDuration(coverTimes), coverTimes)
+}
+
+func medianDuration(ds []time.Duration) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	sorted := append([]time.Duration(nil), ds...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	return sorted[len(sorted)/2]
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
-func renderFullPageRegion(t *testing.T, e *PDFium, pdf []byte, pageIndex int) *image.RGBA {
+func renderFullPageRegion(t *testing.T, e *PDFium, src io.ReaderAt, size int64, pageIndex int) *image.RGBA {
 	t.Helper()
 	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
-		FileReader:     bytes.NewReader(pdf),
-		FileReaderSize: int64(len(pdf)),
+		FileReader:     io.NewSectionReader(src, 0, size),
+		FileReaderSize: size,
 	})
 	if err != nil {
 		t.Fatalf("OpenDocument: %v", err)
