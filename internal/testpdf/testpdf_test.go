@@ -78,6 +78,36 @@ func structuredChars(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_D
 	return text.Chars
 }
 
+func pageText(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index int) string {
+	t.Helper()
+
+	var text strings.Builder
+	for _, c := range structuredChars(t, instance, doc, index) {
+		text.WriteString(c.Text)
+	}
+	return text.String()
+}
+
+func roundedRectPath(x, y, w, h, r float64) testpdf.Path {
+	const k = 0.5522847498
+	return testpdf.Path{
+		Ops: []testpdf.PathOp{
+			{Op: "m", Args: []float64{x + r, y}},
+			{Op: "l", Args: []float64{x + w - r, y}},
+			{Op: "c", Args: []float64{x + w - r + k*r, y, x + w, y + r - k*r, x + w, y + r}},
+			{Op: "l", Args: []float64{x + w, y + h - r}},
+			{Op: "c", Args: []float64{x + w, y + h - r + k*r, x + w - r + k*r, y + h, x + w - r, y + h}},
+			{Op: "l", Args: []float64{x + r, y + h}},
+			{Op: "c", Args: []float64{x + r - k*r, y + h, x, y + h - r + k*r, x, y + h - r}},
+			{Op: "l", Args: []float64{x, y + r}},
+			{Op: "c", Args: []float64{x, y + r - k*r, x + r - k*r, y, x + r, y}},
+			{Op: "h"},
+		},
+		Fill:    true,
+		FillRGB: [3]float64{0.85, 0.92, 1},
+	}
+}
+
 func fontNames(chars []*responses.GetPageTextStructuredChar) []string {
 	seen := make(map[string]bool)
 	var names []string
@@ -537,6 +567,191 @@ func TestWithFormPathsOutOfRangePagesIgnored(t *testing.T) {
 	if !bytes.Equal(base, withIgnored) {
 		t.Error("out-of-range forms changed the output PDF")
 	}
+}
+
+func TestVectorFigureFixtureComposesPathsAndLabels(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages([]testpdf.Line{
+			{Text: "The pipeline has two stages.", Size: 12, X: 72, Y: 760},
+			{Text: "Input", Size: 8, X: 108, Y: 542},
+			{Text: "Output", Size: 8, X: 304, Y: 542},
+			{Text: "Figure 1.1 Pipeline overview.", Size: 9, X: 90, Y: 480},
+		}),
+		testpdf.WithPaths(1,
+			roundedRectPath(90, 520, 100, 50, 8),
+			roundedRectPath(290, 520, 100, 50, 8),
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{200, 545}},
+					{Op: "l", Args: []float64{280, 545}},
+				},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0, 0, 0},
+				LineWidth: 1,
+			},
+			testpdf.Path{
+				Ops: []testpdf.PathOp{
+					{Op: "m", Args: []float64{292, 545}},
+					{Op: "l", Args: []float64{278, 552}},
+					{Op: "l", Args: []float64{278, 538}},
+					{Op: "h"},
+				},
+				Fill:    true,
+				FillRGB: [3]float64{0, 0, 0},
+			},
+		),
+	)
+
+	if !bytes.Contains(pdf, []byte("c\n")) {
+		t.Error("content stream is missing the rounded-corner curves")
+	}
+	instance, doc := openPDF(t, pdf)
+	objects := pageObjects(t, instance, doc, 0)
+	paths, texts := 0, 0
+	for _, obj := range objects {
+		switch objectType(t, instance, obj) {
+		case enums.FPDF_PAGEOBJ_PATH:
+			paths++
+		case enums.FPDF_PAGEOBJ_TEXT:
+			texts++
+		}
+	}
+	if paths != 4 || texts != 4 {
+		t.Errorf("page has %d paths and %d text objects, want 4 and 4", paths, texts)
+	}
+	text := pageText(t, instance, doc, 0)
+	for _, want := range []string{"Input", "Output", "Figure 1.1 Pipeline overview."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("extracted text %q is missing %q", text, want)
+		}
+	}
+}
+
+func TestSidebarBoxFixture(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages([]testpdf.Line{
+			{Text: "First body line.", Size: 12, X: 86, Y: 740},
+			{Text: "Second body line.", Size: 12, X: 86, Y: 722},
+			{Text: "Third body line.", Size: 12, X: 86, Y: 704},
+			{Text: "Fourth body line.", Size: 12, X: 86, Y: 686},
+		}),
+		testpdf.WithPaths(1, testpdf.Path{
+			Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{72, 670, 240, 92}}},
+			Fill:    true,
+			FillRGB: [3]float64{0.95, 0.95, 0.95},
+		}),
+	)
+	instance, doc := openPDF(t, pdf)
+	paths := 0
+	for _, obj := range pageObjects(t, instance, doc, 0) {
+		if objectType(t, instance, obj) == enums.FPDF_PAGEOBJ_PATH {
+			paths++
+			bounds := objectBounds(t, instance, obj)
+			approx(t, "sidebar left", float64(bounds.Left), 72, 0.5)
+			approx(t, "sidebar bottom", float64(bounds.Bottom), 670, 0.5)
+			approx(t, "sidebar right", float64(bounds.Right), 312, 0.5)
+			approx(t, "sidebar top", float64(bounds.Top), 762, 0.5)
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("page has %d paths, want 1 sidebar box", paths)
+	}
+	text := pageText(t, instance, doc, 0)
+	for _, want := range []string{"First body line.", "Second body line.", "Third body line.", "Fourth body line."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("extracted text %q is missing %q", text, want)
+		}
+	}
+}
+
+func TestListingTitleBarFixture(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithPages([]testpdf.Line{
+			{Text: "listing.py", Size: 9, X: 76, Y: 704},
+			{Text: "x = 1", Size: 9, X: 76, Y: 684, Font: "mono"},
+		}),
+		testpdf.WithPaths(1, testpdf.Path{
+			Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{72, 700, 372, 14}}},
+			Fill:    true,
+			FillRGB: [3]float64{0.2, 0.2, 0.2},
+		}),
+	)
+	instance, doc := openPDF(t, pdf)
+	paths := 0
+	for _, obj := range pageObjects(t, instance, doc, 0) {
+		if objectType(t, instance, obj) == enums.FPDF_PAGEOBJ_PATH {
+			paths++
+			bounds := objectBounds(t, instance, obj)
+			approx(t, "title bar left", float64(bounds.Left), 72, 0.5)
+			approx(t, "title bar bottom", float64(bounds.Bottom), 700, 0.5)
+			approx(t, "title bar right", float64(bounds.Right), 444, 0.5)
+			approx(t, "title bar top", float64(bounds.Top), 714, 0.5)
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("page has %d paths, want 1 title bar", paths)
+	}
+	if text := pageText(t, instance, doc, 0); !strings.Contains(text, "listing.py") {
+		t.Errorf("extracted text %q is missing the listing title", text)
+	}
+}
+
+func TestTiledNegativeDImages(t *testing.T) {
+	spec := testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2)
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithImageAt(1, spec, [6]float64{100, 0, 0, -60, 50, 700}),
+		testpdf.WithImageAt(1, spec, [6]float64{80, 0, 0, -50, 160, 700}),
+		testpdf.WithImageAt(1, spec, [6]float64{120, 0, 0, -80, 250, 700}),
+	)
+	instance, doc := openPDF(t, pdf)
+	objects := pageObjects(t, instance, doc, 0)
+	if len(objects) != 3 {
+		t.Fatalf("page has %d objects, want 3 tiled images", len(objects))
+	}
+	cases := []struct {
+		matrix [6]float64
+		bounds [4]float64
+	}{
+		{matrix: [6]float64{100, 0, 0, -60, 50, 700}, bounds: [4]float64{50, 640, 150, 700}},
+		{matrix: [6]float64{80, 0, 0, -50, 160, 700}, bounds: [4]float64{160, 650, 240, 700}},
+		{matrix: [6]float64{120, 0, 0, -80, 250, 700}, bounds: [4]float64{250, 620, 370, 700}},
+	}
+	for i, tc := range cases {
+		if got := objectType(t, instance, objects[i]); got != enums.FPDF_PAGEOBJ_IMAGE {
+			t.Errorf("object %d type = %v, want image", i, got)
+		}
+		gotMatrix := objectMatrix(t, instance, objects[i])
+		for j, want := range tc.matrix {
+			approx(t, "tile matrix component", gotMatrix[j], want, 0.01)
+		}
+		bounds := objectBounds(t, instance, objects[i])
+		approx(t, "tile left", float64(bounds.Left), tc.bounds[0], 0.5)
+		approx(t, "tile bottom", float64(bounds.Bottom), tc.bounds[1], 0.5)
+		approx(t, "tile right", float64(bounds.Right), tc.bounds[2], 0.5)
+		approx(t, "tile top", float64(bounds.Top), tc.bounds[3], 0.5)
+	}
+}
+
+func TestOffPageImage(t *testing.T) {
+	spec := testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2)
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithImageAt(1, spec, [6]float64{120, 0, 0, -100, 700, 400}),
+	)
+	instance, doc := openPDF(t, pdf)
+	objects := pageObjects(t, instance, doc, 0)
+	if len(objects) != 1 {
+		t.Fatalf("page has %d objects, want 1 off-page image", len(objects))
+	}
+	if got := objectType(t, instance, objects[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+		t.Fatalf("object type = %v, want image", got)
+	}
+	bounds := objectBounds(t, instance, objects[0])
+	approx(t, "off-page left", float64(bounds.Left), 700, 0.5)
+	approx(t, "off-page bottom", float64(bounds.Bottom), 300, 0.5)
+	approx(t, "off-page right", float64(bounds.Right), 820, 0.5)
+	approx(t, "off-page top", float64(bounds.Top), 400, 0.5)
 }
 
 func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
