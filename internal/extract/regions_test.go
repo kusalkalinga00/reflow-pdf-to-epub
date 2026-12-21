@@ -192,6 +192,91 @@ func TestRenderRegionsMapsRotationsAndBoxes(t *testing.T) {
 	}
 }
 
+func colorCentroid(img image.Image, match func(r, g, b uint8) bool) (x, y float64, count int) {
+	b := img.Bounds()
+	for py := b.Min.Y; py < b.Max.Y; py++ {
+		for px := b.Min.X; px < b.Max.X; px++ {
+			r, g, bl, _ := img.At(px, py).RGBA()
+			if match(uint8(r>>8), uint8(g>>8), uint8(bl>>8)) {
+				x += float64(px)
+				y += float64(py)
+				count++
+			}
+		}
+	}
+	if count > 0 {
+		x /= float64(count)
+		y /= float64(count)
+	}
+	return x, y, count
+}
+
+func isRed(r, g, b uint8) bool  { return r > 150 && g < 100 && b < 100 }
+func isBlue(r, g, b uint8) bool { return b > 150 && r < 100 && g < 100 }
+
+// TestRenderRegionsRotatedSpanMatchesFullPage requests one region spanning two
+// coloured rectangles on a rotated page. The colour positions must match a
+// full-page PDFium render, confirming PDF rotation semantics rather than an
+// assumed mapping.
+func TestRenderRegionsRotatedSpanMatchesFullPage(t *testing.T) {
+	tests := []struct {
+		deg          int
+		wantRedLeft  bool
+		wantRedAbove bool
+	}{
+		{deg: 0, wantRedAbove: false},
+		{deg: 90, wantRedLeft: true},
+		{deg: 180, wantRedAbove: true},
+		{deg: 270, wantRedLeft: false},
+	}
+
+	for _, tt := range tests {
+		t.Run("rotate "+strconv.Itoa(tt.deg), func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return "[0 0 300 400]" }),
+				testpdf.WithRotate(1, tt.deg),
+				testpdf.WithPaths(1,
+					filledRect(40, 40, 90, 70, regionRed),
+					filledRect(40, 300, 90, 330, regionBlue),
+				),
+			)
+			e := newRegionExtractor(t)
+			full := renderFullPageRegion(t, e, pdf, 0)
+
+			fullRedX, fullRedY, fullRedN := colorCentroid(full, isRed)
+			fullBlueX, fullBlueY, fullBlueN := colorCentroid(full, isBlue)
+			if fullRedN == 0 || fullBlueN == 0 {
+				t.Fatalf("full page render missing colours: red=%d blue=%d", fullRedN, fullBlueN)
+			}
+			if tt.wantRedLeft != (fullRedX < fullBlueX) {
+				t.Errorf("full page red x %.1f, blue x %.1f; want red left = %v", fullRedX, fullBlueX, tt.wantRedLeft)
+			}
+			if tt.wantRedAbove != (fullRedY < fullBlueY) {
+				t.Errorf("full page red y %.1f, blue y %.1f; want red above = %v", fullRedY, fullBlueY, tt.wantRedAbove)
+			}
+
+			images := renderRegionImages(t, e, pdf, RegionRequest{
+				Page: 1,
+				BBox: idm.Rect{X0: 30, Y0: 30, X1: 100, Y1: 340},
+			})
+			decoded := decodeRegion(t, images[0])
+			cropRedX, cropRedY, cropRedN := colorCentroid(decoded, isRed)
+			cropBlueX, cropBlueY, cropBlueN := colorCentroid(decoded, isBlue)
+			if cropRedN == 0 || cropBlueN == 0 {
+				t.Fatalf("crop missing colours: red=%d blue=%d", cropRedN, cropBlueN)
+			}
+			if (fullRedX < fullBlueX) != (cropRedX < cropBlueX) {
+				t.Errorf("horizontal order differs: full red %.1f blue %.1f, crop red %.1f blue %.1f",
+					fullRedX, fullBlueX, cropRedX, cropBlueX)
+			}
+			if (fullRedY < fullBlueY) != (cropRedY < cropBlueY) {
+				t.Errorf("vertical order differs: full red %.1f blue %.1f, crop red %.1f blue %.1f",
+					fullRedY, fullBlueY, cropRedY, cropBlueY)
+			}
+		})
+	}
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
 func renderFullPageRegion(t *testing.T, e *PDFium, pdf []byte, pageIndex int) *image.RGBA {
