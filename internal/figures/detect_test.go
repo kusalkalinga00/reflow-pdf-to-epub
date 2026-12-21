@@ -755,6 +755,23 @@ func calloutContinuationDocument() idm.Document {
 	return doc
 }
 
+// cropSafetyDocument models a thick-stroked figure path plus a tiny attached
+// arrowhead: both expand the crop box, while the raw cluster area is unchanged.
+func cropSafetyDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	body := curvedG(1, rect(100, 300, 150, 360), [3]uint8{100, 150, 200})
+	body.StrokeWidth = 4
+	arrowhead := pathG(1, rect(156, 330, 157.8, 331.8))
+	arrowhead.Curved = true
+	doc.Graphics = append(doc.Graphics, body, arrowhead)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 1.1 Stroke and arrowhead crop", rect(100, 280, 250, 286), 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 // inCropLabelsDocument places small annotation lines between two wide-set
 // panels: they are inside the final region bbox but outside every cluster's
 // capture pad, so only the in-crop pass can claim them. Full-width body prose
@@ -1177,6 +1194,23 @@ func detectCases() []detectCase {
 					if regionMentions(r, idx) {
 						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
 					}
+				}
+			}),
+		detectingCase("crop safety pads thick strokes and keeps attached arrowheads", cropSafetyDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				// Path rect(100,300,150,360) strokeWidth 4 pads 3.5pt to
+				// [96.5,296.5,153.5,363.5]; the tiny arrowhead at 156..157.8
+				// joins the crop box; then the 3.365 region pad applies.
+				wantBox := rect(96.5-3.365, 296.5-3.365, 157.8+3.365, 363.5+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
 			}),
 		detectingCase("in-crop gap annotations become labels; body prose and Figure mention stay text", inCropLabelsDocument,
