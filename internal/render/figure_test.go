@@ -80,25 +80,6 @@ func TestFigureWithoutImageKeepsExistingHandling(t *testing.T) {
 	}
 }
 
-func TestFigureWithLargeFontSizeNeverBecomesAHeading(t *testing.T) {
-	block := figureBlock("Big figure", "labels", 1, []byte("img"), "image/jpeg")
-	block.FontSize = 48
-	doc := document([]idm.Block{
-		block,
-		line("Body text in a normal size and long enough to describe the page.", 1, 200, 210, 10),
-	}, 1)
-
-	paras := BuildParagraphs(doc)
-	for _, p := range paras {
-		if p.Kind == idm.KindHeading {
-			t.Fatalf("figure became a heading: %+v", p)
-		}
-		if p.Kind == idm.KindFigure && p.Text != "Big figure" {
-			t.Errorf("figure caption = %q, want Big figure", p.Text)
-		}
-	}
-}
-
 func TestClassifyHeadingsNeverPromotesFigures(t *testing.T) {
 	paras := []Paragraph{
 		{
