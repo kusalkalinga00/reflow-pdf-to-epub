@@ -463,6 +463,18 @@ func TestWithFormPathsDrawsPathsInFormXObject(t *testing.T) {
 			childCount: 1,
 			bounds:     [4]float64{0, 0, 100, 100},
 		},
+		{
+			name:   "rotated",
+			matrix: [6]float64{0, 1, -1, 0, 100, 200},
+			paths: []testpdf.Path{{
+				Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{10, 20, 30, 40}}},
+				Fill:    true,
+				FillRGB: [3]float64{0, 0, 0},
+			}},
+			wantBBox:   "[10 20 40 60]",
+			childCount: 1,
+			bounds:     [4]float64{40, 210, 80, 240},
+		},
 	}
 
 	for _, tc := range cases {
@@ -963,6 +975,10 @@ func TestWithImageAtPlacesImagesOnRequestedPages(t *testing.T) {
 			testpdf.JPEGImage(jpegData, 2, 2),
 			[6]float64{50, 0, 0, -50, 200, 400},
 		),
+		testpdf.WithImageAt(2,
+			testpdf.FlateImage([]byte{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0}, 2, 2),
+			[6]float64{0, 30, -30, 0, 200, 300},
+		),
 		testpdf.WithImageAt(3,
 			testpdf.IndexedImage([]byte{0, 1, 1, 0}, [][3]byte{{10, 20, 30}, {40, 50, 60}}, 2, 2),
 			[6]float64{30, 0, 0, 30, 150, 250},
@@ -1011,9 +1027,22 @@ func TestWithImageAtPlacesImagesOnRequestedPages(t *testing.T) {
 	approx(t, "flipped image right", float64(flippedBounds.Right), 250, 0.5)
 	approx(t, "flipped image top", float64(flippedBounds.Top), 400, 0.5)
 
-	if got := len(pageObjects(t, instance, doc, 1)); got != 0 {
-		t.Errorf("page 2 has %d objects, want 0", got)
+	page2 := pageObjects(t, instance, doc, 1)
+	if len(page2) != 1 {
+		t.Fatalf("page 2 has %d objects, want 1 rotated image", len(page2))
 	}
+	if got := objectType(t, instance, page2[0]); got != enums.FPDF_PAGEOBJ_IMAGE {
+		t.Errorf("page 2 object type = %v, want image", got)
+	}
+	rotated := objectMatrix(t, instance, page2[0])
+	for i, want := range [6]float64{0, 30, -30, 0, 200, 300} {
+		approx(t, "rotated matrix component", rotated[i], want, 0.01)
+	}
+	rotatedBounds := objectBounds(t, instance, page2[0])
+	approx(t, "rotated image left", float64(rotatedBounds.Left), 170, 0.5)
+	approx(t, "rotated image bottom", float64(rotatedBounds.Bottom), 300, 0.5)
+	approx(t, "rotated image right", float64(rotatedBounds.Right), 200, 0.5)
+	approx(t, "rotated image top", float64(rotatedBounds.Top), 330, 0.5)
 
 	page3 := pageObjects(t, instance, doc, 2)
 	if len(page3) != 1 {
