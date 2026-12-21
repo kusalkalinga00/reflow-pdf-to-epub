@@ -764,7 +764,12 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 			if !top && !bottom {
 				continue
 			}
-			if isPrintedHeading(b, outline) {
+			// Figures repeat by image data, never by caption text: outline
+			// title matching is for running heads and would either shield a
+			// repeated logo or delete distinct figures whose captions happen
+			// to match a section title.
+			isFigure := b.Kind == idm.KindFigure
+			if !isFigure && isPrintedHeading(b, outline) {
 				continue
 			}
 
@@ -775,8 +780,10 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 				masked:     key,
 				y1:         b.BBox.Y1,
 			}
-			if title, ok := matchingOutlineTitle(b, outline); ok {
-				oc.titleKey, oc.hasTitle = title, true
+			if !isFigure {
+				if title, ok := matchingOutlineTitle(b, outline); ok {
+					oc.titleKey, oc.hasTitle = title, true
+				}
 			}
 
 			idx := len(occurrences)

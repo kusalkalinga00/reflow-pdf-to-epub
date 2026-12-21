@@ -217,6 +217,92 @@ func TestDistinctEmptyFiguresInEdgeBandSurvive(t *testing.T) {
 	}
 }
 
+func TestDistinctFigureCaptionsMatchingOutlineTitleSurvive(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 4; p++ {
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindFigure,
+				Text:       "Attention",
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 272, Y1: 820},
+				Confidence: 1,
+				Image: &idm.Image{
+					Data:      []byte{byte(p), 'f', 'i', 'g'},
+					MediaType: "image/png",
+				},
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+	}
+
+	doc := document(4, blocks...)
+	doc.Outline = []idm.OutlineEntry{
+		{Title: "Attention", Page: 1, Level: 1, Y: 820},
+	}
+
+	out := Apply(doc)
+
+	figures := 0
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindFigure {
+			figures++
+			if b.Text != "Attention" {
+				t.Errorf("figure caption = %q, want %q", b.Text, "Attention")
+			}
+		}
+		if b.Kind.IsFurniture() {
+			t.Errorf("distinct figure on page %d was marked %s", b.Page, b.Kind)
+		}
+	}
+	if figures != 4 {
+		t.Errorf("figure blocks = %d, want 4", figures)
+	}
+}
+
+func TestRepeatedLogoWithOutlineTitleCaptionIsFurniture(t *testing.T) {
+	logo := []byte("\x89PNG\r\n\x1a\nlogo-bytes")
+	var blocks []idm.Block
+	var outline []idm.OutlineEntry
+	for p := 1; p <= 4; p++ {
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindFigure,
+				Text:       "Attention",
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 132, Y1: 820},
+				Confidence: 1,
+				Image:      &idm.Image{Data: logo, MediaType: "image/png"},
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+		outline = append(outline, idm.OutlineEntry{
+			Title: "Attention", Page: p, Level: 1, Y: 820,
+		})
+	}
+
+	doc := document(4, blocks...)
+	doc.Outline = outline
+
+	out := Apply(doc)
+
+	headers, figures := 0, 0
+	for _, b := range out.Blocks {
+		switch b.Kind {
+		case idm.KindHeader:
+			headers++
+		case idm.KindFigure:
+			figures++
+		}
+	}
+	if headers != 4 {
+		t.Errorf("headers = %d, want 4 (the repeated logo)", headers)
+	}
+	if figures != 0 {
+		t.Errorf("figures = %d, want 0", figures)
+	}
+}
+
 func TestFiguresWithoutImageDataAreNeverFurniture(t *testing.T) {
 	var blocks []idm.Block
 	for p := 1; p <= 4; p++ {
