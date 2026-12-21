@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -81,6 +82,12 @@ const (
 	// within 2 pt of it) is also a label: otherwise it stays in body text and
 	// gets clipped at the image edge.
 	straddleGap = 2.0
+	// Punctuation-only mono fragments (JSON braces beside labelled code) are
+	// claimed when they sit within max(12, 2x body) pt of the region, overlap
+	// mono labels vertically, and are not separated by a body boundary.
+	punctuationMaxRunes    = 3
+	punctuationMinReach    = 12.0
+	punctuationReachBodies = 2.0
 	// A body line is body-size text spanning at least 60% of the text
 	// column. Bold callouts are narrow, so even body-size callouts qualify
 	// as labels rather than prose.
@@ -1493,6 +1500,88 @@ func addStraddleLabels(doc idm.Document, labels map[int]float64, pageBlocks []in
 	return added
 }
 
+// isPunctuationOnly reports whether b is a short fragment with no letters or
+// digits, such as a JSON brace or bracket.
+func isPunctuationOnly(b idm.Block) bool {
+	text := strings.TrimSpace(b.Text)
+	if text == "" {
+		return false
+	}
+	runes := []rune(text)
+	if len(runes) > punctuationMaxRunes {
+		return false
+	}
+	for _, r := range runes {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// addPunctuationLabels claims punctuation-only blocks near the region (within
+// max(12, 2x body) pt) that overlap the vertical span of the region's mono
+// labels, unless a body boundary separates them. It reports whether any block
+// was added.
+func addPunctuationLabels(doc idm.Document, labels map[int]float64, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, clusterBox, regionBox idm.Rect, body float64) bool {
+	regionWidth := regionBox.Width()
+	if regionWidth <= 0 {
+		return false
+	}
+	spanY0, spanY1 := math.Inf(1), math.Inf(-1)
+	hasMono := false
+	for idx := range labels {
+		b := doc.Blocks[idx]
+		if !b.Mono {
+			continue
+		}
+		hasMono = true
+		if b.BBox.Y0 < spanY0 {
+			spanY0 = b.BBox.Y0
+		}
+		if b.BBox.Y1 > spanY1 {
+			spanY1 = b.BBox.Y1
+		}
+	}
+	if !hasMono {
+		return false
+	}
+	reach := math.Max(punctuationMinReach, punctuationReachBodies*body)
+	active := make([]bodyBoundaryLine, 0, len(boundaries))
+	for _, bl := range boundaries {
+		if _, ok := labels[bl.idx]; ok {
+			continue
+		}
+		active = append(active, bl)
+	}
+	added := false
+	for _, idx := range pageBlocks {
+		if _, ok := labels[idx]; ok {
+			continue
+		}
+		if neverLabel[idx] {
+			continue
+		}
+		b := doc.Blocks[idx]
+		if isImageBlock(b) || !isPunctuationOnly(b) {
+			continue
+		}
+		if gapX(b.BBox, regionBox) > reach || gapY(b.BBox, regionBox) > reach {
+			continue
+		}
+		if b.BBox.Y1 <= spanY0 || b.BBox.Y0 >= spanY1 {
+			continue
+		}
+		if boundaryBetween(b.BBox, regionBox, active) ||
+			boundaryBetween(b.BBox, clusterBox, active) {
+			continue
+		}
+		labels[idx] = labelWordCenterFraction
+		added = true
+	}
+	return added
+}
+
 // computeRegionPartsForClusters captures labels around the selected clusters,
 // grows wrapped callouts and same-line fragments, adds in-crop and straddling
 // labels, and derives the final region bbox until fixed point. Labels use the
@@ -1522,6 +1611,9 @@ func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, 
 		}
 		changed := addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body)
 		if addStraddleLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body) {
+			changed = true
+		}
+		if addPunctuationLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body) {
 			changed = true
 		}
 		if !changed {
