@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"strconv"
 	"testing"
 
@@ -426,6 +427,71 @@ func TestRenderRegionsDownscaleCapsLongSide(t *testing.T) {
 	if small.PixelWidth != 1000 || small.PixelHeight != 800 {
 		t.Errorf("small region size = %dx%d, want 1000x800 (no downscale)", small.PixelWidth, small.PixelHeight)
 	}
+}
+
+// TestRenderRegionsAlignmentKeepsInvalidEntriesNil mixes valid and invalid
+// requests and checks only the invalid positions are nil, with valid crops
+// still carrying the right page's content.
+func TestRenderRegionsAlignmentKeepsInvalidEntriesNil(t *testing.T) {
+	pdf := testpdf.Build(2,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1, filledRect(40, 40, 90, 70, regionRed)),
+		testpdf.WithPaths(2, filledRect(40, 40, 90, 70, regionBlue)),
+	)
+	valid1 := idm.Rect{X0: 30, Y0: 30, X1: 100, Y1: 80}
+	reqs := []RegionRequest{
+		{Page: 1, BBox: valid1},
+		{Page: 0, BBox: valid1},
+		{Page: 1, BBox: idm.Rect{X0: 30, Y0: 30, X1: 30, Y1: 80}},
+		{Page: 1, BBox: idm.Rect{X0: -100, Y0: 30, X1: -50, Y1: 80}},
+		{Page: 2, BBox: valid1},
+		{Page: 99, BBox: valid1},
+		{Page: 1, BBox: idm.Rect{X0: math.NaN(), Y0: 30, X1: 100, Y1: 80}},
+		{Page: 1, BBox: valid1, JPEG: true},
+	}
+
+	images := renderRegionImages(t, newRegionExtractor(t), pdf, reqs...)
+	for _, i := range []int{1, 2, 3, 5, 6} {
+		if images[i] != nil {
+			t.Errorf("images[%d] is non-nil for invalid request %+v", i, reqs[i])
+		}
+	}
+	for i, want := range map[int][3]uint8{0: {255, 0, 0}, 4: {0, 0, 255}, 7: {255, 0, 0}} {
+		if images[i] == nil {
+			t.Fatalf("images[%d] is nil for valid request %+v", i, reqs[i])
+		}
+		decoded := decodeRegion(t, images[i])
+		b := decoded.Bounds()
+		if !nearRGB(decoded.At(b.Dx()/2, b.Dy()/2), want, 20) {
+			t.Errorf("images[%d] centre = %v, want %v", i, decoded.At(b.Dx()/2, b.Dy()/2), want)
+		}
+	}
+}
+
+func TestRenderRegionsErrors(t *testing.T) {
+	e := newRegionExtractor(t)
+	pdf := testpdf.Build(1)
+
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		images, err := e.RenderRegions(ctx, bytes.NewReader(pdf), int64(len(pdf)), "", []RegionRequest{
+			{Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 50, Y1: 50}},
+		})
+		if err == nil {
+			t.Fatalf("RenderRegions with cancelled context returned nil error (images=%v)", images)
+		}
+	})
+
+	t.Run("unreadable document", func(t *testing.T) {
+		bad := []byte("not a pdf")
+		_, err := e.RenderRegions(context.Background(), bytes.NewReader(bad), int64(len(bad)), "", []RegionRequest{
+			{Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 50, Y1: 50}},
+		})
+		if err == nil {
+			t.Fatal("RenderRegions with unreadable document returned nil error")
+		}
+	})
 }
 
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
