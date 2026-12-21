@@ -138,8 +138,11 @@ func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
 	if len(*chapters) == 0 || len(pages) == 0 {
 		return nil, false
 	}
-	if cover, ok := takeFlaggedCover(chapters, len(pages)); ok {
-		return cover, true
+	if cover, found := takeFlaggedCover(chapters, len(pages)); found {
+		// A flagged cover that was declined because the page is the book's
+		// only content must not be retried by the geometric fallback, which
+		// would still strip the page and leave the remaining chapters behind.
+		return cover, cover != nil
 	}
 	if len(*chapters) < 2 || len((*chapters)[0].paras) == 0 {
 		return nil, false
@@ -156,7 +159,9 @@ func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
 }
 
 // takeFlaggedCover removes the first Cover-flagged figure on a page in the
-// cover scan range from whichever chapter holds it.
+// cover scan range from whichever chapter holds it. The boolean reports
+// whether such a candidate was found: a declined candidate returns a nil
+// cover and true so the geometric fallback does not take it instead.
 func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 	for _, c := range *chapters {
 		for _, p := range c.paras {
@@ -167,7 +172,7 @@ func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
 				continue
 			}
 			if !hasParagraphsOutsidePage(*chapters, p.Page) {
-				return nil, false
+				return nil, true
 			}
 
 			// Chapters can share a page; the cover page leaves every chapter
