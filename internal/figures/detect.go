@@ -29,7 +29,10 @@ const (
 	captionSideGapBodies = 2.0
 	captionColumnX0Tol   = 4.0
 	captionColumnOverlap = 0.5
-	captionFontTol       = 0.6
+	// Real captions mix sizes by up to 1.2 pt (p51/p81/p83/p87 on llm.pdf);
+	// a continuation also never exceeds body size.
+	captionFontTol              = 1.2
+	captionContinuationMaxRatio = 1.0
 	// Line pitch on llm.pdf is ~1.2x font size; 2.2x admits larger leading
 	// while stopping before the next paragraph.
 	captionLineGapFactor = 2.2
@@ -562,16 +565,19 @@ func sameColumn(a, b idm.Rect) bool {
 	return overlapX(a, b) >= captionColumnOverlap*minW
 }
 
-// isCaptionContinuation reports whether nb continues the caption that started
-// at first, following prev.
-func isCaptionContinuation(nb, first, prev idm.Block, fs0 float64) bool {
+// isCaptionContinuation reports whether nb continues the caption on the
+// previous line prev, whose first line had size fs0.
+func isCaptionContinuation(nb, prev idm.Block, fs0, body float64) bool {
 	if nb.Kind == idm.KindFigure || strings.TrimSpace(nb.Text) == "" {
 		return false
 	}
 	if math.Abs(nb.FontSize-fs0) > captionFontTol {
 		return false
 	}
-	if !sameColumn(first.BBox, nb.BBox) {
+	if body > 0 && nb.FontSize > captionContinuationMaxRatio*body {
+		return false
+	}
+	if !sameColumn(prev.BBox, nb.BBox) {
 		return false
 	}
 	if nb.BBox.Y1 >= prev.BBox.Y1 {
@@ -615,17 +621,49 @@ func bestClusterForCaption(capBox idm.Rect, clusters []graphicCluster, body floa
 	return best, best >= 0
 }
 
+// spatialOrder returns pageBlocks ordered top to bottom, with left-to-right
+// and block-index tie-breakers. Caption continuation scans use this ordering
+// so an extraction-order interleave cannot cut a caption short.
+func spatialOrder(doc idm.Document, pageBlocks []int) []int {
+	out := append([]int(nil), pageBlocks...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := doc.Blocks[out[i]], doc.Blocks[out[j]]
+		if a.BBox.Y1 != b.BBox.Y1 {
+			return a.BBox.Y1 > b.BBox.Y1
+		}
+		if a.BBox.Y0 != b.BBox.Y0 {
+			return a.BBox.Y0 > b.BBox.Y0
+		}
+		if a.BBox.X0 != b.BBox.X0 {
+			return a.BBox.X0 < b.BBox.X0
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
 // findCaptionAnchors groups caption first lines with their continuation lines
-// and maps each accepted group to its anchor cluster. used contains every block
-// index accepted as a caption line so labels never claim those lines.
+// and maps each accepted group to its anchor cluster. The returned set contains
+// every regex+size caption line (anchored or not) plus accepted continuation
+// lines, so labels never claim caption text.
 func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluster, pageBlocks []int) (map[int][]int, map[int]bool) {
 	anchors := make(map[int][]int, len(clusters))
-	used := make(map[int]bool)
-	if body <= 0 || len(clusters) == 0 {
-		return anchors, used
+	neverLabel := make(map[int]bool)
+	if body <= 0 {
+		return anchors, neverLabel
 	}
-	for pos, idx := range pageBlocks {
-		if used[idx] {
+	spatial := spatialOrder(doc, pageBlocks)
+	for _, idx := range spatial {
+		if isCaptionStart(doc.Blocks[idx], body) {
+			neverLabel[idx] = true
+		}
+	}
+	if len(clusters) == 0 {
+		return anchors, neverLabel
+	}
+	consumed := make(map[int]bool)
+	for pos, idx := range spatial {
+		if consumed[idx] {
 			continue
 		}
 		first := doc.Blocks[idx]
@@ -636,14 +674,20 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 		groupBox := first.BBox
 		prev := first
 		fs0 := first.FontSize
-		for k := pos + 1; k < len(pageBlocks); k++ {
-			j := pageBlocks[k]
-			if used[j] {
-				break
+		for k := pos + 1; k < len(spatial); k++ {
+			j := spatial[k]
+			if consumed[j] {
+				continue
 			}
 			next := doc.Blocks[j]
-			if !isCaptionContinuation(next, first, prev, fs0) {
+			if next.BBox.Y1 >= prev.BBox.Y1 {
+				continue
+			}
+			if prev.BBox.Y0-next.BBox.Y1 > captionLineGapFactor*fs0 {
 				break
+			}
+			if !isCaptionContinuation(next, prev, fs0, body) {
+				continue
 			}
 			lines = append(lines, j)
 			groupBox = unionRect(groupBox, next.BBox)
@@ -654,11 +698,12 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 			continue
 		}
 		for _, line := range lines {
-			used[line] = true
+			consumed[line] = true
+			neverLabel[line] = true
 		}
 		anchors[ci] = append(anchors[ci], lines...)
 	}
-	return anchors, used
+	return anchors, neverLabel
 }
 
 // isImageBlock reports whether b is an extracted image block (KindFigure).

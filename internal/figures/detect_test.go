@@ -235,6 +235,29 @@ func caption645Document() idm.Document {
 	return doc
 }
 
+func mixedCaptionDocument(sizes []float64, texts []string, interleave bool) idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 300, 300)))
+	blocks := bodyRun(1, 650, 4)
+	captionBlocks := make([]idm.Block, len(sizes))
+	for i := range sizes {
+		y1 := 190 - float64(i)*6.5
+		captionBlocks[i] = lineBlock(1, texts[i], 110, y1-5, y1, sizes[i])
+	}
+	if interleave {
+		blocks = append(blocks,
+			captionBlocks[0],
+			para(1, "Other column body line sitting between the caption lines.", rect(330, 181, 500, 186), testBody),
+			captionBlocks[1],
+		)
+	} else {
+		blocks = append(blocks, captionBlocks...)
+	}
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func belowCaptionDocument(gap float64, caption string, fs float64) idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 300, 300)))
@@ -649,6 +672,60 @@ func detectCases() []detectCase {
 			return belowCaptionDocument(15, "Figure E.1 illustrates the model layout", testBody)
 		}, func(t *testing.T, doc idm.Document, regions []Region) {
 			expectNoRegions(t, doc, regions)
+		}),
+		detectingCase("mixed caption sizes 6.45 to 5.45 (p81-like)", func() idm.Document {
+			return mixedCaptionDocument([]float64{6.45, 5.45},
+				[]string{"Figure 3.9 Attention matrix", "second caption line in smaller type"}, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4, 5}) {
+				t.Fatalf("Caption = %v, want [4 5]", r.Caption)
+			}
+		}),
+		detectingCase("mixed caption sizes 5.50 to 6.45 (p83-like)", func() idm.Document {
+			return mixedCaptionDocument([]float64{5.5, 6.45},
+				[]string{"Figure 3.11 Attention mask", "second caption line in larger type"}, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4, 5}) {
+				t.Fatalf("Caption = %v, want [4 5]", r.Caption)
+			}
+		}),
+		detectingCase("mixed caption sizes 5.63 to 6.33 (p51-like)", func() idm.Document {
+			return mixedCaptionDocument([]float64{5.63, 6.33},
+				[]string{"Figure 2.8 Training loss", "second caption line in slightly larger type"}, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4, 5}) {
+				t.Fatalf("Caption = %v, want [4 5]", r.Caption)
+			}
+		}),
+		detectingCase("continuation font difference over 1.2 rejected", func() idm.Document {
+			return mixedCaptionDocument([]float64{5.3, 6.6},
+				[]string{"Figure 2.9 Too different", "second line outside tolerance"}, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4}) {
+				t.Fatalf("Caption = %v, want [4]", r.Caption)
+			}
+		}),
+		detectingCase("continuation font above body size rejected", func() idm.Document {
+			return mixedCaptionDocument([]float64{6.5, 7.0},
+				[]string{"Figure 2.10 Slightly below body", "line above body size"}, false)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4}) {
+				t.Fatalf("Caption = %v, want [4]", r.Caption)
+			}
+		}),
+		detectingCase("spatial continuation skips interleaved block", func() idm.Document {
+			return mixedCaptionDocument([]float64{5.5, 5.5},
+				[]string{"Figure 2.11 Interleaved extraction", "second line belongs to caption"}, true)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4, 6}) {
+				t.Fatalf("Caption = %v, want [4 6]", r.Caption)
+			}
 		}),
 		detectingCase("body-size prose mention is not a caption", proseMentionDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
