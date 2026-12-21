@@ -186,6 +186,8 @@ func splitMergedHeading(items []workItem, index int, entry idm.OutlineEntry) []w
 	heading.Spans = headSpans
 
 	rest := p
+	rest.Kind = idm.KindParagraph
+	rest.Level = 0
 	rest.Text = restText
 	rest.Box = idm.Rect{
 		X0: p.Box.X0, Y0: p.Box.Y0,

@@ -819,3 +819,30 @@ func TestTitlePrefixWords(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyOutlineHeadingsSplitResetsARemainderThatWasAHeading(t *testing.T) {
+	body := bodyPara("This ordinary body paragraph is long enough to establish the document's ten-point body size for the page.", 1, 400, 10)
+	merged := Paragraph{
+		Kind: idm.KindHeading, Level: 2,
+		Text:     "A.1.3 Installing PyTorch PyTorch can be installed just like any other Python library.",
+		Page:     1,
+		Box:      idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223},
+		FontSize: 20,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 1, Level: 3, Y: 223}}
+
+	got := ApplyOutlineHeadings([]Paragraph{merged, body}, outline)
+	if len(got) != 3 {
+		t.Fatalf("got %d paragraphs, want heading + body + existing body: %+v", len(got), got)
+	}
+	if got[0].Kind != idm.KindHeading || got[0].Level != 3 || got[0].Text != "A.1.3 Installing PyTorch" {
+		t.Errorf("heading = %q/%d/%q, want heading/3/title", got[0].Kind, got[0].Level, got[0].Text)
+	}
+	rest := got[1]
+	if rest.Kind != idm.KindParagraph || rest.Level != 0 {
+		t.Errorf("remainder = %q/level %d, want paragraph/0 even at 20pt (escapes demotion)", rest.Kind, rest.Level)
+	}
+	if rest.Text != "PyTorch can be installed just like any other Python library." {
+		t.Errorf("remainder text = %q", rest.Text)
+	}
+}
