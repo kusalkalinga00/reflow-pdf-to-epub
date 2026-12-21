@@ -557,7 +557,10 @@ func TestGroupParagraphsTOCAndIndexKeepWhitespaceForSpans(t *testing.T) {
 				{Text: "attention", Href: "#page-41"},
 				{Text: " 41 "},
 			},
-			wantEntry: `<li class="index-depth-1">  <a href="#page-41">attention</a> 41 </li>`,
+			// The chapter has no page-file map here, so the page link has no
+			// destination and stays plain text; the entry's whitespace and
+			// style boundaries must survive.
+			wantEntry: `<li class="index-depth-1">  attention 41 </li>`,
 		},
 	}
 	for _, tt := range tests {
