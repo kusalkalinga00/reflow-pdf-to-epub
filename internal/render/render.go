@@ -1000,7 +1000,7 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 		case p.Kind == idm.KindTable && p.Table != nil:
 			b.WriteString(tableXHTML(p.Table))
 		case p.Kind == idm.KindFigure && p.Image != nil:
-			fmt.Fprintf(&b, "<figure><img src=\"../images/%s\" alt=\"\"/></figure>\n", assets.add(p.Image))
+			b.WriteString(figureXHTML(p, assets, resolve))
 		case p.Kind == idm.KindFigure:
 			continue
 		default:
@@ -1020,6 +1020,19 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 
 // sectionStartsAt reports whether a paragraph is the first one at or after the
 // section's position. Positionless sections start at their page's top.
+// figureXHTML renders one figure with its alternative text and caption. A
+// figure without caption is one image; a caption uses inline spans when they
+// reconstruct its text exactly, like a paragraph's inline styling.
+func figureXHTML(p Paragraph, assets *assets, resolve func(string) (string, bool)) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<figure><img src="../images/%s" alt="%s"/>`, assets.add(p.Image), escape(p.Alt))
+	if p.Text != "" {
+		fmt.Fprintf(&b, `<figcaption>%s</figcaption>`, inlineXHTML(p.Text, p.Spans, nil, resolve))
+	}
+	b.WriteString("</figure>\n")
+	return b.String()
+}
+
 func sectionStartsAt(sec section, p Paragraph) bool {
 	if p.Page > sec.startPage {
 		return true
