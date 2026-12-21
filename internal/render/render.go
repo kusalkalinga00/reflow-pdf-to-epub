@@ -1140,6 +1140,10 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 		// a page change flushes the run so every page keeps its own list,
 		// its anchor and its page-list entry.
 		if p.Kind == idm.KindTOCEntry || p.Kind == idm.KindIndexEntry {
+			// The aside boundary comes before any section anchor due at this
+			// paragraph, so an anchor for the paragraph after an aside never
+			// lands inside the previous aside.
+			openAside(p.Aside)
 			emitSections(p)
 			j := i + 1
 			for j < len(ch.paras) {
@@ -1152,7 +1156,6 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 				}
 				j++
 			}
-			openAside(p.Aside)
 			emitPage(p.Page)
 			if p.Kind == idm.KindTOCEntry {
 				b.WriteString(tocXHTML(ch.paras[i:j], assets))
@@ -1163,8 +1166,8 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 			continue
 		}
 
-		emitSections(p)
 		openAside(p.Aside)
+		emitSections(p)
 		emitPage(p.Page)
 
 		switch {
@@ -1192,11 +1195,11 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 		case p.Kind == idm.KindFigure && p.Image != nil:
 			b.WriteString(figureXHTML(p, assets, resolve))
 		case p.Kind == idm.KindFigure:
-			continue
+			// A figure without an image is skipped; i still advances below.
 		case p.Kind == idm.KindEquation && p.Image != nil:
 			b.WriteString(equationXHTML(p, assets))
 		case p.Kind == idm.KindEquation:
-			continue
+			// An equation without an image is skipped; i still advances below.
 		default:
 			fmt.Fprintf(&b, "<p>%s</p>\n", inlineXHTML(p.Text, p.Spans, refs.inline[i], resolve))
 		}

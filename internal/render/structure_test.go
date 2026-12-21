@@ -1,6 +1,8 @@
 package render
 
 import (
+	"encoding/xml"
+	"io"
 	"strings"
 	"testing"
 
@@ -9,6 +11,28 @@ import (
 
 func structureRenderChapter(paras []Paragraph) (string, []int) {
 	return chapterXHTML(chapter{paras: paras}, &assets{}, "text/chapter-001.xhtml", nil)
+}
+
+func structureRenderChapterSections(paras []Paragraph, sections []section) (string, []int) {
+	return chapterXHTML(chapter{paras: paras, sections: sections}, &assets{}, "text/chapter-001.xhtml", nil)
+}
+
+func TestChapterXHTMLSkipsNilImageFigureAndEquation(t *testing.T) {
+	paras := []Paragraph{
+		{Kind: idm.KindFigure, Text: "orphan figure", Page: 1},
+		{Kind: idm.KindEquation, Text: "", Alt: "Equation", Page: 1},
+	}
+	body, pages := structureRenderChapter(paras)
+	want := "<span id=\"page-1\" role=\"doc-pagebreak\" epub:type=\"pagebreak\" aria-label=\"1\"></span>\n"
+	if body != want {
+		t.Errorf("body = %q, want only the page anchor %q", body, want)
+	}
+	if len(pages) != 1 || pages[0] != 1 {
+		t.Errorf("pages = %v, want [1]", pages)
+	}
+	if strings.Contains(body, "<figure") || strings.Contains(body, "<p>") {
+		t.Errorf("nil-image figure or equation emitted markup:\n%s", body)
+	}
 }
 
 func TestGroupParagraphsCopiesAsideInEveryBranch(t *testing.T) {
@@ -485,6 +509,224 @@ func TestChapterXHTMLSubAndAnnotationsAndEquation(t *testing.T) {
 			t.Errorf("body = %q, want custom alt", body)
 		}
 	})
+}
+
+func TestGroupParagraphsTOCAndIndexKeepWhitespaceForSpans(t *testing.T) {
+	tests := []struct {
+		name      string
+		kind      idm.Kind
+		text      string
+		spans     []idm.Span
+		wantEntry string
+	}{
+		{
+			name: "toc entry",
+			kind: idm.KindTOCEntry,
+			text: "  Chapter One 5 ",
+			spans: []idm.Span{
+				{Text: "  "},
+				{Text: "Chapter One", Href: "#page-5"},
+				{Text: " 5 "},
+			},
+			wantEntry: `<li class="toc-depth-0">  <a href="#page-5">Chapter One</a> 5 </li>`,
+		},
+		{
+			name: "index entry",
+			kind: idm.KindIndexEntry,
+			text: "  attention 41 ",
+			spans: []idm.Span{
+				{Text: "  "},
+				{Text: "attention", Href: "#page-41"},
+				{Text: " 41 "},
+			},
+			wantEntry: `<li class="index-depth-1">  <a href="#page-41">attention</a> 41 </li>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block := idm.Block{
+				Kind: tt.kind, Text: tt.text, Page: 1,
+				BBox: idm.Rect{X0: 72, Y0: 700, X1: 400, Y1: 712}, FontSize: 10,
+				Spans: tt.spans,
+			}
+			if tt.kind == idm.KindTOCEntry {
+				block.TOC = &idm.TOCEntry{Depth: 0, Title: "Chapter One", Label: "5"}
+			} else {
+				block.Index = &idm.IndexEntry{Depth: 1}
+			}
+			paras := groupParagraphs([]idm.Block{block}, nil)
+			if len(paras) != 1 {
+				t.Fatalf("got %d paragraphs, want 1", len(paras))
+			}
+			if paras[0].Text != tt.text {
+				t.Errorf("paragraph Text = %q, want exact %q", paras[0].Text, tt.text)
+			}
+			if spanText(paras[0].Spans) != paras[0].Text {
+				t.Errorf("spans = %q no longer concatenate to Text %q", spanText(paras[0].Spans), paras[0].Text)
+			}
+			body, _ := structureRenderChapter(paras)
+			if !strings.Contains(body, tt.wantEntry) {
+				t.Errorf("body missing %q (whitespace or link dropped):\n%s", tt.wantEntry, body)
+			}
+		})
+	}
+}
+
+func TestChapterXHTMLSectionAnchorAfterAside(t *testing.T) {
+	aside := &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "body"}
+	after := Paragraph{
+		Kind: idm.KindParagraph, Text: "After the aside.", Page: 2,
+		Box: idm.Rect{X0: 72, Y0: 690, X1: 400, Y1: 700},
+	}
+	sections := []section{{title: "After", anchor: "sec-01", level: 2, startPage: 2, startY: 700}}
+
+	t.Run("paragraph path", func(t *testing.T) {
+		paras := []Paragraph{
+			{
+				Kind: idm.KindParagraph, Text: "Inside the aside.", Page: 1,
+				Box: idm.Rect{X0: 90, Y0: 700, X1: 400, Y1: 710}, Aside: aside,
+			},
+			after,
+		}
+		body, _ := structureRenderChapterSections(paras, sections)
+		closeAside := strings.Index(body, "</aside>")
+		anchor := strings.Index(body, `<span id="sec-01"></span>`)
+		page2 := strings.Index(body, `id="page-2"`)
+		if closeAside < 0 || anchor < 0 || !(closeAside < anchor && anchor < page2) {
+			t.Errorf("section anchor is not after the closing aside (close %d anchor %d page2 %d):\n%s",
+				closeAside, anchor, page2, body)
+		}
+	})
+
+	t.Run("toc path", func(t *testing.T) {
+		paras := []Paragraph{
+			{
+				Kind: idm.KindParagraph, Text: "Inside the aside.", Page: 1,
+				Box: idm.Rect{X0: 90, Y0: 700, X1: 400, Y1: 710}, Aside: aside,
+			},
+			{
+				Kind: idm.KindTOCEntry, Text: "Entry 5", Page: 2,
+				Box: idm.Rect{X0: 72, Y0: 690, X1: 400, Y1: 700},
+				TOC: &idm.TOCEntry{Depth: 0, Title: "Entry", Label: "5"},
+			},
+		}
+		body, _ := structureRenderChapterSections(paras, sections)
+		closeAside := strings.Index(body, "</aside>")
+		anchor := strings.Index(body, `<span id="sec-01"></span>`)
+		list := strings.Index(body, `<ol class="toc">`)
+		if closeAside < 0 || anchor < 0 || list < 0 || !(closeAside < anchor && anchor < list) {
+			t.Errorf("TOC section anchor is not after the closing aside (close %d anchor %d list %d):\n%s",
+				closeAside, anchor, list, body)
+		}
+	})
+}
+
+func TestChapterXHTMLDirectAsideSwitchAndPageAnchor(t *testing.T) {
+	aside1 := &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "body"}
+	aside2 := &idm.Aside{ID: "aside-2", Kind: "exercise", Title: "Exercise 1.1", Role: "body"}
+	paras := []Paragraph{
+		{
+			Kind: idm.KindParagraph, Text: "First aside.", Page: 1,
+			Box: idm.Rect{X0: 90, Y0: 700, X1: 400, Y1: 710}, Aside: aside1,
+		},
+		{
+			Kind: idm.KindParagraph, Text: "Second aside starts.", Page: 1,
+			Box: idm.Rect{X0: 90, Y0: 680, X1: 400, Y1: 690}, Aside: aside2,
+		},
+		{
+			Kind: idm.KindParagraph, Text: "Second aside continues.", Page: 2,
+			Box: idm.Rect{X0: 90, Y0: 700, X1: 400, Y1: 710}, Aside: aside2,
+		},
+	}
+	body, _ := structureRenderChapter(paras)
+	noteOpen := strings.Index(body, `<aside class="note">`)
+	noteClose := strings.Index(body, "</aside>")
+	exerciseOpen := strings.Index(body, `<aside class="exercise">`)
+	page2 := strings.Index(body, `id="page-2"`)
+	exerciseClose := -1
+	if exerciseOpen >= 0 {
+		if rel := strings.Index(body[exerciseOpen:], "</aside>"); rel >= 0 {
+			exerciseClose = exerciseOpen + rel
+		}
+	}
+	if noteOpen < 0 || noteClose < 0 || exerciseOpen < 0 || page2 < 0 || exerciseClose < 0 {
+		t.Fatalf("missing aside markup (note %d/%d exercise %d page2 %d/%d):\n%s",
+			noteOpen, noteClose, exerciseOpen, page2, exerciseClose, body)
+	}
+	if !(noteOpen < noteClose && noteClose < exerciseOpen && exerciseOpen < page2 && page2 < exerciseClose) {
+		t.Errorf("aside switch/page-anchor order wrong (note %d close %d exercise %d page2 %d close %d):\n%s",
+			noteOpen, noteClose, exerciseOpen, page2, exerciseClose, body)
+	}
+}
+
+func TestChapterXHTMLAsideWithCodeFigureTableEquationIsWellFormed(t *testing.T) {
+	aside := func(role string) *idm.Aside {
+		return &idm.Aside{ID: "aside-1", Kind: "sidebar", Title: "Box", Role: role}
+	}
+	paras := []Paragraph{
+		{
+			Kind: idm.KindParagraph, Text: "Box", Page: 1,
+			Box: idm.Rect{X0: 90, Y0: 720, X1: 200, Y1: 732}, Aside: aside("title"),
+		},
+		{
+			Kind: idm.KindCode, Text: "x < y", Page: 1,
+			Box: idm.Rect{X0: 72, Y0: 690, X1: 400, Y1: 710}, Aside: aside("body"),
+			Annotations: []idm.CodeAnnotation{{Line: 1, Text: "sets x & y"}},
+		},
+		{
+			Kind: idm.KindFigure, Text: "Figure 1. A & B", Alt: `A < B & "q"`, Page: 1,
+			Box:   idm.Rect{X0: 72, Y0: 600, X1: 400, Y1: 680},
+			Image: &idm.Image{Data: []byte("fig"), MediaType: "image/png"},
+			Aside: aside("body"),
+		},
+		{
+			Kind: idm.KindTable, Page: 1,
+			Box:   idm.Rect{X0: 72, Y0: 500, X1: 400, Y1: 580},
+			Table: &idm.TableGrid{Cells: [][]string{{"A&B", "C<D"}}},
+			Aside: aside("body"),
+		},
+		{
+			Kind: idm.KindEquation, Alt: "Equation", Page: 1,
+			Box:   idm.Rect{X0: 100, Y0: 400, X1: 400, Y1: 480},
+			Image: &idm.Image{Data: []byte("eq"), MediaType: "image/png"},
+			Aside: aside("body"),
+		},
+	}
+	body, _ := structureRenderChapter(paras)
+
+	wrapped := `<root xmlns:epub="http://www.idpf.org/2007/ops">` + body + `</root>`
+	dec := xml.NewDecoder(strings.NewReader(wrapped))
+	for {
+		_, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("chapter XHTML is not well-formed XML: %v\n%s", err, body)
+		}
+	}
+
+	if got := strings.Count(body, `<aside class="sidebar">`); got != 1 {
+		t.Errorf("sidebar asides = %d, want 1:\n%s", got, body)
+	}
+	if got := strings.Count(body, "</aside>"); got != 2 {
+		t.Errorf("total aside closes = %d, want 2 (annotations + sidebar):\n%s", got, body)
+	}
+	outerClose := strings.LastIndex(body, "</aside>")
+	for _, marker := range []string{
+		"<pre><code>", `<aside class="listing-annotations">`, "<figure>", "<table>",
+		`<figure class="equation">`,
+	} {
+		pos := strings.Index(body, marker)
+		if pos < 0 {
+			t.Errorf("body missing %q:\n%s", marker, body)
+			continue
+		}
+		if !(pos < outerClose) {
+			t.Errorf("%q appears after the sidebar closed (marker %d close %d):\n%s",
+				marker, pos, outerClose, body)
+		}
+	}
 }
 
 func TestParagraphTextStructureRules(t *testing.T) {

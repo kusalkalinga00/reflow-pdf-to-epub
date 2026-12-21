@@ -104,13 +104,13 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 
 		// Printed contents and index entries are complete standalone rows:
 		// they never merge with a neighbour and are never heading-classified.
+		// Text is kept byte-for-byte so copied Spans still reconstruct it.
 		if b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry {
-			text := strings.TrimSpace(b.Text)
-			if text == "" {
+			if strings.TrimSpace(b.Text) == "" {
 				continue
 			}
 			out = append(out, Paragraph{
-				Kind: b.Kind, Text: text, Page: b.Page, Box: b.BBox,
+				Kind: b.Kind, Text: b.Text, Page: b.Page, Box: b.BBox,
 				FontSize: b.FontSize, Spans: b.Spans, Aside: b.Aside,
 				TOC: b.TOC, Index: b.Index,
 			})
