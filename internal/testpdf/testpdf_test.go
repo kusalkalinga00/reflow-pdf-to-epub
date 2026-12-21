@@ -321,6 +321,47 @@ func TestWithRotateSetsPageRotation(t *testing.T) {
 	})
 }
 
+func TestWithCropBoxSetsPageCropBox(t *testing.T) {
+	pdf := testpdf.Build(3,
+		testpdf.WithPages(nil, nil, nil),
+		testpdf.WithMediaBox(func(int) string { return "[0 0 600 800]" }),
+		testpdf.WithCropBox(func(page int) string {
+			switch page {
+			case 1:
+				return "[10 20 500 700]"
+			case 2:
+				return "[30 40 580 780]"
+			default:
+				return ""
+			}
+		}),
+	)
+	if got := bytes.Count(pdf, []byte("/CropBox")); got != 2 {
+		t.Fatalf("PDF contains %d /CropBox entries, want 2", got)
+	}
+
+	instance, doc := openPDF(t, pdf)
+	cases := []struct {
+		page   int
+		bounds [4]float64 // left, bottom, right, top
+	}{
+		{page: 0, bounds: [4]float64{10, 20, 500, 700}},
+		{page: 1, bounds: [4]float64{30, 40, 580, 780}},
+	}
+	for _, tc := range cases {
+		box, err := instance.FPDFPage_GetCropBox(&requests.FPDFPage_GetCropBox{
+			Page: pageAt(doc, tc.page),
+		})
+		if err != nil {
+			t.Fatalf("page %d crop box: %v", tc.page+1, err)
+		}
+		approx(t, "crop left", float64(box.Left), tc.bounds[0], 0.01)
+		approx(t, "crop bottom", float64(box.Bottom), tc.bounds[1], 0.01)
+		approx(t, "crop right", float64(box.Right), tc.bounds[2], 0.01)
+		approx(t, "crop top", float64(box.Top), tc.bounds[3], 0.01)
+	}
+}
+
 func TestWithPathsDrawsOnRequestedPage(t *testing.T) {
 	pdf := testpdf.Build(2,
 		testpdf.WithPages(nil, nil),

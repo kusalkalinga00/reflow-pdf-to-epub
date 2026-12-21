@@ -30,6 +30,7 @@ import (
 
 type config struct {
 	mediaBox      func(page int) string
+	cropBox       func(page int) string
 	rotations     map[int]int
 	pages         [][]Line
 	hasPages      bool
@@ -125,6 +126,13 @@ type Option func(*config)
 // 1-based.
 func WithMediaBox(fn func(page int) string) Option {
 	return func(c *config) { c.mediaBox = fn }
+}
+
+// WithCropBox overrides the crop box of each page. The page argument is
+// 1-based. Returning "" leaves that page without a /CropBox entry so it uses
+// the media box.
+func WithCropBox(fn func(page int) string) Option {
+	return func(c *config) { c.cropBox = fn }
 }
 
 // WithRotate sets the /Rotate entry of the given 1-based page. Degrees is
@@ -448,13 +456,18 @@ func Build(pages int, opts ...Option) []byte {
 				resources += fmt.Sprintf(" /XObject << %s >>", strings.Join(xobjects, " "))
 			}
 		}
-		rotate := ""
+		extra := ""
+		if cfg.cropBox != nil {
+			if box := cfg.cropBox(i + 1); box != "" {
+				extra += " /CropBox " + box
+			}
+		}
 		if deg, ok := cfg.rotations[i+1]; ok {
-			rotate = fmt.Sprintf(" /Rotate %d", deg)
+			extra += fmt.Sprintf(" /Rotate %d", deg)
 		}
 		objects[pageNum] = fmt.Sprintf(
 			"<< /Type /Page /Parent %d 0 R /MediaBox %s%s /Resources << %s >> /Contents %d 0 R >>",
-			pagesObj, cfg.mediaBox(i+1), rotate, resources, contentNum,
+			pagesObj, cfg.mediaBox(i+1), extra, resources, contentNum,
 		)
 		objects[contentNum] = fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream)
 	}
