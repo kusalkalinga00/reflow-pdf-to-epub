@@ -520,20 +520,8 @@ func rectContains(outer, inner idm.Rect) bool {
 		outer.X1 >= inner.X1-eps && outer.Y1 >= inner.Y1-eps
 }
 
-// rectBoxGuard reports a sidebar, listing bar or slide text card: at most two
-// top-level non-image drawn paths with no curve. Paths nested in another path
-// (a badge or outline drawn inside the card rectangle) belong to the same box;
-// an embedded logo image does not exempt the panel.
-func (c *graphicCluster) rectBoxGuard() bool {
-	paths := c.nonRulePaths()
-	if len(paths) == 0 {
-		return false
-	}
-	for _, e := range paths {
-		if e.g.Curved {
-			return false
-		}
-	}
+// topLevelPathCount counts paths not contained inside another path's bbox.
+func topLevelPathCount(paths []clusterElem) int {
 	top := 0
 	for i, p := range paths {
 		nested := false
@@ -554,6 +542,43 @@ func (c *graphicCluster) rectBoxGuard() bool {
 			top++
 		}
 	}
+	return top
+}
+
+// rectBoxGuard reports a sidebar, listing bar or slide text card: at most two
+// top-level non-image drawn paths with no curve. Paths nested in another path
+// (a badge or outline drawn inside the card rectangle) belong to the same box;
+// an embedded logo image does not exempt the panel.
+func (c *graphicCluster) rectBoxGuard() bool {
+	paths := c.nonRulePaths()
+	if len(paths) == 0 {
+		return false
+	}
+	for _, e := range paths {
+		if e.g.Curved {
+			return false
+		}
+	}
+	top := topLevelPathCount(paths)
+	return top >= 1 && top <= 2
+}
+
+// clusterLooksLikeBox reports a plain uncurved rectangle panel; NOTE boxes,
+// exercise boxes and listing bars are never leftover figure fragments.
+func clusterLooksLikeBox(c *graphicCluster) bool {
+	paths := c.nonRulePaths()
+	if len(paths) == 0 {
+		return false
+	}
+	for _, e := range paths {
+		if e.g.Curved {
+			return false
+		}
+	}
+	if len(c.images()) > 0 {
+		return false
+	}
+	top := topLevelPathCount(paths)
 	return top >= 1 && top <= 2
 }
 
@@ -901,9 +926,11 @@ func captionBandClusters(clusters []graphicCluster, anchor int, side bool, capBo
 
 // captionPlan is a set of clusters and caption lines merged into one region.
 type captionPlan struct {
-	clusters map[int]bool
-	lines    []int
-	dead     bool
+	clusters   map[int]bool
+	lines      []int
+	captionBox idm.Rect
+	side       bool
+	dead       bool
 }
 
 // buildCaptionPlans grows each caption group into a band and merges groups
@@ -937,7 +964,7 @@ func buildCaptionPlans(doc idm.Document, groups []captionGroup, clusters []graph
 		target := -1
 		if len(touched) == 0 {
 			target = len(plans)
-			plans = append(plans, captionPlan{clusters: make(map[int]bool)})
+			plans = append(plans, captionPlan{clusters: make(map[int]bool), captionBox: g.bbox, side: g.side})
 		} else {
 			for pi := range touched {
 				if target == -1 || pi < target {
@@ -953,6 +980,7 @@ func buildCaptionPlans(doc idm.Document, groups []captionGroup, clusters []graph
 					owner[ci] = target
 				}
 				plans[target].lines = append(plans[target].lines, plans[pi].lines...)
+				plans[target].captionBox = unionRect(plans[target].captionBox, plans[pi].captionBox)
 				plans[pi].dead = true
 			}
 		}
@@ -961,6 +989,7 @@ func buildCaptionPlans(doc idm.Document, groups []captionGroup, clusters []graph
 			owner[ci] = target
 		}
 		plans[target].lines = append(plans[target].lines, g.lines...)
+		plans[target].captionBox = unionRect(plans[target].captionBox, g.bbox)
 	}
 	var out []captionPlan
 	for _, p := range plans {
@@ -1264,9 +1293,11 @@ type regionCandidate struct {
 
 // captionRegionState is a live captioned region on one page.
 type captionRegionState struct {
-	ids   []int
-	lines []int
-	parts regionParts
+	ids        []int
+	lines      []int
+	parts      regionParts
+	captionBox idm.Rect
+	side       bool
 }
 
 // resolveLabelOwners keeps each text block in at most one region: the region
@@ -1554,30 +1585,65 @@ func Detect(doc idm.Document) []Region {
 			if !ok {
 				continue
 			}
-			states = append(states, captionRegionState{ids: ids, lines: p.lines, parts: parts})
+			states = append(states, captionRegionState{
+				ids:        ids,
+				lines:      p.lines,
+				parts:      parts,
+				captionBox: p.captionBox,
+				side:       p.side,
+			})
 			for _, ci := range ids {
 				consumed[ci] = true
 			}
 		}
 
-		// Leftover uncaptioned fragments near a captioned region on this page
-		// merge into it rather than becoming separate regions.
+		// Leftover fragments (only clusters with raw area < 2500 pt²) on the
+		// figure side of a caption merge into that captioned region, unless a
+		// body boundary or another anchored caption separates them.
 		if len(states) > 0 {
+			mergeBoundaries := append([]bodyBoundaryLine(nil), boundaries...)
+			for _, st := range states {
+				for _, line := range st.lines {
+					mergeBoundaries = append(mergeBoundaries, bodyBoundaryLine{
+						idx:     line,
+						box:     doc.Blocks[line].BBox,
+						caption: true,
+					})
+				}
+			}
 			for changed := true; changed; {
 				changed = false
 				for ci := range clusters {
 					if consumed[ci] {
 						continue
 					}
+					cb := clusters[ci].bbox
+					if cb.Area() >= uncaptionedMinArea {
+						continue
+					}
+					if clusterLooksLikeBox(&clusters[ci]) {
+						continue
+					}
 					best := -1
 					bestGap := math.Inf(1)
 					for si := range states {
-						rbox := states[si].parts.bbox
-						if overlapX(clusters[ci].bbox, rbox) <= 0 {
+						st := &states[si]
+						rbox := st.parts.bbox
+						if overlapX(cb, rbox) <= 0 {
 							continue
 						}
-						g := gapY(clusters[ci].bbox, rbox)
+						g := gapY(cb, rbox)
 						if g > captionBandPadBodies*body {
+							continue
+						}
+						if st.side {
+							if cb.X1 > st.captionBox.X0+captionRightEdgeSlack {
+								continue
+							}
+						} else if cb.Y0 < st.captionBox.Y1 {
+							continue
+						}
+						if separatedByBodyBoundary(cb, rbox, mergeBoundaries) {
 							continue
 						}
 						if best == -1 || g < bestGap {

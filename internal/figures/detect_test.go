@@ -354,13 +354,72 @@ func leftoverMergeDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
 		curvedG(1, rect(100, 300, 300, 400), [3]uint8{200, 80, 60}),
-		curvedG(1, rect(120, 240, 160, 260), [3]uint8{60, 120, 200}),
-		curvedG(1, rect(164, 240, 204, 260), [3]uint8{80, 160, 90}),
-		curvedG(1, rect(208, 240, 250, 260), [3]uint8{180, 140, 40}),
+		curvedG(1, rect(20, 310, 60, 330), [3]uint8{60, 120, 200}),
 	)
 	blocks := bodyRun(1, 650, 4)
 	blocks = append(blocks,
-		lineBlock(1, "Figure 5.5 Captioned figure above", 120, 285, 290, 5.5),
+		para(1, "Input data flow", rect(40, 360, 110, 366), 5.5),
+		para(1, "Figure 5.5 Captioned figure above", rect(120, 285, 280, 290), 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func noteBoxBelowDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	note := pathG(1, rect(100, 200, 150, 240)) // 2,000 pt² box below caption
+	note.Fill = [3]uint8{247, 245, 232}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 300, 400), [3]uint8{200, 80, 60}),
+		note,
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 5.6 Figure with NOTE box below", rect(120, 285, 280, 290), 5.5),
+		para(1, "NOTE", rect(105, 220, 140, 226), testBody),
+		para(1, "Note body text stays in flow", rect(105, 205, 230, 211), testBody),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func listingBarBelowDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	bar := pathG(1, rect(100, 230, 472, 244)) // 5,208 pt² listing title bar
+	bar.Fill = [3]uint8{112, 166, 204}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 300, 400), [3]uint8{200, 80, 60}),
+		bar,
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 5.7 Figure with listing title bar below", rect(120, 285, 280, 290), 5.5),
+		monoLine(1, "func main() {", rect(110, 250, 300, 256), 5),
+		monoLine(1, "    print(\"hello\")", rect(110, 210, 300, 216), 5),
+		monoLine(1, "}", rect(110, 197, 300, 203), 5),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func exerciseBoxAboveDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	exercise := pathG(1, rect(100, 330, 350, 430)) // 25,000 pt² box above figure
+	exercise.Fill = [3]uint8{247, 245, 232}
+	doc.Graphics = append(doc.Graphics,
+		exercise,
+		curvedG(1, rect(100, 200, 300, 260), [3]uint8{200, 80, 60}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 5.8 Figure below an exercise box", rect(120, 185, 280, 190), 5.5),
+		para(1, "This body paragraph line separates the exercise", rect(100, 295, 350, 301), testBody),
+		para(1, "Another body line stays outside the figure text", rect(100, 280, 350, 286), testBody),
+		para(1, "Exercise 2.1 Byte pair encoding", rect(110, 390, 300, 398), testBody),
+		para(1, "Try the BPE tokenizer from the text", rect(110, 370, 300, 378), testBody),
 	)
 	blocks = append(blocks, bodyRun(1, 100, 2)...)
 	doc.Blocks = blocks
@@ -1123,15 +1182,60 @@ func detectCases() []detectCase {
 					t.Fatalf("regions share caption: %+v", regions)
 				}
 			}),
-		detectingCase("leftover fragment merges into captioned region", leftoverMergeDocument,
+		detectingCase("small figure-side leftover fragment merges into captioned region", leftoverMergeDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{5}) {
+					t.Fatalf("Caption = %v, want [5]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{4}) {
+					t.Fatalf("Labels = %v, want [4]", r.Labels)
+				}
+				wantBox := rect(20-3.365, 300-3.365, 300+3.365, 400+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("NOTE box below caption stays out of Labels", noteBoxBelowDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				r := expectOneRegion(t, doc, regions)
 				if !reflect.DeepEqual(r.Caption, []int{4}) {
 					t.Fatalf("Caption = %v, want [4]", r.Caption)
 				}
-				wantBox := rect(100-3.365, 240-3.365, 300+3.365, 400+3.365)
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				wantBox := rect(100-3.365, 300-3.365, 300+3.365, 400+3.365)
 				if !rectNear(r.BBox, wantBox, 1e-9) {
-					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+					t.Fatalf("BBox = %v, want %v (NOTE box excluded)", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("listing title bar below caption stays out of Labels", listingBarBelowDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				wantBox := rect(100-3.365, 300-3.365, 300+3.365, 400+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v (listing bar excluded)", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("exercise box above figure with body lines stays text", exerciseBoxAboveDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				wantBox := rect(100-3.365, 200-3.365, 300+3.365, 260+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v (exercise box excluded)", r.BBox, wantBox)
 				}
 			}),
 		detectingCase("body-size prose mention is not a caption", proseMentionDocument,
