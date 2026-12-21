@@ -252,6 +252,45 @@ func TestRenderTakesFlaggedCoverInASingleChapterBook(t *testing.T) {
 	}
 }
 
+func TestRenderRemovesCoverPageContentWithFlaggedCover(t *testing.T) {
+	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
+	cover.Cover = true
+	cover.BBox = idm.Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc := document([]idm.Block{
+		cover,
+		line("Title page line on the cover page.", 1, 100, 110, 10),
+		line("Page two body.", 2, 700, 710, 10),
+	}, 2)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if book.Cover == nil || string(book.Cover.Data) != "cover-art" {
+		t.Fatalf("cover = %+v, want the flagged cover", book.Cover)
+	}
+	if len(book.Chapters) != 1 {
+		t.Fatalf("got %d chapters, want 1: %v", len(book.Chapters), chapterTitlesOf(book))
+	}
+	body := book.Chapters[0].Body
+	if strings.Contains(body, "Title page line on the cover page.") {
+		t.Errorf("cover page text stayed in the chapter:\n%s", body)
+	}
+	if strings.Contains(body, `id="page-1"`) {
+		t.Errorf("cover page still has an anchor:\n%s", body)
+	}
+	if !strings.Contains(body, "Page two body.") {
+		t.Errorf("page two text is missing:\n%s", body)
+	}
+	if len(book.PageList) != 1 || book.PageList[0].Label != "2" ||
+		book.PageList[0].Href != "text/chapter-001.xhtml#page-2" {
+		t.Errorf("page list = %+v, want it to start at page 2", book.PageList)
+	}
+	if _, err := epub.WriteBytes(book); err != nil {
+		t.Fatalf("book after cover page removal is invalid: %v", err)
+	}
+}
+
 func TestRenderKeepsACoverOnlyFlaggedFigureAsChapterContent(t *testing.T) {
 	cover := figureBlock("", "", 1, []byte("cover-art"), "image/jpeg")
 	cover.Cover = true
