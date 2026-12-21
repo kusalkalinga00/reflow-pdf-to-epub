@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"testing"
+
+	"github.com/klippa-app/go-pdfium/requests"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
@@ -586,4 +590,112 @@ func TestExtractGraphicsInPageOrder(t *testing.T) {
 	if doc.Graphics[0].Page != 1 || doc.Graphics[1].Page != 2 {
 		t.Errorf("graphics pages = [%d %d], want [1 2]", doc.Graphics[0].Page, doc.Graphics[1].Page)
 	}
+}
+
+func TestGraphicsOnLLMBook(t *testing.T) {
+	f, err := os.Open(llmPDFPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skip("private llm.pdf is not available")
+		}
+		t.Fatalf("open llm.pdf: %v", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatalf("stat llm.pdf: %v", err)
+	}
+
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+	doc, err := e.Extract(context.Background(), f, info.Size())
+	if err != nil {
+		t.Fatalf("Extract llm.pdf: %v", err)
+	}
+
+	t.Run("page 27 screenshot tiles and callout paths", func(t *testing.T) {
+		gs := graphicsOnPage(doc, 27)
+		images := graphicsOfKind(gs, idm.GraphicImage)
+		paths := graphicsOfKind(gs, idm.GraphicPath)
+		if len(images) != 3 {
+			t.Errorf("page 27 image graphics = %d, want 3", len(images))
+		}
+		if len(paths) < 4 {
+			t.Errorf("page 27 path graphics = %d, want at least 4", len(paths))
+		}
+	})
+
+	t.Run("page 2 off-page 3500x2335 image is dropped", func(t *testing.T) {
+		for _, g := range graphicsOnPage(doc, 2) {
+			if g.Kind == idm.GraphicImage && g.PixelWidth == 3500 && g.PixelHeight == 2335 {
+				t.Errorf("off-page 3500x2335 image survived as graphic %+v", g)
+			}
+		}
+		for _, b := range imageBlocks(doc) {
+			if b.Image.PixelWidth == 3500 && b.Image.PixelHeight == 2335 {
+				t.Errorf("off-page 3500x2335 image survived as block on page %d", b.Page)
+			}
+		}
+	})
+
+	t.Run("page 1 form cover image is a graphic", func(t *testing.T) {
+		var found bool
+		for _, g := range graphicsOnPage(doc, 1) {
+			if g.Kind != idm.GraphicImage || !g.InForm {
+				continue
+			}
+			if g.PixelWidth == 2222 && g.PixelHeight == 2784 {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("page 1 full-page 2222x2784 form image missing from graphics: %+v", graphicsOnPage(doc, 1))
+		}
+	})
+}
+
+func BenchmarkGraphicsWalkLLM(b *testing.B) {
+	f, err := os.Open(llmPDFPath)
+	if err != nil {
+		b.Skip("private llm.pdf is not available")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		b.Fatalf("stat llm.pdf: %v", err)
+	}
+
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		b.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     io.NewSectionReader(f, 0, info.Size()),
+		FileReaderSize: info.Size(),
+	})
+	if err != nil {
+		b.Fatalf("open pdf: %v", err)
+	}
+	defer e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+
+	count, err := e.instance.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: doc.Document})
+	if err != nil {
+		b.Fatalf("page count: %v", err)
+	}
+
+	b.ResetTimer()
+	total := 0
+	for i := 0; i < b.N; i++ {
+		for p := 0; p < count.PageCount; p++ {
+			page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: p}}
+			box := e.pageBox(page)
+			total += len(e.pageGraphics(page, p+1, box))
+		}
+	}
+	b.ReportMetric(float64(total)/float64(b.N), "graphics/op")
 }
