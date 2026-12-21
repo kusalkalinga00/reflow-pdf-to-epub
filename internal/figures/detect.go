@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -911,6 +912,108 @@ func sortRegions(regions []Region) {
 	})
 }
 
+// hasRawImageCoverBlock reports whether an existing image block already
+// covers at least half the page box; takeCover handles those raw-image covers.
+func hasRawImageCoverBlock(doc idm.Document, page int, box idm.Rect, area float64) bool {
+	for _, b := range doc.Blocks {
+		if b.Page != page || !isImageBlock(b) {
+			continue
+		}
+		inter, ok := intersectRect(b.BBox, box)
+		if ok && inter.Area() >= coverRawImageMinFrac*area {
+			return true
+		}
+	}
+	return false
+}
+
+// nonFigureRuneCount counts the runes of non-figure text on page.
+func nonFigureRuneCount(doc idm.Document, page int) int {
+	n := 0
+	for _, b := range doc.Blocks {
+		if b.Page != page || isImageBlock(b) {
+			continue
+		}
+		n += utf8.RuneCountInString(b.Text)
+	}
+	return n
+}
+
+// nonWhiteGraphicCoverage returns the exact union area of non-white graphics
+// clipped to box, divided by box area.
+func nonWhiteGraphicCoverage(doc idm.Document, page int, box idm.Rect) float64 {
+	area := box.Area()
+	if area <= 0 {
+		return 0
+	}
+	var rects []idm.Rect
+	for _, g := range doc.Graphics {
+		if g.Page != page || WhiteFill(g) {
+			continue
+		}
+		inter, ok := intersectRect(g.BBox, box)
+		if !ok || inter.Area() <= 0 {
+			continue
+		}
+		rects = append(rects, inter)
+	}
+	return unionAreaExact(rects) / area
+}
+
+// findCoverPage returns the first page n in 1..3 that qualifies as a
+// whole-page cover under D3, or 0 when none does.
+func findCoverPage(doc idm.Document, boxes []idm.Rect) int {
+	scan := coverScanPages
+	if len(doc.Pages) < scan {
+		scan = len(doc.Pages)
+	}
+	for i := 0; i < scan; i++ {
+		box := boxes[i]
+		area := box.Area()
+		if area <= 0 {
+			continue
+		}
+		if doc.Pages[i].TextCoverage >= coverMaxTextCoverage {
+			continue
+		}
+		page := i + 1
+		if nonFigureRuneCount(doc, page) >= coverMaxRunes {
+			continue
+		}
+		if hasRawImageCoverBlock(doc, page, box, area) {
+			continue
+		}
+		if nonWhiteGraphicCoverage(doc, page, box) < coverMinGraphicFrac {
+			continue
+		}
+		return page
+	}
+	return 0
+}
+
+// buildCoverRegion builds the cover region for a qualifying page: the whole
+// page box, every text block as a label and every image block as an image.
+func buildCoverRegion(doc idm.Document, page int, box idm.Rect) Region {
+	region := Region{
+		Page:        page,
+		BBox:        box,
+		PassThrough: -1,
+		Raster:      true,
+		Cover:       true,
+	}
+	for i, b := range doc.Blocks {
+		if b.Page != page {
+			continue
+		}
+		if isImageBlock(b) {
+			region.Images = append(region.Images, i)
+		} else {
+			region.Labels = append(region.Labels, i)
+		}
+	}
+	return region
+}
+
 // Detect finds figure regions in a document.
 //
 // The input is the document after normalize.Apply and before layout.Apply: one
@@ -921,6 +1024,10 @@ func Detect(doc idm.Document) []Region {
 	if len(doc.Pages) == 0 {
 		return nil
 	}
+	boxes := make([]idm.Rect, len(doc.Pages))
+	for i := range doc.Pages {
+		boxes[i] = pageBox(doc.Pages[i])
+	}
 	body := BodyFontSize(doc.Blocks)
 	blocksByPage := make([][]int, len(doc.Pages))
 	for i, b := range doc.Blocks {
@@ -928,12 +1035,17 @@ func Detect(doc idm.Document) []Region {
 			blocksByPage[b.Page-1] = append(blocksByPage[b.Page-1], i)
 		}
 	}
+	coverPage := findCoverPage(doc, boxes)
 
 	var regions []Region
 	for pi := range doc.Pages {
 		page := pi + 1
-		box := pageBox(doc.Pages[pi])
+		box := boxes[pi]
 		if box.Area() <= 0 {
+			continue
+		}
+		if page == coverPage {
+			regions = append(regions, buildCoverRegion(doc, page, box))
 			continue
 		}
 		clusters := buildClusters(doc, page, box, body)
