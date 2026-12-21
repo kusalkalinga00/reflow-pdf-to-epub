@@ -509,12 +509,20 @@ func (c *graphicCluster) tableRulesSpanning() int {
 	return n
 }
 
-// rectBoxGuard reports a sidebar, listing bar or slide text card: one or two
-// non-image drawn paths with no curve. An embedded logo image does not exempt
-// the panel, so this guard runs after image-dominance complexity.
+// rectContains reports whether outer contains inner (with a small epsilon).
+func rectContains(outer, inner idm.Rect) bool {
+	const eps = 1e-6
+	return outer.X0 <= inner.X0+eps && outer.Y0 <= inner.Y0+eps &&
+		outer.X1 >= inner.X1-eps && outer.Y1 >= inner.Y1-eps
+}
+
+// rectBoxGuard reports a sidebar, listing bar or slide text card: at most two
+// top-level non-image drawn paths with no curve. Paths nested in another path
+// (a badge or outline drawn inside the card rectangle) belong to the same box;
+// an embedded logo image does not exempt the panel.
 func (c *graphicCluster) rectBoxGuard() bool {
 	paths := c.nonRulePaths()
-	if len(paths) == 0 || len(paths) > 2 {
+	if len(paths) == 0 {
 		return false
 	}
 	for _, e := range paths {
@@ -522,7 +530,27 @@ func (c *graphicCluster) rectBoxGuard() bool {
 			return false
 		}
 	}
-	return true
+	top := 0
+	for i, p := range paths {
+		nested := false
+		for j, q := range paths {
+			if i == j {
+				continue
+			}
+			if !rectContains(q.rect, p.rect) {
+				continue
+			}
+			qa, pa := q.rect.Area(), p.rect.Area()
+			if qa > pa+1e-9 || (qa == pa && j < i) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			top++
+		}
+	}
+	return top >= 1 && top <= 2
 }
 
 // figureCaptionPattern matches the first line of a figure caption, including
@@ -1095,8 +1123,10 @@ func clusterMeetsComplexity(c *graphicCluster) bool {
 // All guards must hold: size range (D5), drawn complexity, not a ruled table,
 // D2 text stays outside, not a sidebar/listing box, not a chapter opener.
 func acceptUncaptioned(c *graphicCluster, regionBox, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
-	area := regionBox.Area()
-	if area < uncaptionedMinArea || area > uncaptionedMaxPageFrac*pageBox.Area() {
+	// The 2500 pt² floor measures the rendered region box, while the 0.6
+	// page cap measures the whole-slide cluster bbox (D5); padding a slide
+	// diagram can push a 0.57-page cluster past 0.6.
+	if regionBox.Area() < uncaptionedMinArea || c.bbox.Area() > uncaptionedMaxPageFrac*pageBox.Area() {
 		return false
 	}
 	if !clusterMeetsComplexity(c) {
@@ -1528,8 +1558,7 @@ func Detect(doc idm.Document) []Region {
 			}
 			cd.bbox = bbox
 			if !cd.captioned {
-				area := bbox.Area()
-				if area < uncaptionedMinArea || area > uncaptionedMaxPageFrac*box.Area() {
+				if bbox.Area() < uncaptionedMinArea || cbox.Area() > uncaptionedMaxPageFrac*box.Area() {
 					continue
 				}
 			}
