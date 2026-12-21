@@ -17,10 +17,10 @@ const (
 	// largest captions sit at 0.96x body (pages 80/81), so 0.97 admits them
 	// while still rejecting body-size prose mentions of "Figure 3.7 shows".
 	captionMaxFontRatio = 0.97
-	// A caption sits below its figure: the cluster bottom is normally 7-49 pt
-	// above the caption top (median 25, p90 49 on llm.pdf); 3x body = 20 pt
-	// covers the tight pairs without reaching a neighbouring figure.
-	captionAboveGapBodies = 3.0
+	// A caption sits below its figure: measured caption-to-cluster gaps on
+	// llm.pdf range up to 71 pt (median 33.7 pt for the captions missed by the
+	// old 3x threshold); 11x body = 74 pt anchors every real caption.
+	captionAboveGapBodies = 11.0
 	// Right-side captions (p34/p280) start 13-20 pt right of the figure; allow
 	// the cluster edge to reach 4 pt past the caption's left edge.
 	captionRightEdgeSlack = 4.0
@@ -518,9 +518,10 @@ func (c *graphicCluster) isAxisAlignedRectBox() bool {
 	return true
 }
 
-// figureCaptionPattern matches the first line of a figure caption. "Table ..."
-// lines deliberately do not match: tables stay text for applyTables.
-var figureCaptionPattern = regexp.MustCompile(`^Figure\s+[A-Z]?\d+(\.\d+)*\b`)
+// figureCaptionPattern matches the first line of a figure caption, including
+// appendix forms such as "Figure A.6" and "Figure A6". "Table ..." lines
+// deliberately do not match: tables stay text for applyTables.
+var figureCaptionPattern = regexp.MustCompile(`^Figure\s+(?:[A-Z]\.?)?\d+(?:\.\d+)*\b`)
 
 // isCaptionStart reports whether b can open a figure caption: the Figure
 // pattern at a font size at most 0.97x body.

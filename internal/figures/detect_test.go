@@ -235,6 +235,18 @@ func caption645Document() idm.Document {
 	return doc
 }
 
+func belowCaptionDocument(gap float64, caption string, fs float64) idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 300, 300)))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, caption, 120, 200-gap-5, 200-gap, fs),
+	)
+	blocks = append(blocks, bodyRun(1, 100, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func proseMentionDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics, pathG(1, rect(100, 200, 180, 230)))
@@ -604,6 +616,40 @@ func detectCases() []detectCase {
 					t.Fatalf("Caption = %v, want [4]", r.Caption)
 				}
 			}),
+		detectingCase("below caption gap 21.2pt (p28-like) anchored", func() idm.Document {
+			return belowCaptionDocument(21.2, "Figure 1.3 Pretraining corpus pipeline", 5.5)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4}) {
+				t.Fatalf("Caption = %v, want [4]", r.Caption)
+			}
+		}),
+		detectingCase("below caption gap 71pt (p235-like) anchored", func() idm.Document {
+			return belowCaptionDocument(71, "Figure A.12 Deep appendix figure", 5.5)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4}) {
+				t.Fatalf("Caption = %v, want [4]", r.Caption)
+			}
+		}),
+		detectingCase("below caption gap beyond 11x body rejected", func() idm.Document {
+			return belowCaptionDocument(75, "Figure 1.3 Too far below the figure", 5.5)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			expectNoRegions(t, doc, regions)
+		}),
+		detectingCase("appendix caption Figure A.6 accepted", func() idm.Document {
+			return belowCaptionDocument(15, "Figure A.6 Tensors with different ranks", 5.5)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			r := expectOneRegion(t, doc, regions)
+			if !reflect.DeepEqual(r.Caption, []int{4}) {
+				t.Fatalf("Caption = %v, want [4]", r.Caption)
+			}
+		}),
+		detectingCase("appendix prose mention at body size rejected", func() idm.Document {
+			return belowCaptionDocument(15, "Figure E.1 illustrates the model layout", testBody)
+		}, func(t *testing.T, doc idm.Document, regions []Region) {
+			expectNoRegions(t, doc, regions)
+		}),
 		detectingCase("body-size prose mention is not a caption", proseMentionDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
