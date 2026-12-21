@@ -183,6 +183,141 @@ func TestFurnitureNeedsRepeatedText(t *testing.T) {
 	}
 }
 
+func TestDistinctEmptyFiguresInEdgeBandSurvive(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 6; p++ {
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindFigure,
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 272, Y1: 820},
+				Confidence: 1,
+				Image: &idm.Image{
+					Data:      []byte{byte(p), 'f', 'i', 'g'},
+					MediaType: "image/png",
+				},
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+	}
+
+	out := Apply(document(6, blocks...))
+
+	figures := 0
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindFigure {
+			figures++
+		}
+		if b.Kind.IsFurniture() {
+			t.Errorf("distinct figure on page %d was marked %s", b.Page, b.Kind)
+		}
+	}
+	if figures != 6 {
+		t.Errorf("figure blocks = %d, want 6", figures)
+	}
+}
+
+func TestFiguresWithoutImageDataAreNeverFurniture(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 4; p++ {
+		img := &idm.Image{MediaType: "image/png"}
+		if p%2 == 0 {
+			img = nil
+		}
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindFigure,
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 272, Y1: 820},
+				Confidence: 1,
+				Image:      img,
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+	}
+
+	out := Apply(document(4, blocks...))
+
+	figures := 0
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindFigure {
+			figures++
+		}
+		if b.Kind.IsFurniture() {
+			t.Errorf("figure without image data on page %d was marked %s", b.Page, b.Kind)
+		}
+	}
+	if figures != 4 {
+		t.Errorf("figure blocks = %d, want 4", figures)
+	}
+}
+
+func TestRepeatedLogoFigureInEdgeBandIsFurniture(t *testing.T) {
+	logo := []byte("\x89PNG\r\n\x1a\nlogo-bytes")
+	var blocks []idm.Block
+	for p := 1; p <= 4; p++ {
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindFigure,
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 132, Y1: 830},
+				Confidence: 1,
+				Image:      &idm.Image{Data: logo, MediaType: "image/png"},
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+	}
+
+	out := Apply(document(4, blocks...))
+
+	headers, figures := 0, 0
+	for _, b := range out.Blocks {
+		switch b.Kind {
+		case idm.KindHeader:
+			headers++
+		case idm.KindFigure:
+			figures++
+		}
+	}
+	if headers != 4 {
+		t.Errorf("headers = %d, want 4 (the repeated logo)", headers)
+	}
+	if figures != 0 {
+		t.Errorf("figures = %d, want 0", figures)
+	}
+}
+
+func TestTablesAreNeverFurniture(t *testing.T) {
+	var blocks []idm.Block
+	for p := 1; p <= 4; p++ {
+		blocks = append(blocks,
+			idm.Block{
+				Kind:       idm.KindTable,
+				Page:       p,
+				BBox:       idm.Rect{X0: 72, Y0: 780, X1: 300, Y1: 820},
+				Confidence: 1,
+				Table:      &idm.TableGrid{Cells: [][]string{{"a", "b"}}},
+			},
+			block("Body text.", p, 72, 400, 520, 412),
+		)
+	}
+
+	out := Apply(document(4, blocks...))
+
+	tables := 0
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindTable {
+			tables++
+		}
+		if b.Kind.IsFurniture() {
+			t.Errorf("table on page %d was marked %s", b.Page, b.Kind)
+		}
+	}
+	if tables != 4 {
+		t.Errorf("table blocks = %d, want 4", tables)
+	}
+}
+
 func TestFurnitureNotDetectedInShortDocuments(t *testing.T) {
 	var blocks []idm.Block
 	for p := 1; p <= 2; p++ {

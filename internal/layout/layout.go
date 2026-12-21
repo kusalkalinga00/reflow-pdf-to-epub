@@ -17,6 +17,8 @@
 package layout
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"sort"
 	"strings"
@@ -746,7 +748,14 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 		}
 		page := pages[pageIndex]
 		for blockIndex, b := range blocks {
-			if b.Kind.IsFurniture() || b.BBox.Height() <= 0 {
+			// A table is content, and a figure repeats only when the same
+			// image does: matching either on empty text would turn every
+			// edge-band figure into a running header.
+			if b.Kind.IsFurniture() || b.Kind == idm.KindTable || b.BBox.Height() <= 0 {
+				continue
+			}
+			key, ok := furnitureKeyFor(b)
+			if !ok {
 				continue
 			}
 
@@ -763,7 +772,7 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 				pageIndex:  pageIndex,
 				blockIndex: blockIndex,
 				top:        top,
-				masked:     maskDigits(b.Text),
+				masked:     key,
 				y1:         b.BBox.Y1,
 			}
 			if title, ok := matchingOutlineTitle(b, outline); ok {
@@ -831,6 +840,22 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 			b.Kind = idm.KindFooter
 		}
 	}
+}
+
+// furnitureKeyFor returns the key repeated edge blocks are matched on. Text
+// blocks use their digit-masked text; a figure uses the hash of its image data
+// so a repeated logo is still furniture while distinct empty-text figures in
+// the band survive. A figure without image data has no repeatable content and
+// is never treated as furniture.
+func furnitureKeyFor(b idm.Block) (string, bool) {
+	if b.Kind != idm.KindFigure {
+		return maskDigits(b.Text), true
+	}
+	if b.Image == nil || len(b.Image.Data) == 0 {
+		return "", false
+	}
+	sum := sha256.Sum256(b.Image.Data)
+	return hex.EncodeToString(sum[:]), true
 }
 
 // isPrintedHeading reports whether b is the printed heading an outline entry
