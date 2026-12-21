@@ -61,23 +61,22 @@ const (
 	// fall inside the padded region.
 	labelWordCenterFraction = 0.6
 
-	// Uncaptioned clusters must be big enough to be a figure (Figure 1.7 is
-	// ~3,300 pt²; logos and bullets are < 300 pt²) and small enough that a
-	// whole-slide cluster stays text (D5: > 0.6 page is rejected).
-	uncaptionedMinArea        = 600.0
+	// Uncaptioned regions must be big enough to be a figure: real figures are
+	// > 2,500 pt² while llm tensor cells and token boxes are smaller (the v3
+	// threshold kills 42-67 fragment regions from review round 1). The upper
+	// bound keeps whole-slide clusters as text (D5: > 0.6 page is rejected).
+	uncaptionedMinArea        = 2500.0
 	uncaptionedMaxPageFrac    = 0.6
-	uncaptionedMinImageArea   = 100.0
+	uncaptionedImageDominance = 0.4
 	uncaptionedMinPathCount   = 3
 	uncaptionedMaxMonoLines   = 4
-	uncaptionedMaxBodyLines   = 4
+	// D2 allows at most one body-size multi-word line; two reject the cluster.
+	uncaptionedMaxBodyLines   = 2
 	uncaptionedBodyMinWords   = 5
 	uncaptionedBodyFontFactor = 0.9
 	// Tables carry >= 3 RuleLike rows/columns spanning half the cluster.
 	tableRuleMinCount = 3
 	tableRuleMinSpan  = 0.5
-	// Rectangular boxes with <= 8 axis-aligned segments are sidebars, listing
-	// bars and code frames (explore: 1-2 rects, 4-8 segments, no curves).
-	rectMaxSegments = 8
 	// Chapter opener titles measure 28 pt vs 6.733 pt body (> 4x).
 	chapterTitleFontFactor = 1.25
 
@@ -457,25 +456,15 @@ func (c *graphicCluster) hasNonRulePath() bool {
 	return false
 }
 
-// imageArea sums the clipped bbox area of the cluster's image graphics.
-func (c *graphicCluster) imageArea() float64 {
-	area := 0.0
+// imageUnionArea returns the exact union area of the cluster's image graphics.
+func (c *graphicCluster) imageUnionArea() float64 {
+	var rects []idm.Rect
 	for _, e := range c.elems {
 		if e.g.Kind == idm.GraphicImage {
-			area += e.rect.Area()
+			rects = append(rects, e.rect)
 		}
 	}
-	return area
-}
-
-// hasImageAtLeast reports whether an image graphic covers at least minArea.
-func (c *graphicCluster) hasImageAtLeast(minArea float64) bool {
-	for _, e := range c.elems {
-		if e.g.Kind == idm.GraphicImage && e.rect.Area() >= minArea {
-			return true
-		}
-	}
-	return false
+	return unionAreaExact(rects)
 }
 
 // distinctFillCount counts distinct fill colours among filled drawn paths.
@@ -520,18 +509,16 @@ func (c *graphicCluster) tableRulesSpanning() int {
 	return n
 }
 
-// isAxisAlignedRectBox reports whether c is one or two plain rectangles with
-// no images (a sidebar box or listing title bar rather than drawn artwork).
-func (c *graphicCluster) isAxisAlignedRectBox() bool {
-	if len(c.images()) > 0 {
-		return false
-	}
+// rectBoxGuard reports a sidebar, listing bar or slide text card: one or two
+// non-image drawn paths with no curve. An embedded logo image does not exempt
+// the panel, so this guard runs after image-dominance complexity.
+func (c *graphicCluster) rectBoxGuard() bool {
 	paths := c.nonRulePaths()
-	if len(paths) < 1 || len(paths) > 2 {
+	if len(paths) == 0 || len(paths) > 2 {
 		return false
 	}
 	for _, e := range paths {
-		if e.g.Curved || e.g.Segments > rectMaxSegments {
+		if e.g.Curved {
 			return false
 		}
 	}
@@ -1090,11 +1077,12 @@ func imageBlockScores(doc idm.Document, region idm.Rect, pageBlocks []int) map[i
 	return out
 }
 
-// clusterMeetsComplexity applies the uncaptioned complexity predicate: at
-// least one image graphic of 100 pt² or three drawn paths with a curve or two
-// fills.
+// clusterMeetsComplexity applies the uncaptioned complexity predicate: image
+// graphics cover at least 40% of the cluster, or three drawn paths with a
+// curve or two fills.
 func clusterMeetsComplexity(c *graphicCluster) bool {
-	if c.hasImageAtLeast(uncaptionedMinImageArea) {
+	area := c.bbox.Area()
+	if area > 0 && c.imageUnionArea() >= uncaptionedImageDominance*area {
 		return true
 	}
 	if len(c.nonRulePaths()) < uncaptionedMinPathCount {
@@ -1140,7 +1128,7 @@ func acceptUncaptioned(c *graphicCluster, regionBox, pageBox idm.Rect, labels ma
 		}
 	}
 
-	if len(labels) > 0 && c.isAxisAlignedRectBox() {
+	if c.rectBoxGuard() {
 		return false
 	}
 	if body > 0 && maxFont >= chapterTitleFontFactor*body {
