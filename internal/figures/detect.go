@@ -176,6 +176,20 @@ func pointInRect(r idm.Rect, x, y float64) bool {
 // overlaps once (not a bbox union and not a sum). Rects are expected to be
 // clipped to the page box; degenerate rects contribute nothing.
 func unionAreaExact(rects []idm.Rect) float64 {
+	return unionAreaExactUpTo(rects, math.Inf(1))
+}
+
+// unionAreaExactAtLeast reports whether the exact union area reaches threshold,
+// stopping the sweep as soon as enough strips are covered. Cover checks on
+// dense first pages do not need the exact total once the 60% threshold is met.
+func unionAreaExactAtLeast(rects []idm.Rect, threshold float64) bool {
+	if threshold <= 0 {
+		return true
+	}
+	return unionAreaExactUpTo(rects, threshold) >= threshold
+}
+
+func unionAreaExactUpTo(rects []idm.Rect, limit float64) float64 {
 	if len(rects) == 0 {
 		return 0
 	}
@@ -228,6 +242,9 @@ func unionAreaExact(rects []idm.Rect) float64 {
 		}
 		covered += curEnd - curStart
 		total += (x1 - x0) * covered
+		if total >= limit {
+			return total
+		}
 	}
 	return total
 }
@@ -267,17 +284,14 @@ type graphicCluster struct {
 // elements join when their bboxes are within max(6, body) pt on both axes;
 // RuleLike paths only act as connectors within 4 pt of a non-rule element, so
 // rule-only rows (table grids, underlines) never become clusters.
-func buildClusters(doc idm.Document, page int, box idm.Rect, body float64) []graphicCluster {
+func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64) []graphicCluster {
 	pageArea := box.Area()
 	if pageArea <= 0 {
 		return nil
 	}
 
 	var elems []clusterElem
-	for _, g := range doc.Graphics {
-		if g.Page != page {
-			continue
-		}
+	for _, g := range graphics {
 		if WhiteFill(g) {
 			continue
 		}
@@ -917,7 +931,7 @@ func sortRegions(regions []Region) {
 // covers at least half the page box; takeCover handles those raw-image covers.
 func hasRawImageCoverBlock(doc idm.Document, page int, box idm.Rect, area float64) bool {
 	for _, b := range doc.Blocks {
-		if b.Page != page || !isImageBlock(b) {
+		if b.Page != page || !isImageBlock(b) || b.Image == nil {
 			continue
 		}
 		inter, ok := intersectRect(b.BBox, box)
@@ -940,16 +954,16 @@ func nonFigureRuneCount(doc idm.Document, page int) int {
 	return n
 }
 
-// nonWhiteGraphicCoverage returns the exact union area of non-white graphics
-// clipped to box, divided by box area.
-func nonWhiteGraphicCoverage(doc idm.Document, page int, box idm.Rect) float64 {
+// nonWhiteGraphicCoverageAtLeast reports whether the exact union of non-white
+// graphics clipped to box covers at least minFrac of the box.
+func nonWhiteGraphicCoverageAtLeast(graphics []idm.Graphic, box idm.Rect, minFrac float64) bool {
 	area := box.Area()
-	if area <= 0 {
-		return 0
+	if area <= 0 || minFrac <= 0 {
+		return minFrac <= 0
 	}
 	var rects []idm.Rect
-	for _, g := range doc.Graphics {
-		if g.Page != page || WhiteFill(g) {
+	for _, g := range graphics {
+		if WhiteFill(g) {
 			continue
 		}
 		inter, ok := intersectRect(g.BBox, box)
@@ -958,12 +972,12 @@ func nonWhiteGraphicCoverage(doc idm.Document, page int, box idm.Rect) float64 {
 		}
 		rects = append(rects, inter)
 	}
-	return unionAreaExact(rects) / area
+	return unionAreaExactAtLeast(rects, minFrac*area)
 }
 
 // findCoverPage returns the first page n in 1..3 that qualifies as a
 // whole-page cover under D3, or 0 when none does.
-func findCoverPage(doc idm.Document, boxes []idm.Rect) int {
+func findCoverPage(doc idm.Document, boxes []idm.Rect, graphicsByPage [][]idm.Graphic) int {
 	scan := coverScanPages
 	if len(doc.Pages) < scan {
 		scan = len(doc.Pages)
@@ -984,7 +998,7 @@ func findCoverPage(doc idm.Document, boxes []idm.Rect) int {
 		if hasRawImageCoverBlock(doc, page, box, area) {
 			continue
 		}
-		if nonWhiteGraphicCoverage(doc, page, box) < coverMinGraphicFrac {
+		if !nonWhiteGraphicCoverageAtLeast(graphicsByPage[i], box, coverMinGraphicFrac) {
 			continue
 		}
 		return page
@@ -1036,7 +1050,13 @@ func Detect(doc idm.Document) []Region {
 			blocksByPage[b.Page-1] = append(blocksByPage[b.Page-1], i)
 		}
 	}
-	coverPage := findCoverPage(doc, boxes)
+	graphicsByPage := make([][]idm.Graphic, len(doc.Pages))
+	for _, g := range doc.Graphics {
+		if g.Page >= 1 && g.Page <= len(doc.Pages) {
+			graphicsByPage[g.Page-1] = append(graphicsByPage[g.Page-1], g)
+		}
+	}
+	coverPage := findCoverPage(doc, boxes, graphicsByPage)
 
 	var regions []Region
 	for pi := range doc.Pages {
@@ -1049,7 +1069,7 @@ func Detect(doc idm.Document) []Region {
 			regions = append(regions, buildCoverRegion(doc, page, box))
 			continue
 		}
-		clusters := buildClusters(doc, page, box, body)
+		clusters := buildClusters(graphicsByPage[pi], page, box, body)
 		if len(clusters) == 0 {
 			continue
 		}
