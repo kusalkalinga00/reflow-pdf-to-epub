@@ -201,6 +201,8 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 		return idm.Page{}, nil, nil, fmt.Errorf("page rotation: %w", err)
 	}
 
+	box := e.pageBox(page)
+
 	text, err := e.instance.GetPageTextStructured(&requests.GetPageTextStructured{
 		Page:                   page,
 		Mode:                   requests.GetPageTextStructuredModeChars,
@@ -244,6 +246,7 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 		Number:       index + 1,
 		Width:        size.Width,
 		Height:       size.Height,
+		Box:          box,
 		Rotation:     int(rotation.PageRotation) * 90,
 		Provenance:   provenance,
 		TextCoverage: coverage(lines, size.Width, size.Height),
