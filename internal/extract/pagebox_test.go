@@ -3,6 +3,8 @@ package extract
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -45,6 +47,117 @@ func TestExtractPageBoxUsesRawBox(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExtractPageBoxUsesCropBox(t *testing.T) {
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	tests := []struct {
+		name     string
+		mediaBox string
+		cropBox  string
+		want     idm.Rect
+	}{
+		{
+			name:     "crop inside a non-zero-origin media box",
+			mediaBox: "[100 100 695 942]",
+			cropBox:  "[120 130 650 900]",
+			want:     idm.Rect{X0: 120, Y0: 130, X1: 650, Y1: 900},
+		},
+		{
+			name:     "crop extending past the media box is intersected",
+			mediaBox: "[100 100 695 942]",
+			cropBox:  "[80 130 650 980]",
+			want:     idm.Rect{X0: 100, Y0: 130, X1: 650, Y1: 942},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdf := testpdf.Build(1, testpdf.WithMediaBox(func(int) string { return tt.mediaBox }))
+			pdf = withCropBox(t, pdf, tt.cropBox)
+
+			doc, err := e.Extract(context.Background(), bytes.NewReader(pdf), int64(len(pdf)))
+			if err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			if got := doc.Pages[0].Box; got != tt.want {
+				t.Errorf("Page.Box = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// withCropBox inserts a CropBox entry into the first page dictionary of a
+// testpdf document and patches the xref table for the shifted bytes. testpdf
+// has no WithCropBox option on this branch, so the fixture is edited at the
+// byte level here.
+func withCropBox(t *testing.T, pdf []byte, cropBox string) []byte {
+	t.Helper()
+
+	pageAt := bytes.Index(pdf, []byte("/Type /Page "))
+	if pageAt < 0 {
+		t.Fatal("fixture has no page dictionary")
+	}
+	mediaAt := bytes.Index(pdf[pageAt:], []byte("/MediaBox "))
+	if mediaAt < 0 {
+		t.Fatal("fixture has no media box")
+	}
+	mediaAt += pageAt
+	mediaEnd := bytes.IndexByte(pdf[mediaAt:], ']')
+	if mediaEnd < 0 {
+		t.Fatal("fixture media box is malformed")
+	}
+	insertAt := mediaAt + mediaEnd + 1
+	insertion := []byte(" /CropBox " + cropBox)
+
+	oldXref := bytes.LastIndex(pdf, []byte("\nxref\n"))
+	if oldXref < 0 {
+		t.Fatal("fixture has no xref table")
+	}
+	oldXref++
+
+	out := make([]byte, 0, len(pdf)+len(insertion))
+	out = append(out, pdf[:insertAt]...)
+	out = append(out, insertion...)
+	out = append(out, pdf[insertAt:]...)
+
+	newXref := oldXref + len(insertion)
+	delta := len(insertion)
+	lines := bytes.Split(out[newXref:], []byte("\n"))
+	inStartXref := false
+	for i, line := range lines {
+		if inStartXref {
+			offset, err := strconv.Atoi(string(line))
+			if err != nil {
+				t.Fatalf("malformed startxref line %q", line)
+			}
+			lines[i] = []byte(strconv.Itoa(offset + delta))
+			inStartXref = false
+			continue
+		}
+		if string(line) == "startxref" {
+			inStartXref = true
+			continue
+		}
+		if len(line) != 19 || line[10] != ' ' || line[16] != ' ' ||
+			(line[17] != 'n' && line[17] != 'f') {
+			continue
+		}
+		offset, err := strconv.Atoi(string(line[:10]))
+		if err != nil {
+			t.Fatalf("malformed xref offset %q", line[:10])
+		}
+		if offset > insertAt {
+			offset += delta
+		}
+		copy(line[:10], fmt.Sprintf("%010d", offset))
+	}
+	return append(out[:newXref], bytes.Join(lines, []byte("\n"))...)
 }
 
 func TestIntersectBoxes(t *testing.T) {
