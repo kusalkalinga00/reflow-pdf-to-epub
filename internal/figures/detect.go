@@ -53,8 +53,12 @@ const (
 	// mirrors the extraction drop rule in M2-C5.
 	framePageAreaFraction = 0.9
 	// Crops pad path bounds by this much plus half the stroke width so stroke
-	// edges and arrowheads are not clipped at the region border.
-	pathStrokeSlack = 1.5
+	// edges and arrowheads are not clipped at the region border. The half
+	// stroke term is capped: slide producers store huge unscaled stroke
+	// widths (hundreds of pt) under a form matrix, which must not balloon
+	// the crop or swallow surrounding slide text.
+	pathStrokeSlack   = 1.5
+	pathStrokeHalfCap = 6.0
 
 	// Region padding keeps italic labels from clipping at the crop edge:
 	// max(2, 0.5x body) = 3.37 pt on llm.pdf.
@@ -319,10 +323,11 @@ func graphicCropBounds(g idm.Graphic) idm.Rect {
 	if g.Stroked && !g.Filled && !g.Curved && g.Segments <= 2 {
 		return g.BBox
 	}
-	slack := pathStrokeSlack + 0.5*g.StrokeWidth
-	if math.IsNaN(slack) || math.IsInf(slack, 0) {
-		slack = pathStrokeSlack
+	half := 0.5 * g.StrokeWidth
+	if math.IsNaN(half) || math.IsInf(half, 0) || half > pathStrokeHalfCap {
+		half = pathStrokeHalfCap
 	}
+	slack := pathStrokeSlack + half
 	return expandRect(g.BBox, slack)
 }
 
