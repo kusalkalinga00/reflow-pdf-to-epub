@@ -33,18 +33,47 @@ func Synthetic() []Case {
 		vectorFigure(),
 		flippedTiles(),
 		vectorCover(),
+		listingAnnotations(),
+		asideNote(),
+		inlineMath(),
+		tocPage(),
+		indexPage(),
+		displayEquation(),
 	}
 	// The original text-only cases must stay figure-free. An unset expectation
 	// means zero in the built-in corpus; a loaded real book leaves it nil.
+	// The milestone 3 expectations follow the same rule: a story that has no
+	// listing annotations, asides, equations, printed contents, index or
+	// subscripts must prove that those stages stayed off.
 	for i := range cases {
 		if cases[i].WantFigures == nil {
 			cases[i].WantFigures = figureCount(0)
+		}
+		if cases[i].WantListingAnnotations == nil {
+			cases[i].WantListingAnnotations = count(0)
+		}
+		if cases[i].WantAsides == nil {
+			cases[i].WantAsides = count(0)
+		}
+		if cases[i].WantEquations == nil {
+			cases[i].WantEquations = count(0)
+		}
+		if cases[i].WantTOCEntries == nil {
+			cases[i].WantTOCEntries = count(0)
+		}
+		if cases[i].WantIndexEntries == nil {
+			cases[i].WantIndexEntries = count(0)
+		}
+		if cases[i].WantSubscripts == nil {
+			cases[i].WantSubscripts = count(0)
 		}
 	}
 	return cases
 }
 
 func figureCount(n int) *int { return &n }
+
+func count(n int) *int { return &n }
 
 func coloredRect(x0, y0, x1, y1, r, g, b float64) testpdf.Path {
 	return testpdf.Path{
@@ -313,6 +342,266 @@ func scanned() Case {
 		Name:      "scanned",
 		PDF:       testpdf.Build(1, testpdf.WithPages(nil)),
 		WantError: render.ErrNoText,
+	}
+}
+
+// listingAnnotations places a Courier listing with one note between the
+// caption and the code and a two-line note in the right margin. The notes must
+// be attached to the listing as annotations instead of splitting it or
+// appearing in prose order.
+func listingAnnotations() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("The example below walks through a small inventory ledger.", 12, 72, 790),
+		line("A second prose line keeps the body size at twelve points.", 12, 72, 776),
+		line("More prose sits above the listing and holds the same size.", 12, 72, 762),
+		line("Listing 1.1 Inventory ledger update", 11, 105, 640),
+		line("Runs once per ledger", 10, 80, 615),
+		monoLine("stock = 4", 10, 72, 590),
+		monoLine("add = 3", 10, 72, 576),
+		monoLine("total = stock + add", 10, 72, 562),
+		line("Rounds totals to the", 10, 330, 560),
+		line("nearest whole unit", 10, 330, 548),
+		monoLine("log = total", 10, 72, 548),
+		monoLine("print(log)", 10, 72, 534),
+		line("After the listing ordinary body prose resumes in reading order.", 12, 72, 470),
+		line("A final body line confirms the note stayed out of the prose flow.", 12, 72, 456),
+	}))
+
+	return Case{
+		Name: "listing-annotations",
+		PDF:  pdf,
+		WantText: "The example below walks through a small inventory ledger. " +
+			"A second prose line keeps the body size at twelve points. " +
+			"More prose sits above the listing and holds the same size. " +
+			"Listing 1.1 Inventory ledger update " +
+			"stock = 4 add = 3 total = stock + add log = total print(log) " +
+			"Runs once per ledger Rounds totals to the nearest whole unit " +
+			"After the listing ordinary body prose resumes in reading order. " +
+			"A final body line confirms the note stayed out of the prose flow.",
+		WantOrder: []string{
+			"The example below",
+			"Listing 1.1 Inventory ledger update",
+			"stock = 4",
+			"Runs once per ledger",
+			"Rounds totals to the nearest whole unit",
+			"After the listing",
+		},
+		WantListingAnnotations: count(1),
+	}
+}
+
+// asideNote is an unfilled, inset NOTE run. The label becomes an aside title
+// and the note body stays inside the note aside instead of being glued to it.
+func asideNote() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("A synthetic prose line runs across the top of the page column.", 12, 72, 740),
+		line("Another synthetic prose line keeps the body size stable at twelve points.", 12, 72, 726),
+		line("More ordinary prose sits above the note and sets the page column.", 12, 72, 712),
+		line("NOTE Keep the spare key with the building supervisor.", 12, 96, 330),
+		line("The office closes at six on weekdays.", 12, 96, 316),
+		line("A closing prose line below the note returns to the main body column.", 12, 72, 285),
+	}))
+
+	return Case{
+		Name: "aside-note",
+		PDF:  pdf,
+		WantText: "A synthetic prose line runs across the top of the page column. " +
+			"Another synthetic prose line keeps the body size stable at twelve points. " +
+			"More ordinary prose sits above the note and sets the page column. " +
+			"NOTE Keep the spare key with the building supervisor. " +
+			"The office closes at six on weekdays. " +
+			"A closing prose line below the note returns to the main body column.",
+		WantOrder: []string{
+			"A synthetic prose line",
+			"NOTE",
+			"Keep the spare key",
+			"The office closes at six",
+			"A closing prose line below",
+		},
+		WantAsides: count(1),
+	}
+}
+
+// inlineMath has a Symbol-font word and a lowered digit attached to the end of
+// a prose line. Symbol glyphs must arrive as Unicode and the lowered run as a
+// <sub>, never as private-use code points or plain body digits.
+func inlineMath() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("The quiet harbor glows beneath a pale autumn moon.", 12, 72, 790),
+		line("A second prose line keeps the body size steady at twelve points.", 12, 72, 776),
+		{Text: "aw", Size: 12, X: 72, Y: 740, Font: "symbol"},
+		line("A quiet harbor holds x", 12, 72, 700),
+		line("4", 7, 188, 698),
+		line("A closing prose line finishes the page here.", 12, 72, 660),
+	}))
+
+	return Case{
+		Name: "inline-math",
+		PDF:  pdf,
+		WantText: "The quiet harbor glows beneath a pale autumn moon. " +
+			"A second prose line keeps the body size steady at twelve points. " +
+			"αω A quiet harbor holds x4 " +
+			"A closing prose line finishes the page here.",
+		WantOrder: []string{
+			"pale autumn moon",
+			"αω",
+			"A quiet harbor holds x4",
+			"A closing prose line",
+		},
+		WantSubscripts: count(1),
+	}
+}
+
+// tocPage is a printed "Contents" page whose rows carry trailing page labels;
+// one row wraps and its link annotation sits only on the continuation line.
+// The rows must become linked TOC entries, not merged prose.
+func tocPage() Case {
+	pdf := testpdf.Build(3,
+		testpdf.WithPages(
+			[]testpdf.Line{
+				line("Contents", 20, 72, 752),
+				line("1 First chapter 1", 10, 72, 700),
+				line("Second chapter with a long title that", 10, 72, 680),
+				line("wraps onto this line 12", 10, 100, 666),
+				line("Third entry 20", 10, 72, 646),
+				line("Welcome note xvii", 10, 72, 626),
+			},
+			[]testpdf.Line{
+				line("Body of the first chapter.", 10, 72, 700),
+			},
+			[]testpdf.Line{
+				line("Body of the second chapter.", 10, 72, 700),
+			},
+		),
+		testpdf.WithOutline(
+			testpdf.Bookmark{Title: "Contents", Page: 1, Y: 752},
+			testpdf.Bookmark{Title: "First chapter", Page: 2, Y: 700},
+		),
+		testpdf.WithLinks(
+			testpdf.Link{Page: 1, X0: 60, Y0: 694, X1: 320, Y1: 720, TargetPage: 2, TargetY: 700},
+			// Only the continuation line of the wrapped row is linked.
+			testpdf.Link{Page: 1, X0: 90, Y0: 661, X1: 320, Y1: 680, TargetPage: 3, TargetY: 700},
+			testpdf.Link{Page: 1, X0: 60, Y0: 640, X1: 320, Y1: 664, TargetPage: 2, TargetY: 700},
+			testpdf.Link{Page: 1, X0: 60, Y0: 618, X1: 320, Y1: 644, TargetPage: 2, TargetY: 700},
+		),
+	)
+
+	return Case{
+		Name: "toc-page",
+		PDF:  pdf,
+		WantText: "Contents 1 First chapter 1 " +
+			"Second chapter with a long title that wraps onto this line 12 " +
+			"Third entry 20 Welcome note xvii " +
+			"Body of the first chapter. Body of the second chapter.",
+		WantOrder: []string{
+			"Contents",
+			"Second chapter with a long title that wraps onto this line 12",
+			"Welcome note xvii",
+			"Body of the second chapter.",
+		},
+		WantTOCEntries: count(4),
+	}
+}
+
+// indexPage has an "Index" page with hanging-indented entries, one wrapped
+// continuation and a sub-entry. The index lines must become index entries at
+// their indentation depth rather than one merged prose paragraph.
+func indexPage() Case {
+	const size = 8
+	pdf := testpdf.Build(2,
+		testpdf.WithPages(
+			[]testpdf.Line{
+				line("Chapter one body text for the synthetic index book.", 12, 72, 760),
+				line("A second line of ordinary prose keeps the page body sized.", 12, 72, 744),
+			},
+			[]testpdf.Line{
+				line("Index", 14, 72, 780),
+				line("A", 10, 72, 750),
+				line("alpha entry 2", size, 72, 730),
+				line("sprocket group", size, 72, 716),
+				line("widget child 2", size, 81, 702),
+				line("frobnitz wrapped topic", size, 81, 688),
+				line("continuation part 2", size, 99, 674),
+				line("delta group", size, 72, 660),
+				line("and details 2", size, 81, 646),
+				line("beta entry 2", size, 72, 632),
+				line("gamma entry 2", size, 72, 618),
+				line("epsilon entry 2", size, 72, 604),
+				line("zeta entry 2", size, 72, 590),
+				line("subentry 2", size, 81, 576),
+			},
+		),
+		testpdf.WithOutline(
+			testpdf.Bookmark{Title: "Chapter One", Page: 1},
+			testpdf.Bookmark{Title: "Index", Page: 2},
+			testpdf.Bookmark{Title: "A", Page: 2},
+		),
+	)
+
+	return Case{
+		Name: "index-page",
+		PDF:  pdf,
+		WantText: "Chapter one body text for the synthetic index book. " +
+			"A second line of ordinary prose keeps the page body sized. " +
+			"Index A alpha entry 2 sprocket group widget child 2 " +
+			"frobnitz wrapped topic continuation part 2 delta group and details 2 " +
+			"beta entry 2 gamma entry 2 epsilon entry 2 zeta entry 2 subentry 2",
+		WantOrder: []string{
+			"Chapter one body text",
+			"Index A alpha entry",
+			"frobnitz wrapped topic continuation part 2",
+			"delta group and details 2",
+			"subentry 2",
+		},
+		WantIndexEntries: count(10),
+	}
+}
+
+func equationGlyphPath(x, y float64) testpdf.Path {
+	return testpdf.Path{
+		Ops: []testpdf.PathOp{
+			{Op: "m", Args: []float64{x, y}},
+			{Op: "c", Args: []float64{x + 2, y + 10, x + 6, y + 10, x + 8, y}},
+			{Op: "l", Args: []float64{x + 8, y + 1}},
+			{Op: "c", Args: []float64{x + 6, y + 11, x + 2, y + 11, x, y + 1}},
+			{Op: "h"},
+		},
+		Fill:    true,
+		FillRGB: [3]float64{18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0},
+	}
+}
+
+func equationFormulaPaths(x, y float64) []testpdf.Path {
+	paths := make([]testpdf.Path, 0, 5)
+	for i := 0; i < 5; i++ {
+		paths = append(paths, equationGlyphPath(x+float64(i)*16, y))
+	}
+	return paths
+}
+
+// displayEquation draws a small curved formula between a lead-in ending in a
+// colon and the following prose. The dark vector cluster must become an
+// equation figure with alt text, not disappear or become body prose.
+func displayEquation() Case {
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			testpdf.Line{Text: "The update is computed as follows:", Size: 12, X: 72, Y: 710},
+			testpdf.Line{Text: "where the matrices are small and easy to compute.", Size: 12, X: 72, Y: 610},
+		),
+		testpdf.WithPaths(1, equationFormulaPaths(285, 650)...),
+	)
+
+	return Case{
+		Name: "display-equation",
+		PDF:  pdf,
+		WantText: "The update is computed as follows: " +
+			"where the matrices are small and easy to compute.",
+		WantOrder: []string{
+			"The update is computed as follows:",
+			"where the matrices are small and easy to compute.",
+		},
+		WantFigures:   figureCount(1),
+		WantEquations: count(1),
 	}
 }
 
