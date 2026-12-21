@@ -1396,8 +1396,15 @@ func addInCropLabels(doc idm.Document, labels map[int]float64, pageBlocks []int,
 	if regionWidth <= 0 {
 		return false
 	}
+	// Lines already promoted to labels are no longer body prose and must
+	// not block neighbouring labels inside the same callout.
+	active := make([]bodyBoundaryLine, 0, len(boundaries))
 	boundaryIdx := make(map[int]bool, len(boundaries))
 	for _, bl := range boundaries {
+		if _, ok := labels[bl.idx]; ok {
+			continue
+		}
+		active = append(active, bl)
 		boundaryIdx[bl.idx] = true
 	}
 	added := false
@@ -1422,7 +1429,7 @@ func addInCropLabels(doc idm.Document, labels map[int]float64, pageBlocks []int,
 			b.BBox.Width() >= bodyLineWidthFactor*regionWidth {
 			continue
 		}
-		if boundaryBetween(b.BBox, clusterBox, boundaries) {
+		if boundaryBetween(b.BBox, clusterBox, active) {
 			continue
 		}
 		labels[idx] = labelWordCenterFraction
@@ -1440,6 +1447,13 @@ func addStraddleLabels(doc idm.Document, labels map[int]float64, pageBlocks []in
 	regionWidth := regionBox.Width()
 	if regionWidth <= 0 {
 		return false
+	}
+	active := make([]bodyBoundaryLine, 0, len(boundaries))
+	for _, bl := range boundaries {
+		if _, ok := labels[bl.idx]; ok {
+			continue
+		}
+		active = append(active, bl)
 	}
 	added := false
 	for _, idx := range pageBlocks {
@@ -1469,8 +1483,8 @@ func addStraddleLabels(doc idm.Document, labels map[int]float64, pageBlocks []in
 			b.BBox.Width() >= bodyLineWidthFactor*regionWidth {
 			continue
 		}
-		if boundaryBetween(b.BBox, regionBox, boundaries) ||
-			boundaryBetween(b.BBox, clusterBox, boundaries) {
+		if boundaryBetween(b.BBox, regionBox, active) ||
+			boundaryBetween(b.BBox, clusterBox, active) {
 			continue
 		}
 		labels[idx] = labelWordCenterFraction
