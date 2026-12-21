@@ -733,6 +733,28 @@ func splitDiagramBoundaryDocument() idm.Document {
 	return doc
 }
 
+// calloutContinuationDocument models a wrapped bold callout beside a figure:
+// the first line touches the cluster, the second and third extend upward only
+// by transitive continuation, while a full-width body line and a line beyond
+// it stay text.
+func calloutContinuationDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 280, 300, 340), [3]uint8{100, 150, 200}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 9.9 Callout continuation", 110, 210, 216, 5.5),
+		lineBlock(1, "The LLM has a", 250, 341, 347, 6.0),
+		lineBlock(1, "few basic capabilities", 250, 349, 355, 6.5),
+		lineBlock(1, "after pretraining.", 250, 357, 363, 7.0),
+		para(1, "This full width body sentence stays text.", rect(150, 365, 450, 371), 6.7),
+		lineBlock(1, "far continuation blocked", 250, 373, 379, 7.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1133,6 +1155,19 @@ func detectCases() []detectCase {
 					if regionMentions(r, idx) {
 						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
 					}
+				}
+			}),
+		detectingCase("wrapped callout lines grow transitively but body line stops", calloutContinuationDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+				if r.BBox.Y1 < 363 {
+					t.Fatalf("BBox = %v, want to include the grown callout line", r.BBox)
 				}
 			}),
 		detectingCase("p27-like tiled screenshot with callouts", p27Document,
