@@ -809,6 +809,89 @@ func inCropLabelsDocument() idm.Document {
 	return doc
 }
 
+// straddlingRightDocument models p228-shaped straddlers: lines partly inside
+// or just beyond the right crop edge, including a chained straddler reached
+// only after the first one expands the bbox. A full-width body line stays text.
+func straddlingRightDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.2 Right edge straddlers", rect(110, 280, 280, 286), 5.5),
+		para(1, "Long right label", rect(260, 350, 380, 356), 5.5),
+		para(1, "edge straddler", rect(382, 320, 450, 326), 7.5),
+		para(1, "chained straddler", rect(454, 340, 520, 346), 5.5),
+		para(1, "This full width body sentence stays in the text flow.", rect(500, 370, 760, 376), 6.7),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// straddlingLeftDocument models p256-shaped straddlers chained off the left
+// crop edge beyond the capture pad of the clusters.
+func straddlingLeftDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(250, 300, 450, 400), [3]uint8{200, 80, 60}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.3 Left edge straddlers", rect(250, 280, 420, 286), 5.5),
+		para(1, "Long left label", rect(170, 350, 260, 356), 5.5),
+		para(1, "left edge straddler", rect(120, 320, 168, 326), 7.5),
+		para(1, "chained left one", rect(80, 340, 115, 346), 5.5),
+		para(1, "chained left two", rect(50, 330, 78, 336), 7.2),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// calloutFontToleranceDocument checks relative callout font tolerance in both
+// directions: 6.44->5.75 and 5.69->6.47 exceed 0.6 pt but stay within 15%.
+func calloutFontToleranceDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.4 Callout font tolerance", rect(110, 280, 280, 286), 5.5),
+		para(1, "First callout label", rect(110, 398, 170, 404), 6.44),
+		para(1, "second wrapped line", rect(110, 408, 170, 414), 5.75),
+		para(1, "Other callout head", rect(220, 398, 280, 404), 5.69),
+		para(1, "larger continuation", rect(220, 408, 280, 414), 6.47),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// sameLineFragmentDocument models p353-shaped same-line fragments sitting to
+// the right of existing labels across a small horizontal gap.
+func sameLineFragmentDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 250, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.5 Same line fragments", rect(110, 280, 280, 286), 5.5),
+		para(1, "Parent label", rect(252, 350, 290, 356), 6.4),
+		para(1, "layers", rect(295, 350, 330, 356), 6.4),
+		para(1, "layers.", rect(335, 350, 370, 356), 6.4),
+		para(1, "far fragment", rect(385, 350, 420, 356), 6.4),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// sparseAnnotationsDocument holds only a captioned cluster and two wrapped
+// body-size callout lines. The column width must fall back to the page width
+// less margins rather than measuring the 120 pt callout as the column.
+func sparseAnnotationsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	doc.Blocks = []idm.Block{
+		para(1, "Figure 7.1 Sparse annotations", rect(100, 280, 250, 286), 6.0),
+		para(1, "first callout annotation line here", rect(250, 398, 370, 406), 8.0),
+		para(1, "second callout annotation line here", rect(250, 414, 370, 422), 8.0),
+	}
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1209,6 +1292,62 @@ func detectCases() []detectCase {
 					if regionMentions(r, idx) {
 						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
 					}
+				}
+			}),
+		detectingCase("straddling right edge labels grow to fixed point; body prose stays text", straddlingRightDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+				if r.BBox.X1 < 520 {
+					t.Fatalf("BBox = %v, want to include the chained straddler", r.BBox)
+				}
+			}),
+		detectingCase("straddling left edge labels chain off the crop edge", straddlingLeftDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+				if r.BBox.X0 > 50 {
+					t.Fatalf("BBox = %v, want to include chained left straddlers", r.BBox)
+				}
+			}),
+		detectingCase("callout font tolerance is relative in both directions", calloutFontToleranceDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+			}),
+		detectingCase("same-line callout fragments grow across a small horizontal gap", sameLineFragmentDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+			}),
+		detectingCase("sparse annotation page falls back to page column width", sparseAnnotationsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{0}) {
+					t.Fatalf("Caption = %v, want [0]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{1, 2}) {
+					t.Fatalf("Labels = %v, want [1 2]", r.Labels)
 				}
 			}),
 		detectingCase("crop safety pads thick strokes and keeps attached arrowheads", cropSafetyDocument,
