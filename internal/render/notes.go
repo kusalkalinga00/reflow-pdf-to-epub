@@ -136,6 +136,9 @@ func referenced(paras []Paragraph, pageIndexes []int, note int, marker string) b
 			break
 		}
 		p := paras[i]
+		if p.Aside != nil {
+			continue
+		}
 		if p.Page != paras[note].Page {
 			continue
 		}
@@ -161,6 +164,9 @@ func pageBodySize(paras []Paragraph, indexes []int, fallback float64) float64 {
 	var sizes []float64
 	for _, i := range indexes {
 		p := paras[i]
+		if p.Aside != nil {
+			continue
+		}
 		if p.Kind != idm.KindParagraph || p.FontSize <= 0 {
 			continue
 		}
