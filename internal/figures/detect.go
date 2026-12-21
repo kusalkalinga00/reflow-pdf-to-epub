@@ -56,7 +56,8 @@ const (
 	// edges and arrowheads are not clipped at the region border. The half
 	// stroke term is capped: slide producers store huge unscaled stroke
 	// widths (hundreds of pt) under a form matrix, which must not balloon
-	// the crop or swallow surrounding slide text.
+	// the crop or swallow surrounding slide text. Maximum crop slack is
+	// 1.5 + 6.0 = 7.5 pt.
 	pathStrokeSlack   = 1.5
 	pathStrokeHalfCap = 6.0
 
@@ -68,14 +69,28 @@ const (
 	// fall inside the padded region.
 	labelWordCenterFraction = 0.6
 	// Callout continuations: a bold multi-line annotation wraps within 1.6x
-	// its line height at nearly the same size (±0.6 pt); grown transitively.
-	calloutGapFactor   = 1.6
-	calloutFontSizeTol = 0.6
+	// its line height at nearly the same size; the size tolerance is relative
+	// for larger callouts (at least 0.6 pt, or 15% of the label size). Text
+	// fragments on the same line to the right grow across a gap up to 1.5x
+	// the line height.
+	calloutGapFactor         = 1.6
+	calloutFontSizeTol       = 0.6
+	calloutFontSizeScale     = 0.15
+	calloutSameLineGapFactor = 1.5
+	// A text block straddling the final crop edge (intersecting the bbox or
+	// within 2 pt of it) is also a label: otherwise it stays in body text and
+	// gets clipped at the image edge.
+	straddleGap = 2.0
 	// A body line is body-size text spanning at least 60% of the text
 	// column. Bold callouts are narrow, so even body-size callouts qualify
 	// as labels rather than prose.
 	bodyLineFontRatio   = 0.95
 	bodyLineWidthFactor = 0.6
+	// Sparse pages estimate their text column from normal body lines instead
+	// of narrow callouts: candidates below 35% of the page width fall back to
+	// the document's typical body line or the page width less 72 pt margins.
+	pageColumnMinFraction = 0.35
+	pageFallbackMargin    = 72.0
 	// A text block whose bbox is at least half inside a region's final crop is
 	// already inside the rasterized figure; if it is not full body prose it is
 	// an internal label rather than text that should appear twice.
@@ -1166,45 +1181,73 @@ func isBodyLine(b idm.Block, body, limit float64) bool {
 }
 
 // pageTextColumnWidth estimates the page's text column width from the widest
-// body-size, multi-word line on the page. Pages carrying only short labels
-// fall back to the page width so narrow callouts stay below the body-line
-// threshold instead of defining their own tiny column.
-func pageTextColumnWidth(doc idm.Document, pageBlocks []int, box idm.Rect, body float64) float64 {
+// real body-size, multi-word line on the page. Captions and lines near any
+// cluster are excluded so callouts cannot define the column themselves. When
+// the best candidate is narrower than 35% of the page width (a sparse page of
+// annotations), fall back to the widest body line in the document, then to
+// the page width less 72 pt margins.
+func pageTextColumnWidth(doc idm.Document, pageBlocks []int, clusters []graphicCluster, neverLabel map[int]bool, box idm.Rect, body float64) float64 {
+	pageW := box.Width()
 	if body <= 0 {
-		if box.Width() > 0 {
-			return box.Width()
+		if pageW > 0 {
+			return pageW
 		}
 		return 0
 	}
+	pad := math.Max(clusterMinPad, body)
 	maxW := 0.0
 	for _, idx := range pageBlocks {
 		b := doc.Blocks[idx]
-		if b.Kind == idm.KindFigure || b.Mono || strings.TrimSpace(b.Text) == "" {
+		if neverLabel[idx] || b.Kind == idm.KindFigure || b.Mono || strings.TrimSpace(b.Text) == "" {
 			continue
 		}
-		if b.FontSize < bodyLineFontRatio*body {
+		if b.FontSize < bodyLineFontRatio*body || len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
 			continue
 		}
-		if len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
+		if lineNearAnyCluster(b.BBox, clusters, pad) {
 			continue
 		}
 		if w := b.BBox.Width(); w > maxW {
 			maxW = w
 		}
 	}
-	if maxW > 0 {
+	minCandidate := pageColumnMinFraction * pageW
+	if maxW > 0 && maxW >= minCandidate {
 		return maxW
 	}
-	if box.Width() > 0 {
-		return box.Width()
+	docW := 0.0
+	for _, b := range doc.Blocks {
+		if b.Kind == idm.KindFigure || b.Mono || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if b.FontSize < bodyLineFontRatio*body || len(strings.Fields(b.Text)) < uncaptionedBodyMinWords {
+			continue
+		}
+		if w := b.BBox.Width(); w > docW {
+			docW = w
+		}
 	}
-	return 0
+	if docW > 0 && docW >= minCandidate {
+		return docW
+	}
+	if w := pageW - 2*pageFallbackMargin; w > 0 {
+		return w
+	}
+	return pageW
+}
+
+// calloutFontTol returns the allowed font-size difference for a callout line
+// relative to its parent label.
+func calloutFontTol(fs float64) float64 {
+	return math.Max(calloutFontSizeTol, calloutFontSizeScale*fs)
 }
 
 // growCalloutLabels extends labels transitively to wrapped callout lines: a
-// non-caption text line within 1.6x its line height vertically of an existing
-// label with horizontal overlap, font size within ±0.6 pt, not a body line,
-// and not separated by a body boundary. Grown lines inherit the label score.
+// non-caption text line either within 1.6x its line height vertically of an
+// existing label with horizontal overlap, or overlapping it vertically with a
+// horizontal gap up to 1.5x its line height. The candidate must be within the
+// relative font tolerance, not a body line, and not separated by a body
+// boundary. Grown lines inherit the label score.
 func growCalloutLabels(doc idm.Document, labels map[int]float64, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, columnWidth, body float64) {
 	if len(labels) == 0 {
 		return
@@ -1237,16 +1280,17 @@ func growCalloutLabels(doc idm.Document, labels map[int]float64, pageBlocks []in
 			if figureCaptionPattern.MatchString(b.Text) {
 				continue
 			}
-			if math.Abs(b.FontSize-parent.FontSize) > calloutFontSizeTol {
+			if math.Abs(b.FontSize-parent.FontSize) > calloutFontTol(parent.FontSize) {
 				continue
 			}
 			if isBodyLine(b, body, columnWidth) {
 				continue
 			}
-			if overlapX(b.BBox, parent.BBox) <= 0 {
-				continue
-			}
-			if gapY(b.BBox, parent.BBox) > calloutGapFactor*lineHeight {
+			verticalAdjacent := overlapX(b.BBox, parent.BBox) > 0 &&
+				gapY(b.BBox, parent.BBox) <= calloutGapFactor*lineHeight
+			sameLineFragment := overlapY(b.BBox, parent.BBox) > 0 &&
+				gapX(b.BBox, parent.BBox) <= calloutSameLineGapFactor*lineHeight
+			if !verticalAdjacent && !sameLineFragment {
 				continue
 			}
 			if boundaryBetween(b.BBox, parent.BBox, boundaries) {
@@ -1387,40 +1431,60 @@ func addInCropLabels(doc idm.Document, labels map[int]float64, pageBlocks []int,
 	return added
 }
 
-// computeRegionPartsForBoxes captures labels around the selected cluster boxes,
-// grows wrapped callouts, adds in-crop labels, and derives the final region
-// bbox: union(cluster bbox, label bboxes) + pad max(2, 0.5x body), clamped to
-// the page box.
-func computeRegionPartsForBoxes(doc idm.Document, clusterBoxes []idm.Rect, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
-	if len(clusterBoxes) == 0 {
-		return regionParts{}, false
+// addStraddleLabels claims non-caption text blocks whose bbox intersects the
+// final region bbox or lies within 2 pt of it, unless they are full-width body
+// prose or separated from the region by a body boundary. These lines straddle
+// the crop edge and would otherwise stay in body text while also being clipped
+// at the image border. It reports whether any block was added.
+func addStraddleLabels(doc idm.Document, labels map[int]float64, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, clusterBox, regionBox idm.Rect, body float64) bool {
+	regionWidth := regionBox.Width()
+	if regionWidth <= 0 {
+		return false
 	}
-	clusterBox := clusterBoxes[0]
-	for _, box := range clusterBoxes[1:] {
-		clusterBox = unionRect(clusterBox, box)
-	}
-	labels := labelFractions(doc, clusterBoxes, pageBlocks, neverLabel, body)
-	growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
-	for {
-		bbox, ok := finalRegionBBox(doc, clusterBox, labels, pageBox, body)
-		if !ok {
-			return regionParts{}, false
+	added := false
+	for _, idx := range pageBlocks {
+		if _, ok := labels[idx]; ok {
+			continue
 		}
-		if !addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, clusterBox, bbox, body) {
-			return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
+		if neverLabel[idx] {
+			continue
 		}
-		growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
+		b := doc.Blocks[idx]
+		if isImageBlock(b) || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if figureCaptionPattern.MatchString(b.Text) {
+			continue
+		}
+		// Blocks at least half inside were already offered to the in-crop
+		// pass; the straddle rule only handles blocks crossing or bordering
+		// the crop edge.
+		if insideFraction(b.BBox, regionBox) >= inCropMinInsideFraction {
+			continue
+		}
+		if gapX(b.BBox, regionBox) > straddleGap || gapY(b.BBox, regionBox) > straddleGap {
+			continue
+		}
+		if body > 0 && b.FontSize >= bodyLineFontRatio*body &&
+			b.BBox.Width() >= bodyLineWidthFactor*regionWidth {
+			continue
+		}
+		if boundaryBetween(b.BBox, regionBox, boundaries) ||
+			boundaryBetween(b.BBox, clusterBox, boundaries) {
+			continue
+		}
+		labels[idx] = labelWordCenterFraction
+		added = true
 	}
+	return added
 }
 
-// computeRegionParts is computeRegionPartsForBoxes for a single cluster box.
-func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
-	return computeRegionPartsForBoxes(doc, []idm.Rect{clusterBox}, pageBlocks, neverLabel, boundaries, pageBox, columnWidth, body)
-}
-
-// computeRegionPartsForClusters is computeRegionPartsForBoxes over a set of
-// clusters. Labels are captured against the clusters' raw boxes, while the
-// crop/region bbox uses their stroke-padded crop boxes.
+// computeRegionPartsForClusters captures labels around the selected clusters,
+// grows wrapped callouts and same-line fragments, adds in-crop and straddling
+// labels, and derives the final region bbox until fixed point. Labels use the
+// clusters' raw boxes; the crop/region bbox uses their stroke-padded crop
+// boxes. Final bbox: union(crop bbox, label bboxes) + pad max(2, 0.5x body),
+// clamped to the page box.
 func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
 	if len(ids) == 0 {
 		return regionParts{}, false
@@ -1442,7 +1506,11 @@ func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, 
 		if !ok {
 			return regionParts{}, false
 		}
-		if !addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body) {
+		changed := addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body)
+		if addStraddleLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body) {
+			changed = true
+		}
+		if !changed {
 			return regionParts{clusterBox: rawUnion, bbox: bbox, labels: labels}, true
 		}
 		growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
@@ -2000,7 +2068,7 @@ func Detect(doc idm.Document) []Region {
 		pageBlocks := blocksByPage[pi]
 		spatial := spatialOrder(doc, pageBlocks)
 		groups, neverLabel := findCaptionGroups(doc, body, clusters, spatial)
-		columnWidth := pageTextColumnWidth(doc, pageBlocks, box, body)
+		columnWidth := pageTextColumnWidth(doc, pageBlocks, clusters, neverLabel, box, body)
 		boundaries := bodyBoundaryLines(doc, clusters, spatial, neverLabel, body)
 		plans := buildCaptionPlans(doc, groups, clusters, body, boundaries)
 
