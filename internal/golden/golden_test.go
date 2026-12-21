@@ -53,16 +53,16 @@ type Metrics struct {
 }
 
 // Baseline for llm.pdf (Manning, "Build a Large Language Model", 370 pages),
-// measured at 358d51c:
+// measured at c92f93e:
 //
 //	{"score":94,"tier":"T1","pages":370,"chapters":21,"pre":989,
 //	 "figures":159,"figcaptions":148,"figcaptionsFigure":148,"cover":true,
-//	 "epubBytes":12378651,"maxImageBytes":310811,"images":160,"h1":23,
-//	 "h2":120,"h3":47,"h4plus":0,"notePara":0,"splitExamples":0,
+//	 "epubBytes":12378665,"maxImageBytes":310811,"images":160,"h1":23,
+//	 "h2":120,"h3":52,"h4plus":0,"notePara":0,"splitExamples":0,
 //	 "spaceBeforePunct":0,"x02":0}
 //
-// Thresholds allow a small drop in the structural counts while locking in the
-// milestone's gains (no split examples, no leftover control hyphens).
+// Thresholds lock in the structural counts and the milestone's gains (no
+// split examples, no leftover control hyphens, no figure labels as prose).
 const (
 	goldenChapters = 21
 	goldenPages    = 370
