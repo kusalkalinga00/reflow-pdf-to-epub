@@ -154,8 +154,14 @@ func codeRunBreakPositions(idxs []int, lines []idm.Block) []int {
 
 // orderCodeLines puts the lines of a run in top-down source order within
 // their column, keeping side-by-side fragments on one baseline ordered left
-// to right.
+// to right. A run with staggered lines, which overlap vertically without
+// sharing a baseline, is a diagram set in a monospaced font rather than a
+// listing: a top-down sort would interleave its columns, so its source order
+// is kept.
 func orderCodeLines(idxs []int, lines []idm.Block) ([]int, []idm.Block) {
+	if staggeredCodeLines(lines) {
+		return idxs, lines
+	}
 	type item struct {
 		idx  int
 		line idm.Block
@@ -192,6 +198,30 @@ func orderCodeLines(idxs []int, lines []idm.Block) ([]int, []idm.Block) {
 	}
 	return outIdx, outLines
 }
+
+// staggeredCodeLines reports whether two lines overlap vertically by more
+// than a third of the shorter line's height while their baselines differ.
+// Lines of a listing either share a row or stack without real overlap.
+func staggeredCodeLines(lines []idm.Block) bool {
+	const baselineTolerance = 1.0
+	for i, a := range lines {
+		for _, b := range lines[i+1:] {
+			if math.Abs(a.BBox.Y0-b.BBox.Y0) <= baselineTolerance {
+				continue
+			}
+			overlap := math.Min(a.BBox.Y1, b.BBox.Y1) - math.Max(a.BBox.Y0, b.BBox.Y0)
+			if overlap > staggerOverlapFraction*math.Min(a.BBox.Height(), b.BBox.Height()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// staggerOverlapFraction is the vertical overlap, as a fraction of the
+// shorter line's height, above which two lines on different baselines are
+// staggered diagram labels.
+const staggerOverlapFraction = 0.3
 
 // pitchBreakAt reports whether the gap before lines[i] separates two runs.
 // A gap that has another line of the same segment vertically inside it is not
