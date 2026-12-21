@@ -91,7 +91,7 @@ func eqBaseBlocks(leadIn, next, leadText string) []idm.Block {
 
 func TestDetectFindsClusterUnderHorizontallyDisjointColonLeadIn(t *testing.T) {
 	doc := eqPageDoc(
-		eqBaseBlocks("The update is defined as follows:", "In code, the operation is a simple matrix product.", ""),
+		eqBaseBlocks("The lantern rule reads like this:", "In code, the operation is a simple matrix product.", ""),
 		eqCluster(240, 450),
 	)
 	got := Detect(doc, nil)
@@ -116,7 +116,7 @@ func TestDetectRejectsWhenFigureLabelLeadInAndUppercaseNext(t *testing.T) {
 
 func TestDetectRejectsClusterOverlappingFigureRegion(t *testing.T) {
 	doc := eqPageDoc(
-		eqBaseBlocks("The update is defined as follows:", "In code, the operation is a simple matrix product.", ""),
+		eqBaseBlocks("The lantern rule reads like this:", "In code, the operation is a simple matrix product.", ""),
 		eqCluster(240, 450),
 	)
 	figs := []figures.Region{{Page: 1, BBox: idm.Rect{X0: 230, Y0: 440, X1: 280, Y1: 470}}}
@@ -126,7 +126,7 @@ func TestDetectRejectsClusterOverlappingFigureRegion(t *testing.T) {
 }
 
 func TestDetectRejectsNonFormulaGraphics(t *testing.T) {
-	lead := eqBaseBlocks("The update is defined as follows:", "In code, the operation is a simple matrix product.", "")
+	lead := eqBaseBlocks("The lantern rule reads like this:", "In code, the operation is a simple matrix product.", "")
 
 	t.Run("rule", func(t *testing.T) {
 		rule := eqGlyph(idm.Rect{X0: 200, Y0: 455, X1: 360, Y1: 456}, false)
@@ -176,7 +176,7 @@ func TestDetectAcceptsLowercaseNextProse(t *testing.T) {
 }
 
 func TestDetectRejectsTextIntersectingGrownCluster(t *testing.T) {
-	blocks := append(eqBaseBlocks("The update is defined as follows:", "In code, the operation is a simple matrix product.", ""),
+	blocks := append(eqBaseBlocks("The lantern rule reads like this:", "In code, the operation is a simple matrix product.", ""),
 		idm.Block{
 			Kind: idm.KindParagraph, Text: "x", Page: 1, FontSize: 7,
 			BBox: idm.Rect{X0: 250, Y0: 463, X1: 260, Y1: 466},
@@ -227,7 +227,7 @@ func TestDetectOrdersTwoEquationsTopDown(t *testing.T) {
 func TestDetectOrdersRegionsByPage(t *testing.T) {
 	blocks := []idm.Block{
 		eqPara(620, 630, 60, 500, "This full width paragraph sets the body size and the page text column."),
-		eqPara(500, 510, 60, 200, "The update is defined as follows:"),
+		eqPara(500, 510, 60, 200, "The lantern rule reads like this:"),
 		eqPara(400, 410, 60, 480, "In code, the operation is a simple matrix product."),
 	}
 	page2Blocks := make([]idm.Block, len(blocks))
