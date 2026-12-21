@@ -198,11 +198,12 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 Every stage is a library call with its own tests, which is why the corpus can convert a 300-page
 book inside a unit-test budget.
 
-The structure passes all run before paragraph grouping: a pale box or inset `NOTE` becomes an
+The structure passes run before paragraph grouping: a pale box or inset `NOTE` becomes an
 aside; printed contents and index pages become lists; listing margin notes leave the reading flow
 and attach to their `<pre>`; a dark curved vector cluster between a lead-in and prose becomes an
-equation image; Symbol private-use glyphs and lowered runs become Unicode and `<sub>`; and once
-enough outline entries match, the outline drives h1/h2/h3 while unmatched edge heads are demoted.
+equation image; and Symbol private-use glyphs and lowered runs become Unicode and `<sub>`. After
+grouping, once enough outline entries match, the outline drives h1/h2/h3 while unmatched edge
+heads are demoted.
 
 ---
 
@@ -618,8 +619,8 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
   formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
   exist only in a scan or bitmap are not recovered as text.
-- **Summary bullets that the PDF sets as one line stay in one paragraph.** A "This chapter covers"
-  summary box whose bullets share one source line is not split into separate list items.
+- **Bullets inside a summary box stay in one paragraph.** A "This chapter covers" box keeps its
+  bullets as one paragraph with `•` separators rather than separate list items.
 - **Footnote detection is geometric and needs a reference.** A note is a short, small-type
   paragraph in the bottom third of a page that starts with a bare marker (a number, `*`, `†`, `‡`,
   `§`) and closes a sentence, and the page's text must cite that marker (a raised marker or `[3]`).
@@ -634,9 +635,9 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   in the image and its `alt` text, capped at 250 runes, not in the reading flow. Only `Figure N`
   captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
   artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
-- **Monospaced diagram labels follow source order.** Labels drawn in a monospaced face inside a
-  figure keep the order their text appears in the PDF when they become the figure's alt text,
-  rather than an order re-derived from their positions.
+- **Monospaced diagrams follow source order.** A diagram whose labels are set in a monospaced
+  face and not detected as a figure becomes a code block; when its labels are staggered, they
+  keep the order their text appears in the PDF, which may not match the drawing's columns.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
   so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
   OCR can read still reflow as T2.
