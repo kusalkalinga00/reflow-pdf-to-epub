@@ -243,6 +243,278 @@ func uniqueFloats(xs []float64) []float64 {
 	return out
 }
 
+// clusterElem is one graphic accepted into clustering, with its bbox clipped
+// to the page box.
+type clusterElem struct {
+	g    idm.Graphic
+	rect idm.Rect
+	rule bool
+}
+
+// graphicCluster is a union of nearby drawn graphics on one page.
+type graphicCluster struct {
+	page       int
+	bbox       idm.Rect
+	elems      []clusterElem
+	hasNonRule bool
+	order      int // lowest document graphic index in the cluster
+}
+
+// buildClusters groups a page's visible graphics into clusters. Non-rule
+// elements join when their bboxes are within max(6, body) pt on both axes;
+// RuleLike paths only act as connectors within 4 pt of a non-rule element, so
+// rule-only rows (table grids, underlines) never become clusters.
+func buildClusters(doc idm.Document, page int, box idm.Rect, body float64) []graphicCluster {
+	pageArea := box.Area()
+	if pageArea <= 0 {
+		return nil
+	}
+
+	var elems []clusterElem
+	for _, g := range doc.Graphics {
+		if g.Page != page {
+			continue
+		}
+		if WhiteFill(g) {
+			continue
+		}
+		if g.Kind == idm.GraphicPath && g.BBox.Area() >= framePageAreaFraction*pageArea {
+			continue
+		}
+		rule := RuleLike(g)
+		if !rule && g.BBox.Area() < minGraphicArea {
+			continue
+		}
+		rect, ok := intersectRect(g.BBox, box)
+		if !ok {
+			continue
+		}
+		if !rule && rect.Area() <= 0 {
+			continue
+		}
+		elems = append(elems, clusterElem{g: g, rect: rect, rule: rule})
+	}
+	if len(elems) == 0 {
+		return nil
+	}
+
+	n := len(elems)
+	parent := make([]int, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		if ra < rb {
+			parent[rb] = ra
+		} else {
+			parent[ra] = rb
+		}
+	}
+
+	var nonRules []int
+	for i, e := range elems {
+		if !e.rule {
+			nonRules = append(nonRules, i)
+		}
+	}
+	pad := math.Max(clusterMinPad, body)
+	for a := 0; a < len(nonRules); a++ {
+		ia := nonRules[a]
+		for b := a + 1; b < len(nonRules); b++ {
+			ib := nonRules[b]
+			if gapX(elems[ia].rect, elems[ib].rect) <= pad &&
+				gapY(elems[ia].rect, elems[ib].rect) <= pad {
+				union(ia, ib)
+			}
+		}
+	}
+	for i, e := range elems {
+		if !e.rule {
+			continue
+		}
+		for _, j := range nonRules {
+			if gapX(e.rect, elems[j].rect) <= ruleConnectorGap &&
+				gapY(e.rect, elems[j].rect) <= ruleConnectorGap {
+				union(i, j)
+			}
+		}
+	}
+
+	byRoot := make(map[int]int, n)
+	var clusters []graphicCluster
+	for i, e := range elems {
+		r := find(i)
+		pos, ok := byRoot[r]
+		if !ok {
+			pos = len(clusters)
+			byRoot[r] = pos
+			clusters = append(clusters, graphicCluster{
+				page:  page,
+				bbox:  e.rect,
+				order: i,
+			})
+		}
+		c := &clusters[pos]
+		c.elems = append(c.elems, e)
+		c.bbox = unionRect(c.bbox, e.rect)
+		if !e.rule {
+			c.hasNonRule = true
+		}
+		if i < c.order {
+			c.order = i
+		}
+	}
+
+	out := clusters[:0]
+	for _, c := range clusters {
+		if c.hasNonRule {
+			out = append(out, c)
+		}
+	}
+	clusters = out
+	sort.Slice(clusters, func(i, j int) bool {
+		a, b := clusters[i], clusters[j]
+		if a.bbox.Y1 != b.bbox.Y1 {
+			return a.bbox.Y1 > b.bbox.Y1
+		}
+		if a.bbox.X0 != b.bbox.X0 {
+			return a.bbox.X0 < b.bbox.X0
+		}
+		if a.bbox.Y0 != b.bbox.Y0 {
+			return a.bbox.Y0 > b.bbox.Y0
+		}
+		if a.bbox.X1 != b.bbox.X1 {
+			return a.bbox.X1 < b.bbox.X1
+		}
+		return a.order < b.order
+	})
+	return clusters
+}
+
+// images returns the image graphics in c.
+func (c *graphicCluster) images() []clusterElem {
+	var out []clusterElem
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicImage {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// nonRulePaths returns the drawn (non-rule) path graphics in c.
+func (c *graphicCluster) nonRulePaths() []clusterElem {
+	var out []clusterElem
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicPath && !e.rule {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// hasNonRulePath reports whether c contains any drawn path.
+func (c *graphicCluster) hasNonRulePath() bool {
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicPath && !e.rule {
+			return true
+		}
+	}
+	return false
+}
+
+// imageArea sums the clipped bbox area of the cluster's image graphics.
+func (c *graphicCluster) imageArea() float64 {
+	area := 0.0
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicImage {
+			area += e.rect.Area()
+		}
+	}
+	return area
+}
+
+// hasImageAtLeast reports whether an image graphic covers at least minArea.
+func (c *graphicCluster) hasImageAtLeast(minArea float64) bool {
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicImage && e.rect.Area() >= minArea {
+			return true
+		}
+	}
+	return false
+}
+
+// distinctFillCount counts distinct fill colours among filled drawn paths.
+func (c *graphicCluster) distinctFillCount() int {
+	fills := make(map[[3]uint8]struct{}, 4)
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicPath && !e.rule && e.g.Filled {
+			fills[e.g.Fill] = struct{}{}
+		}
+	}
+	return len(fills)
+}
+
+// hasCurvedPath reports whether any drawn path in c has a curve.
+func (c *graphicCluster) hasCurvedPath() bool {
+	for _, e := range c.elems {
+		if e.g.Kind == idm.GraphicPath && !e.rule && e.g.Curved {
+			return true
+		}
+	}
+	return false
+}
+
+// tableRulesSpanning counts RuleLike graphics whose long axis spans at least
+// half of the cluster's extent on that axis (table rows/columns).
+func (c *graphicCluster) tableRulesSpanning() int {
+	cw, ch := c.bbox.Width(), c.bbox.Height()
+	n := 0
+	for _, e := range c.elems {
+		if !e.rule {
+			continue
+		}
+		w, h := e.rect.Width(), e.rect.Height()
+		if w >= h {
+			if cw > 0 && w >= tableRuleMinSpan*cw {
+				n++
+			}
+		} else if ch > 0 && h >= tableRuleMinSpan*ch {
+			n++
+		}
+	}
+	return n
+}
+
+// isAxisAlignedRectBox reports whether c is one or two plain rectangles with
+// no images (a sidebar box or listing title bar rather than drawn artwork).
+func (c *graphicCluster) isAxisAlignedRectBox() bool {
+	if len(c.images()) > 0 {
+		return false
+	}
+	paths := c.nonRulePaths()
+	if len(paths) < 1 || len(paths) > 2 {
+		return false
+	}
+	for _, e := range paths {
+		if e.g.Curved || e.g.Segments > rectMaxSegments {
+			return false
+		}
+	}
+	return true
+}
+
 // Detect finds figure regions in a document.
 //
 // The input is the document after normalize.Apply and before layout.Apply: one
