@@ -52,6 +52,9 @@ const (
 	// Frame/background paths covering >= 90% of the page are not artwork;
 	// mirrors the extraction drop rule in M2-C5.
 	framePageAreaFraction = 0.9
+	// Crops pad path bounds by this much plus half the stroke width so stroke
+	// edges and arrowheads are not clipped at the region border.
+	pathStrokeSlack = 1.5
 
 	// Region padding keeps italic labels from clipping at the crop edge:
 	// max(2, 0.5x body) = 3.37 pt on llm.pdf.
@@ -298,17 +301,40 @@ func uniqueFloats(xs []float64) []float64 {
 // clusterElem is one graphic accepted into clustering, with its bbox clipped
 // to the page box.
 type clusterElem struct {
-	g    idm.Graphic
-	rect idm.Rect
-	rule bool
+	g        idm.Graphic
+	rect     idm.Rect
+	cropRect idm.Rect
+	rule     bool
+}
+
+// graphicCropBounds pads stroked/filled path bounds by half the stroke width
+// plus 1.5 pt so the crop keeps stroke edges that PDFium's tight bounds can
+// omit. Bare single-segment strokes rely on the region pad, and paths without
+// a stroke width keep their geometry unchanged; image bounds are already
+// their painted rectangle.
+func graphicCropBounds(g idm.Graphic) idm.Rect {
+	if g.Kind != idm.GraphicPath || g.StrokeWidth <= 0 {
+		return g.BBox
+	}
+	if g.Stroked && !g.Filled && !g.Curved && g.Segments <= 2 {
+		return g.BBox
+	}
+	slack := pathStrokeSlack + 0.5*g.StrokeWidth
+	if math.IsNaN(slack) || math.IsInf(slack, 0) {
+		slack = pathStrokeSlack
+	}
+	return expandRect(g.BBox, slack)
 }
 
 // graphicCluster is a union of nearby drawn graphics on one page.
 type graphicCluster struct {
 	page       int
 	bbox       idm.Rect
+	cropBBox   idm.Rect
 	elems      []clusterElem
 	hasNonRule bool
+	hasBBox    bool
+	hasCrop    bool
 	order      int // lowest document graphic index in the cluster
 }
 
@@ -323,6 +349,7 @@ func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64)
 	}
 
 	var elems []clusterElem
+	var tinies []clusterElem
 	for _, g := range graphics {
 		if WhiteFill(g) {
 			continue
@@ -331,7 +358,8 @@ func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64)
 			continue
 		}
 		rule := RuleLike(g)
-		if !rule && g.BBox.Area() < minGraphicArea {
+		tiny := g.Kind == idm.GraphicPath && !rule && g.BBox.Area() < minGraphicArea
+		if !rule && !tiny && g.BBox.Area() < minGraphicArea {
 			continue
 		}
 		rect, ok := intersectRect(g.BBox, box)
@@ -341,7 +369,18 @@ func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64)
 		if !rule && rect.Area() <= 0 {
 			continue
 		}
-		elems = append(elems, clusterElem{g: g, rect: rect, rule: rule})
+		cropRect, ok := intersectRect(graphicCropBounds(g), box)
+		if !ok {
+			cropRect = rect
+		}
+		elem := clusterElem{g: g, rect: rect, cropRect: cropRect, rule: rule}
+		if tiny {
+			// Arrowheads and small path tips do not seed or bridge clusters;
+			// they are folded into the crop box of a nearby cluster below.
+			tinies = append(tinies, elem)
+			continue
+		}
+		elems = append(elems, elem)
 	}
 	if len(elems) == 0 {
 		return nil
@@ -410,13 +449,23 @@ func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64)
 			byRoot[r] = pos
 			clusters = append(clusters, graphicCluster{
 				page:  page,
-				bbox:  e.rect,
 				order: i,
 			})
 		}
 		c := &clusters[pos]
 		c.elems = append(c.elems, e)
-		c.bbox = unionRect(c.bbox, e.rect)
+		if !c.hasBBox {
+			c.bbox = e.rect
+			c.hasBBox = true
+		} else {
+			c.bbox = unionRect(c.bbox, e.rect)
+		}
+		if !c.hasCrop {
+			c.cropBBox = e.cropRect
+			c.hasCrop = true
+		} else {
+			c.cropBBox = unionRect(c.cropBBox, e.cropRect)
+		}
 		if !e.rule {
 			c.hasNonRule = true
 		}
@@ -432,6 +481,16 @@ func buildClusters(graphics []idm.Graphic, page int, box idm.Rect, body float64)
 		}
 	}
 	clusters = out
+	// Small attached path tips (arrowheads) expand a nearby cluster's crop
+	// box, but never its detection geometry or complexity.
+	for i := range clusters {
+		for _, ty := range tinies {
+			if gapX(ty.cropRect, clusters[i].cropBBox) <= pad &&
+				gapY(ty.cropRect, clusters[i].cropBBox) <= pad {
+				clusters[i].cropBBox = unionRect(clusters[i].cropBBox, ty.cropRect)
+			}
+		}
+	}
 	sort.Slice(clusters, func(i, j int) bool {
 		a, b := clusters[i], clusters[j]
 		if a.bbox.Y1 != b.bbox.Y1 {
@@ -1355,16 +1414,43 @@ func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int,
 }
 
 // computeRegionPartsForClusters is computeRegionPartsForBoxes over a set of
-// clusters.
+// clusters. Labels are captured against the clusters' raw boxes, while the
+// crop/region bbox uses their stroke-padded crop boxes.
 func computeRegionPartsForClusters(doc idm.Document, clusters []graphicCluster, ids []int, pageBlocks []int, neverLabel map[int]bool, boundaries []bodyBoundaryLine, pageBox idm.Rect, columnWidth, body float64) (regionParts, bool) {
 	if len(ids) == 0 {
 		return regionParts{}, false
 	}
 	boxes := make([]idm.Rect, len(ids))
+	rawUnion := clusters[ids[0]].bbox
+	cropBox := clusters[ids[0]].cropBBox
 	for i, ci := range ids {
 		boxes[i] = clusters[ci].bbox
+		if i > 0 {
+			rawUnion = unionRect(rawUnion, clusters[ci].bbox)
+			cropBox = unionRect(cropBox, clusters[ci].cropBBox)
+		}
 	}
-	return computeRegionPartsForBoxes(doc, boxes, pageBlocks, neverLabel, boundaries, pageBox, columnWidth, body)
+	labels := labelFractions(doc, boxes, pageBlocks, neverLabel, body)
+	growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
+	for {
+		bbox, ok := finalRegionBBox(doc, cropBox, labels, pageBox, body)
+		if !ok {
+			return regionParts{}, false
+		}
+		if !addInCropLabels(doc, labels, pageBlocks, neverLabel, boundaries, rawUnion, bbox, body) {
+			return regionParts{clusterBox: rawUnion, bbox: bbox, labels: labels}, true
+		}
+		growCalloutLabels(doc, labels, pageBlocks, neverLabel, boundaries, columnWidth, body)
+	}
+}
+
+// clusterSetCropBBox returns the union of the selected clusters' crop boxes.
+func clusterSetCropBBox(clusters []graphicCluster, ids []int) idm.Rect {
+	box := clusters[ids[0]].cropBBox
+	for _, ci := range ids[1:] {
+		box = unionRect(box, clusters[ci].cropBBox)
+	}
+	return box
 }
 
 // finalRegionBBox expands the cluster union and its labels by the region pad
@@ -2049,7 +2135,8 @@ func Detect(doc idm.Document) []Region {
 		var kept []*regionCandidate
 		for _, cd := range cands {
 			cbox := clusterSetBBox(clusters, cd.clusters)
-			bbox, ok := finalRegionBBox(doc, cbox, cd.labels, box, body)
+			cropBox := clusterSetCropBBox(clusters, cd.clusters)
+			bbox, ok := finalRegionBBox(doc, cropBox, cd.labels, box, body)
 			if !ok {
 				continue
 			}
