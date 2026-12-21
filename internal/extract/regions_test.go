@@ -531,18 +531,20 @@ func TestRenderRegionsErrors(t *testing.T) {
 	})
 }
 
-const llmPDFPath = "/Users/kusalkalinga/Developer/personal/tool-factory-epub-converter/.swarm/llm.pdf"
-
 func openLLM(t *testing.T) (*os.File, int64) {
 	t.Helper()
-	f, err := os.Open(llmPDFPath)
+	path := os.Getenv("REFLOW_GOLDEN_LLM")
+	if path == "" {
+		t.Skip("REFLOW_GOLDEN_LLM is not set")
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		t.Skipf("llm.pdf not available: %v", err)
 	}
 	t.Cleanup(func() { _ = f.Close() })
 	info, err := f.Stat()
 	if err != nil {
-		t.Fatalf("stat llm.pdf: %v", err)
+		t.Fatalf("stat %s: %v", path, err)
 	}
 	return f, info.Size()
 }
