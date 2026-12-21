@@ -475,6 +475,18 @@ func TestWithFormPathsDrawsPathsInFormXObject(t *testing.T) {
 			childCount: 1,
 			bounds:     [4]float64{40, 210, 80, 240},
 		},
+		{
+			name:   "default stroke width",
+			matrix: [6]float64{1, 0, 0, 1, 0, 0},
+			paths: []testpdf.Path{{
+				Ops:       []testpdf.PathOp{{Op: "re", Args: []float64{10, 20, 30, 40}}},
+				Stroke:    true,
+				StrokeRGB: [3]float64{0, 0, 0},
+			}},
+			wantBBox:   "[9 19 41 61]",
+			childCount: 1,
+			bounds:     [4]float64{9, 19, 41, 61},
+		},
 	}
 
 	for _, tc := range cases {
