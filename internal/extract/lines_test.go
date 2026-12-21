@@ -2,6 +2,7 @@ package extract
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/klippa-app/go-pdfium/responses"
@@ -961,5 +962,438 @@ func TestWideGapBeforeRealSpaceKeepsLinkSpan(t *testing.T) {
 	}
 	if !foundLink {
 		t.Errorf("link span missing: %+v", blocks[0].Spans)
+	}
+}
+
+// measuredPiece builds one character piece with glyph metrics so sub/super
+// tests can reproduce the measured geometry of inline math and footnote
+// markers without a PDF.
+func measuredPiece(text string, x0, x1, y0, y1, rendered float64) piece {
+	m := &charMetrics{
+		originX:      x0,
+		originY:      y0,
+		loose:        idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
+		renderedSize: rendered,
+	}
+	return piece{text: text, box: idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1}, metrics: m}
+}
+
+func TestPieceStylesMarksMeasuredSubscriptRun(t *testing.T) {
+	// Measured ratio: the base glyph is 7.98pt, the following "34" is
+	// rendered at 6.0pt, sits 1.5pt below the baseline and rises 2.7pt
+	// above it, touching the glyph before it.
+	pieces := []piece{
+		measuredPiece("s", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("c", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("o", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("r", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("m", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("3", 103.1, 105.5, 98.5, 102.7, 6.0),
+		measuredPiece("4", 105.6, 108, 98.5, 102.7, 6.0),
+	}
+	super, sub := pieceStyles(pieces, 7.98, 100)
+	for i := range pieces {
+		if super[i] {
+			t.Errorf("piece %d %q marked Super, want plain text", i, pieces[i].text)
+		}
+	}
+	for i := 0; i < len(pieces)-2; i++ {
+		if sub[i] {
+			t.Errorf("base glyph %d %q marked Sub", i, pieces[i].text)
+		}
+	}
+	if !sub[len(pieces)-2] || !sub[len(pieces)-1] {
+		t.Errorf("sub = %v, want the lowered run marked Sub", sub)
+	}
+}
+
+func TestPieceStylesSubscriptGuards(t *testing.T) {
+	// Baseline glyphs at the measured p81 size make up the line's modal
+	// rendered size; four of them outweigh any candidate run of three.
+	base := func() []piece {
+		return []piece{
+			measuredPiece("a", 100, 103, 100, 107.98, 7.98),
+			measuredPiece("b", 100, 103, 100, 107.98, 7.98),
+			measuredPiece("c", 100, 103, 100, 107.98, 7.98),
+			measuredPiece("d", 100, 103, 100, 107.98, 7.98),
+		}
+	}
+
+	tests := []struct {
+		name     string
+		run      []piece
+		base     []piece
+		runFirst bool
+		sub      bool
+	}{
+		{
+			name: "single lowered digit attached",
+			run:  []piece{measuredPiece("2", 103.1, 105.5, 98.5, 102.7, 6.0)},
+			base: base(),
+			sub:  true,
+		},
+		{
+			name: "three lowered glyphs allowed",
+			run: []piece{
+				measuredPiece("1", 103.1, 104.5, 98.5, 102.7, 6.0),
+				measuredPiece("2", 104.6, 106, 98.5, 102.7, 6.0),
+				measuredPiece("T", 106.1, 107.5, 98.5, 102.7, 6.0),
+			},
+			base: base(),
+			sub:  true,
+		},
+		{
+			name: "four lowered glyphs rejected",
+			run: []piece{
+				measuredPiece("1", 103.1, 104.5, 98.5, 102.7, 6.0),
+				measuredPiece("2", 104.6, 106, 98.5, 102.7, 6.0),
+				measuredPiece("3", 106.1, 107.5, 98.5, 102.7, 6.0),
+				measuredPiece("4", 107.6, 109, 98.5, 102.7, 6.0),
+			},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "punctuation rejected",
+			run:  []piece{measuredPiece("(", 103.1, 105.5, 98.5, 102.7, 6.0)},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "ordinary lowercase on baseline rejected",
+			run: []piece{
+				measuredPiece("c", 103.1, 105.5, 100, 107.98, 7.98),
+				measuredPiece("d", 105.6, 108, 100, 107.98, 7.98),
+			},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "detached run rejected",
+			run:  []piece{measuredPiece("2", 106.5, 108.9, 98.5, 102.7, 6.0)},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "not lowered enough rejected",
+			run:  []piece{measuredPiece("2", 103.1, 105.5, 99.5, 102.7, 6.0)},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "raised too high rejected",
+			run:  []piece{measuredPiece("2", 103.1, 105.5, 98.5, 104.5, 6.0)},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "rendered size too large rejected",
+			run:  []piece{measuredPiece("2", 103.1, 105.5, 98.5, 102.7, 7.0)},
+			base: base(),
+			sub:  false,
+		},
+		{
+			name: "unknown rendered size accepted",
+			run:  []piece{{text: "2", box: idm.Rect{X0: 103.1, Y0: 98.5, X1: 105.5, Y1: 102.7}}},
+			base: base(),
+			sub:  true,
+		},
+		{
+			name:     "run with no glyph before rejected",
+			run:      []piece{measuredPiece("2", 90, 92.4, 98.5, 102.7, 6.0)},
+			base:     base(),
+			runFirst: true,
+			sub:      false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var pieces []piece
+			runAt, baseAt := 0, 0
+			if tt.runFirst {
+				pieces = append(append([]piece{}, tt.run...), tt.base...)
+				runAt, baseAt = 0, len(tt.run)
+			} else {
+				pieces = append(append([]piece{}, tt.base...), tt.run...)
+				runAt, baseAt = len(tt.base), 0
+			}
+			super, sub := pieceStyles(pieces, 7.98, 100)
+			var marked []bool
+			for i := 0; i < len(tt.run); i++ {
+				idx := runAt + i
+				marked = append(marked, sub[idx])
+				if super[idx] {
+					t.Errorf("run piece %d unexpectedly marked Super", idx)
+				}
+			}
+			for i := 0; i < len(tt.base); i++ {
+				idx := baseAt + i
+				if sub[idx] || super[idx] {
+					t.Errorf("base piece %d marked super=%v sub=%v, want plain", idx, super[idx], sub[idx])
+				}
+			}
+			got := false
+			for _, v := range marked {
+				got = got || v
+			}
+			if got != tt.sub {
+				t.Errorf("sub flags = %v, want any marked = %v", marked, tt.sub)
+			}
+		})
+	}
+}
+
+func TestPieceStylesKeepsRaisedMarkerSuperAndNotSub(t *testing.T) {
+	pieces := []piece{
+		measuredPiece("x", 100, 103, 100, 107.98, 7.98),
+		measuredPiece("1", 103.1, 105, 103, 107, 5.5),
+	}
+	super, sub := pieceStyles(pieces, 7.98, 100)
+	if super[0] || sub[0] {
+		t.Errorf("base piece marked super=%v sub=%v, want plain", super[0], sub[0])
+	}
+	if !super[1] {
+		t.Errorf("raised footnote marker was not marked Super: %v", super)
+	}
+	if sub[1] {
+		t.Errorf("raised footnote marker was also marked Sub")
+	}
+}
+
+func TestJoinPiecesCarriesSubscriptIntoStyledPieces(t *testing.T) {
+	// Enough baseline glyphs establish the mode baseline and modal rendered
+	// size, then a lowered "21" follows the last base glyph.
+	pieces := make([]piece, 0, 9)
+	x := 100.0
+	for _, r := range []string{"a", "b", "c", "d", "e", "f"} {
+		pieces = append(pieces, measuredPiece(r, x, x+3, 100, 107.98, 7.98))
+		x += 3
+	}
+	for _, r := range []string{"3", "4"} {
+		pieces = append(pieces, measuredPiece(r, x, x+2.5, 98.5, 102.7, 6.0))
+		x += 2.5
+	}
+
+	l := joinPieces(pieces)
+	if l.text != "abcdef34" {
+		t.Fatalf("text = %q, want %q", l.text, "abcdef34")
+	}
+	if math.Abs(l.fontSize-7.98) > 1e-4 || math.Abs(l.emSize-7.98) > 1e-4 {
+		t.Errorf("font/em size = %v/%v, want 7.98", l.fontSize, l.emSize)
+	}
+	for i, p := range l.styled {
+		wantSub := i >= 6
+		if p.sub != wantSub {
+			t.Errorf("styled[%d] %q sub = %v, want %v", i, p.text, p.sub, wantSub)
+		}
+		if p.super {
+			t.Errorf("styled[%d] %q unexpectedly marked Super", i, p.text)
+		}
+	}
+}
+
+func TestNonMonoLineTrimsTrailingSpaceFromStyledPieces(t *testing.T) {
+	// Caption lines can end with a real space glyph before the wrap. The line
+	// text is trimmed, so styling must not carry the trailing space.
+	chars, metrics := placedRun("Figure 1. Caption ", 72, 700, 8, 10, 5, "Helvetica", 0)
+	lines := buildLinesWithMetrics(chars, metrics)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	if l.text != "Figure 1. Caption" {
+		t.Fatalf("text = %q, want trimmed caption", l.text)
+	}
+	if n := len(l.styled); n == 0 || strings.TrimSpace(l.styled[n-1].text) == "" {
+		t.Errorf("styled ends with a space piece: %+v", l.styled)
+	}
+}
+
+func TestLineSpansCarryLoweredSubscriptRuns(t *testing.T) {
+	styled := []styledPiece{
+		{text: "a", box: idm.Rect{X0: 100, Y0: 700, X1: 104, Y1: 710}},
+		{text: "b", box: idm.Rect{X0: 104, Y0: 700, X1: 108, Y1: 710}},
+		{text: "3", box: idm.Rect{X0: 108, Y0: 698, X1: 111, Y1: 702}, sub: true},
+		{text: "4", box: idm.Rect{X0: 111, Y0: 698, X1: 114, Y1: 702}, sub: true},
+		{text: " ", box: idm.Rect{X0: 114, Y0: 700, X1: 117, Y1: 710}},
+		{text: "c", box: idm.Rect{X0: 117, Y0: 700, X1: 121, Y1: 710}},
+	}
+
+	spans := lineSpans(styled, nil)
+	if got, want := joinedSpans(spans), "ab34 c"; got != want {
+		t.Fatalf("spans describe %q, want %q", got, want)
+	}
+	if len(spans) != 3 {
+		t.Fatalf("spans = %+v, want 3 runs (plain, sub, plain)", spans)
+	}
+	if spans[0].Sub || spans[2].Sub {
+		t.Errorf("plain runs marked Sub: %+v", spans)
+	}
+	if !spans[1].Sub || spans[1].Super || spans[1].Text != "34" {
+		t.Errorf("sub run = %+v, want text 34 with Sub only", spans[1])
+	}
+
+	// A span list carrying only Sub styling must not be treated as unstyled.
+	if onlyMonoSpans([]idm.Span{{Text: "34", Sub: true}}) {
+		t.Error("onlyMonoSpans dropped a Sub-only span list")
+	}
+	if onlyMonoSpans([]idm.Span{{Text: "34", Mono: true, Sub: true}}) {
+		t.Error("onlyMonoSpans treated a mono Sub span as styling-free")
+	}
+}
+
+func TestPieceStylesSubscriptUsesRenderedSizeNotCapHeight(t *testing.T) {
+	// The measured caption has capHeight ~5.45 while the base glyphs render at
+	// 7.98pt; the lowered digits render at 6.0pt, which is 75% of 7.98 and
+	// passes the 85% rendered-size threshold even though 6.0 > 5.45.
+	pieces := []piece{
+		measuredPiece("m", 100, 103, 100, 105.45, 7.98),
+		measuredPiece("n", 100, 103, 100, 105.45, 7.98),
+		measuredPiece("p", 100, 103, 100, 105.45, 7.98),
+		measuredPiece("q", 100, 103, 100, 105.45, 7.98),
+		measuredPiece("3", 103.1, 105.5, 98.5, 102.7, 6.0),
+		measuredPiece("4", 105.6, 108, 98.5, 102.7, 6.0),
+	}
+	super, sub := pieceStyles(pieces, 5.45, 100)
+	for i := 0; i < 4; i++ {
+		if super[i] || sub[i] {
+			t.Errorf("base piece %d marked super=%v sub=%v, want plain", i, super[i], sub[i])
+		}
+	}
+	if !sub[4] || !sub[5] {
+		t.Errorf("sub = %v, want lowered digits marked Sub", sub)
+	}
+}
+
+func capPiece(text string, x float64, bottom, top float64) piece {
+	return piece{text: text, box: idm.Rect{X0: x, Y0: bottom, X1: x + 3, Y1: top}}
+}
+
+func TestCapHeightStableWithParenthesesAndStyledRuns(t *testing.T) {
+	plainPieces := make([]piece, 0, 10)
+	x := 100.0
+	for i := 0; i < 10; i++ {
+		plainPieces = append(plainPieces, capPiece("a", x, 100, 107))
+		x += 3
+	}
+	plain := joinPieces(plainPieces)
+	if math.Abs(plain.fontSize-7) > 1e-6 {
+		t.Fatalf("plain lowercase fontSize = %v, want 7 unchanged", plain.fontSize)
+	}
+
+	decorated := make([]piece, 0, 15)
+	x = 100
+	for i := 0; i < 10; i++ {
+		decorated = append(decorated, capPiece("a", x, 100, 107))
+		x += 3
+	}
+	// A tall parenthesis (non-alphanumeric), a raised digit run and a lowered
+	// digit run: only the ordinary base letters may drive the cap height.
+	decorated = append(decorated,
+		capPiece("(", x, 100, 109),
+		capPiece("1", x+3, 103.5, 106.5),
+		capPiece(")", x+6, 100, 109),
+		capPiece("3", x+9, 98.5, 102.5),
+	)
+	got := joinPieces(decorated)
+	if math.Abs(got.fontSize-plain.fontSize) > 1e-6 {
+		t.Errorf("decorated fontSize = %v, want same as plain %v", got.fontSize, plain.fontSize)
+	}
+
+	// Fallback: too few ordinary alphanumeric glyphs keeps the legacy maximum.
+	few := []piece{
+		capPiece("a", 100, 100, 107),
+		capPiece("b", 103, 100, 107),
+		capPiece("(", 106, 100, 109),
+	}
+	if got := capHeight(few, piecesBox(few)); math.Abs(got-9) > 1e-6 {
+		t.Errorf("fallback capHeight = %v, want legacy 9", got)
+	}
+}
+
+func TestCapHeightKeepsLegacyForFullSizePunctuationAndOperators(t *testing.T) {
+	makeLine := func(text string) []piece {
+		x := 100.0
+		out := make([]piece, 0, len([]rune(text)))
+		for _, r := range text {
+			top := 107.0
+			switch r {
+			case '(', ')', '=':
+				top = 110 // tall but full-size baseline punctuation/operator
+			case ' ':
+				top = 100 // spaces have no ink height
+			}
+			out = append(out, piece{
+				text: string(r),
+				box:  idm.Rect{X0: x, Y0: 100, X1: x + 3, Y1: top},
+			})
+			x += 3
+		}
+		return out
+	}
+
+	for _, text := range []string{"(see section 2)", "x = 5"} {
+		pieces := makeLine(text)
+		baseline, _ := baselineOf(pieces)
+		want := legacyCapHeight(pieces, baseline, piecesBox(pieces))
+		if want != 10 {
+			t.Fatalf("%q legacy cap height = %v, want 10", text, want)
+		}
+		if got := capHeight(pieces, piecesBox(pieces)); got != want {
+			t.Errorf("%q capHeight = %v, want legacy %v (no Super/Sub or rendered-size evidence)", text, got, want)
+		}
+	}
+}
+
+func TestCapHeightIgnoresSmallerInlineCode(t *testing.T) {
+	// Prose rendered at 10pt with inline code at 8.5pt (85%), any smaller
+	// mono code, or a proportional glyph at 84%, plus full-size tall
+	// operators: ordinary text, so the legacy measure stays.
+	makeLine := func(text string, special map[rune]*charMetrics) []piece {
+		prose := &charMetrics{renderedSize: 10}
+		x := 100.0
+		out := make([]piece, 0, len([]rune(text)))
+		for _, r := range text {
+			top := 107.0
+			m := prose
+			if sm, ok := special[r]; ok {
+				m = sm
+				top = 110
+			}
+			if r == ' ' {
+				top = 100
+			}
+			out = append(out, piece{
+				text:    string(r),
+				box:     idm.Rect{X0: x, Y0: 100, X1: x + 3, Y1: top},
+				metrics: m,
+			})
+			x += 3
+		}
+		return out
+	}
+	text := "check this with the == operator"
+
+	for _, code := range []*charMetrics{
+		{renderedSize: 8.5, mono: true},
+		{renderedSize: 7, mono: true},
+		{renderedSize: 8.4},
+	} {
+		pieces := makeLine(text, map[rune]*charMetrics{'=': code})
+		baseline, _ := baselineOf(pieces)
+		want := legacyCapHeight(pieces, baseline, piecesBox(pieces))
+		if got := capHeight(pieces, piecesBox(pieces)); got != want {
+			t.Errorf("code at %v (mono %v): capHeight = %v, want legacy %v", code.renderedSize, code.mono, got, want)
+		}
+	}
+
+	// A proportional glyph at 75% is inline math evidence: the line drops
+	// the tall operators from its measure.
+	pieces := makeLine(text, map[rune]*charMetrics{'=': {renderedSize: 7.5}})
+	baseline, _ := baselineOf(pieces)
+	legacy := legacyCapHeight(pieces, baseline, piecesBox(pieces))
+	if got := capHeight(pieces, piecesBox(pieces)); got >= legacy {
+		t.Errorf("math glyph at 75%%: capHeight = %v, want below legacy %v", got, legacy)
 	}
 }

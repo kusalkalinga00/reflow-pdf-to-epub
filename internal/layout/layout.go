@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/figures"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
@@ -41,6 +42,7 @@ func Apply(doc idm.Document) idm.Document {
 	// page with dot leaders would otherwise be merged into the leader row, and
 	// joinRow refuses to merge furniture.
 	markFurniture(byPage, doc.Pages, doc.Outline)
+	markSingleOccurrenceHeads(byPage, doc.Pages, doc.Outline)
 
 	// Dot leaders arrive as separate text runs, one per dot. Joining them
 	// keeps a table of contents a table of contents instead of one paragraph
@@ -750,8 +752,11 @@ func markFurniture(byPage [][]idm.Block, pages []idm.Page, outline []idm.Outline
 		for blockIndex, b := range blocks {
 			// A table is content, and a figure repeats only when the same
 			// image does: matching either on empty text would turn every
-			// edge-band figure into a running header.
-			if b.Kind.IsFurniture() || b.Kind == idm.KindTable || b.BBox.Height() <= 0 {
+			// edge-band figure into a running header. Equations, contents
+			// entries and index entries are never furniture.
+			if b.Kind.IsFurniture() || b.Kind == idm.KindTable ||
+				b.Kind == idm.KindEquation || b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry ||
+				b.BBox.Height() <= 0 {
 				continue
 			}
 			key, ok := furnitureKeyFor(b)
@@ -863,6 +868,98 @@ func furnitureKeyFor(b idm.Block) (string, bool) {
 	}
 	sum := sha256.Sum256(b.Image.Data)
 	return hex.EncodeToString(sum[:]), true
+}
+
+// singleHeadZone is the fraction of the page height above which a section
+// running head that appears only once sits at the top edge. It is narrower
+// than the general furniture band so body text near the top cannot qualify.
+const singleHeadZone = 0.94
+
+// runningHeadMaxRunes bounds the length of a single-occurrence running head.
+const runningHeadMaxRunes = 120
+
+// markSingleOccurrenceHeads flags running heads whose outline title appears
+// at the page top only once. Repeated running heads are handled by
+// markFurniture; a section spanning a single spread prints its title at the
+// edge on just one page, which no repetition rule can see.
+//
+// The guards keep printed headings and body text safe. The document needs at
+// least three pages, the block must sit in the top six percent of the page,
+// hold at most runningHeadMaxRunes runes and be set no larger than body text.
+// It must match an outline entry on this or an earlier page. A match on the
+// same page counts only when the entry has a position and the block lies
+// outside the entry's heading window, where the printed heading sits.
+func markSingleOccurrenceHeads(byPage [][]idm.Block, pages []idm.Page, outline []idm.OutlineEntry) {
+	if len(pages) < 3 || len(outline) == 0 {
+		return
+	}
+
+	var content []idm.Block
+	for _, blocks := range byPage {
+		for _, b := range blocks {
+			if !b.Kind.IsFurniture() {
+				content = append(content, b)
+			}
+		}
+	}
+	body := figures.BodyFontSize(content)
+	if body <= 0 {
+		return
+	}
+
+	for pageIndex, blocks := range byPage {
+		if pageIndex >= len(pages) {
+			continue
+		}
+		page := pages[pageIndex]
+		if page.Height <= 0 {
+			continue
+		}
+		for i := range blocks {
+			b := &blocks[i]
+			if b.Kind.IsFurniture() || b.Kind == idm.KindFigure || b.Kind == idm.KindTable ||
+				b.Kind == idm.KindEquation || b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry ||
+				b.BBox.Height() <= 0 {
+				continue
+			}
+			if b.BBox.Y1 < singleHeadZone*page.Height ||
+				len([]rune(b.Text)) > runningHeadMaxRunes ||
+				b.FontSize > body {
+				continue
+			}
+			if matchesOutlineRunningHead(*b, outline) {
+				b.Kind = idm.KindHeader
+			}
+		}
+	}
+}
+
+// matchesOutlineRunningHead reports whether b's text matches an outline entry
+// on the same or an earlier page, outside that entry's heading window when
+// the entry is on the same page. A same-page match inside the window is the
+// printed heading and protects it even when an earlier entry shares its
+// title. Positionless same-page entries cannot tell the printed heading from
+// a running head copy, so they do not qualify either.
+func matchesOutlineRunningHead(b idm.Block, outline []idm.OutlineEntry) bool {
+	samePage := false
+	for _, e := range outline {
+		if e.Page != b.Page || !idm.TitleMatches(b.Text, e.Title) {
+			continue
+		}
+		if e.Y <= 0 || idm.InHeadingWindow(e, b.BBox.Y1) {
+			return false
+		}
+		samePage = true
+	}
+	if samePage {
+		return true
+	}
+	for _, e := range outline {
+		if e.Page > 0 && e.Page < b.Page && idm.TitleMatches(b.Text, e.Title) {
+			return true
+		}
+	}
+	return false
 }
 
 // isPrintedHeading reports whether b is the printed heading an outline entry

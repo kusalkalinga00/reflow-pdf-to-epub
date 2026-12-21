@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -33,6 +34,36 @@ type Paragraph struct {
 	// Spans carry inline styling, when the source had any. They concatenate
 	// to Text exactly, or they are nil.
 	Spans []idm.Span
+	// Aside is the aside membership metadata, copied from the block.
+	Aside *idm.Aside
+	// TOC and Index carry the structured entry for printed contents and index
+	// entries.
+	TOC   *idm.TOCEntry
+	Index *idm.IndexEntry
+	// Annotations are the margin notes attached to a code listing.
+	Annotations []idm.CodeAnnotation
+
+	// column is the source column index, kept to stop same-baseline joins
+	// from crossing columns.
+	column int
+	// tail is the box of the last source line merged into the paragraph.
+	// A same-baseline fragment is measured against that line, not against
+	// the paragraph's wider union box.
+	tail idm.Rect
+	// tailText is the last source line's text, kept for the first-line
+	// indent and list guards.
+	tailText string
+	// listItem marks a paragraph whose first line is a list item marker.
+	listItem bool
+	// mono marks a paragraph containing monospace prose (not code kind).
+	mono bool
+	// tailEmSize is the trusted rendered em size of the last source line.
+	tailEmSize float64
+	// tailFontSize is the ink-height FontSize of the last source line.
+	tailFontSize float64
+	// ascenderlessTail marks a last merge that used the ascenderless prose
+	// fallback; the next stacked-line merge keeps its original size guard.
+	ascenderlessTail bool
 }
 
 // GroupParagraphs merges line blocks into paragraphs and classifies headings.
@@ -59,11 +90,13 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			// Code is already verbatim: keep its indentation and line breaks
 			// exactly as layout grouped them, and never merge it into prose.
 			out = append(out, Paragraph{
-				Kind:     idm.KindCode,
-				Text:     b.Text,
-				Page:     b.Page,
-				Box:      b.BBox,
-				FontSize: b.FontSize,
+				Kind:        idm.KindCode,
+				Text:        b.Text,
+				Page:        b.Page,
+				Box:         b.BBox,
+				FontSize:    b.FontSize,
+				Aside:       b.Aside,
+				Annotations: b.Annotations,
 			})
 			continue
 		}
@@ -71,6 +104,15 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			out = append(out, Paragraph{
 				Kind: idm.KindFigure, Text: b.Text, Alt: b.Alt, Cover: b.Cover,
 				Page: b.Page, Box: b.BBox, Image: b.Image, Spans: b.Spans,
+				Aside: b.Aside,
+			})
+			continue
+		}
+		if b.Kind == idm.KindEquation && b.Image != nil {
+			out = append(out, Paragraph{
+				Kind: idm.KindEquation, Text: b.Text, Alt: b.Alt,
+				Page: b.Page, Box: b.BBox, FontSize: b.FontSize,
+				Image: b.Image, Spans: b.Spans, Aside: b.Aside,
 			})
 			continue
 		}
@@ -78,6 +120,22 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		if b.Kind == idm.KindTable && b.Table != nil {
 			out = append(out, Paragraph{
 				Kind: idm.KindTable, Page: b.Page, Box: b.BBox, Table: b.Table,
+				Aside: b.Aside,
+			})
+			continue
+		}
+
+		// Printed contents and index entries are complete standalone rows:
+		// they never merge with a neighbour and are never heading-classified.
+		// Text is kept byte-for-byte so copied Spans still reconstruct it.
+		if b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry {
+			if strings.TrimSpace(b.Text) == "" {
+				continue
+			}
+			out = append(out, Paragraph{
+				Kind: b.Kind, Text: b.Text, Page: b.Page, Box: b.BBox,
+				FontSize: b.FontSize, Spans: b.Spans, Aside: b.Aside,
+				TOC: b.TOC, Index: b.Index,
 			})
 			continue
 		}
@@ -96,12 +154,20 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			kind = idm.KindParagraph
 		}
 		out = append(out, Paragraph{
-			Kind:     kind,
-			Text:     strings.TrimSpace(b.Text),
-			Page:     b.Page,
-			Box:      b.BBox,
-			FontSize: b.FontSize,
-			Spans:    b.Spans,
+			Kind:         kind,
+			Text:         strings.TrimSpace(b.Text),
+			Page:         b.Page,
+			Box:          b.BBox,
+			FontSize:     b.FontSize,
+			Spans:        b.Spans,
+			Aside:        b.Aside,
+			column:       b.Column,
+			tail:         b.BBox,
+			tailText:     strings.TrimSpace(b.Text),
+			listItem:     startsListItem(b.Text),
+			mono:         b.Mono,
+			tailEmSize:   b.EmSize,
+			tailFontSize: b.FontSize,
 		})
 	}
 
@@ -167,20 +233,89 @@ func medianFloat(values []float64) float64 {
 	return (sorted[mid-1] + sorted[mid]) / 2
 }
 
+// asideKey identifies one aside membership. A nil Aside is its own value,
+// distinct from any named aside.
+func asideKey(a *idm.Aside) string {
+	if a == nil {
+		return "\x00"
+	}
+	return a.ID
+}
+
+// isTitleAside reports whether a is a title-role aside block.
+func isTitleAside(a *idm.Aside) bool {
+	return a != nil && a.Role == "title"
+}
+
 func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	if prev.Kind != idm.KindParagraph || next.Kind != idm.KindParagraph || prev.Page != next.Page {
 		return false
 	}
-	if prev.FontSize <= 0 || next.FontSize <= 0 {
+
+	// An aside is a box of its own: never merge across an ID boundary (nil
+	// counts as its own value) or a title-role line into what follows.
+	if asideKey(prev.Aside) != asideKey(next.Aside) {
 		return false
+	}
+	if isTitleAside(prev.Aside) || isTitleAside(next.Aside) {
+		return false
+	}
+
+	// Two blocks on one visual baseline are fragments of a line, not
+	// consecutive lines: join them only when they sit in the same column and
+	// touch horizontally, with any other same-baseline pair left apart. The
+	// fragment can be set smaller than the line it hangs off, but a drop cap
+	// is a display initial, not a fragment, so a large size ratio keeps the
+	// two blocks apart.
+	tail := paragraphTail(prev)
+	size := geometrySize(prev, next)
+	if size > 0 && sameLineBand(tail, next.BBox, size) {
+		if !sameLineSizes(prev.FontSize, next.FontSize) {
+			return false
+		}
+		gap := next.BBox.X0 - tail.X1
+		if gap >= -1 && gap <= 0.3*size {
+			if prev.column != next.Column {
+				return false
+			}
+			return true
+		}
+		// Not a touching fragment: leave the pair to the stacked-line rules
+		// below so same-baseline columns keep their previous grouping.
 	}
 
 	// A size change means a different role: a heading, a caption, a footnote.
-	if math.Abs(prev.FontSize-next.FontSize) > 0.15*math.Max(prev.FontSize, next.FontSize) {
+	if prev.FontSize <= 0 || next.FontSize <= 0 {
+		return false
+	}
+	if prev.ascenderlessTail && prev.tailFontSize > 0 {
+		if math.Abs(prev.tailFontSize-next.FontSize) > 0.15*math.Max(prev.tailFontSize, next.FontSize) {
+			return false
+		}
+	}
+	if math.Abs(prev.FontSize-next.FontSize) > 0.15*math.Max(prev.FontSize, next.FontSize) &&
+		!ascenderlessProseMerge(prev, next) {
+		return false
+	}
+	lineHeight := math.Max(prev.FontSize, next.FontSize)
+
+	// An attribution line starting with an em dash or horizontal bar after a
+	// closing quote starts its own paragraph; it is never the quote's body.
+	if startsDashAttribution(next.Text) && endsClosingQuote(prev.Text) {
 		return false
 	}
 
-	lineHeight := math.Max(prev.FontSize, next.FontSize)
+	// A first-line indent starts a new paragraph: the next line begins a
+	// noticeable step to the right of the previous line's left edge after the
+	// previous line closed a sentence. A continuation line returns to the
+	// paragraph margin or stays left of it. List items, margin notes and
+	// centred display lines are not first-line indents.
+	if next.BBox.X0 > tail.X0+lineHeight && endsClosedParagraph(prev.Text) &&
+		!startsListItem(next.Text) && !prev.listItem &&
+		next.BBox.X0 <= tail.X0+3*lineHeight &&
+		!isCenteredNextLine(tail, next.BBox, lineHeight) {
+		return false
+	}
 
 	// Next must start no further right than the previous line ends, or the two
 	// are side by side on the same baseline: a title and its right-aligned
@@ -215,21 +350,227 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 	return pitch <= limit
 }
 
+// ascenderlessProseMerge allows a paragraph line whose ink contains only
+// x-height letters to merge with its neighbour when both are non-mono prose
+// with the same trusted EmSize. Inline code and role changes keep their
+// EmSize/role differences, so this only repairs ascenderless wrapped lines
+// whose max-top cap height is inherently small.
+func ascenderlessProseMerge(prev Paragraph, next idm.Block) bool {
+	if prev.mono || next.Mono || startsListItem(next.Text) {
+		return false
+	}
+	if prev.tailEmSize <= 0 || next.EmSize <= 0 {
+		return false
+	}
+	if math.Abs(prev.tailEmSize-next.EmSize) > 0.001 {
+		return false
+	}
+	return isAscenderlessLine(prev.tailText, prev.FontSize, prev.tailEmSize) ||
+		isAscenderlessLine(next.Text, next.FontSize, next.EmSize)
+}
+
+// isAscenderlessLine reports whether a line's ink is x-height only: no caps
+// and no lowercase ascender glyphs, with a FontSize/EmSize ratio well below a
+// cap-height line. Digits and punctuation do not count as letters.
+func isAscenderlessLine(text string, fontSize, emSize float64) bool {
+	if emSize <= 0 || fontSize <= 0 || fontSize > 0.63*emSize {
+		return false
+	}
+	hasLetter := false
+	for _, r := range text {
+		if unicode.IsUpper(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		hasLetter = true
+		if strings.ContainsRune("bdfhijkl", unicode.ToLower(r)) {
+			return false
+		}
+	}
+	return hasLetter
+}
+
+// startsListItem reports whether text begins with a bullet, an arrow, an en
+// or em dash, or a numbered list marker such as "1." or "2)".
+func startsListItem(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(trimmed)
+	if strings.ContainsRune("•–—→●▪◦‣", r) {
+		return true
+	}
+	if r >= '0' && r <= '9' {
+		i := size
+		for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+			i++
+		}
+		if i < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') {
+			return true
+		}
+	}
+	return false
+}
+
+// startsDashAttribution reports whether text begins with an em dash or
+// horizontal bar, the dash used before an attribution after a quote.
+func startsDashAttribution(text string) bool {
+	r, _ := utf8.DecodeRuneInString(strings.TrimSpace(text))
+	return r == '—' || r == '―'
+}
+
+// centeredLineMaxShift is the largest left-edge shift, in line heights, that
+// a centred display line may have relative to the line above it.
+const centeredLineMaxShift = 1.6
+
+// endsClosingQuote reports whether text ends with a closing quotation mark.
+func endsClosingQuote(text string) bool {
+	r, _ := utf8.DecodeLastRuneInString(strings.TrimSpace(text))
+	return r == '”' || r == '’' || r == '"'
+}
+
+// isCenteredNextLine reports whether next is a centred display line relative
+// to the previous line: its left edge shifts right like an indent, but its
+// midpoint stays put and its right edge pulls back to match. Ragged/centred
+// quotation lines are typography, not first-line paragraph indents. The shift
+// must stay small: a full first-line indent (about two line heights) under a
+// short closing line can share its midpoint by chance.
+func isCenteredNextLine(tail, next idm.Rect, lineHeight float64) bool {
+	if next.X0 <= tail.X0 || next.X0-tail.X0 > centeredLineMaxShift*lineHeight {
+		return false
+	}
+	tailCenter := (tail.X0 + tail.X1) / 2
+	nextCenter := (next.X0 + next.X1) / 2
+	return math.Abs(nextCenter-tailCenter) <= 0.25*lineHeight &&
+		tail.X1-next.X1 >= 0.3*lineHeight
+}
+
+// endsClosedParagraph reports whether text ends with sentence-closing
+// punctuation (optionally followed by closing quotes or brackets), marking the
+// end of a paragraph rather than a wrapped line.
+func endsClosedParagraph(text string) bool {
+	runes := []rune(strings.TrimSpace(text))
+	for len(runes) > 0 && strings.ContainsRune(`”’"'")]}»`, runes[len(runes)-1]) {
+		runes = runes[:len(runes)-1]
+	}
+	if len(runes) == 0 {
+		return false
+	}
+	switch runes[len(runes)-1] {
+	case '.', '!', '?', ':':
+		return true
+	}
+	return false
+}
+
+// sameLineSizes reports whether two same-baseline blocks have compatible ink
+// sizes. A fragment may be smaller than the line it hangs off; a ratio over
+// 1.6 is a display initial or a different role rather than a fragment.
+func sameLineSizes(a, b float64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	small, large := a, b
+	if small > large {
+		small, large = large, small
+	}
+	return large <= 1.6*small
+}
+
+// geometrySize is the line size same-baseline fragments are measured against:
+// the larger of the two ink-heights.
+func geometrySize(prev Paragraph, next idm.Block) float64 {
+	return math.Max(prev.FontSize, next.FontSize)
+}
+
+// sameLineBand reports whether two boxes belong to one visual line: their
+// baselines, approximated by their bottom edges, differ by at most a quarter
+// of the line size. Ink boxes differ with ascenders, descenders and raised or
+// lowered math, so a strong vertical overlap is accepted as the same band too.
+func sameLineBand(a, b idm.Rect, size float64) bool {
+	if math.Abs(a.Y0-b.Y0) <= 0.25*size {
+		return true
+	}
+	minHeight := math.Min(a.Height(), b.Height())
+	if minHeight <= 0 {
+		return false
+	}
+	return a.VerticalOverlap(b) >= 0.75*minHeight
+}
+
+// paragraphTail is the box of the paragraph's last source line. Paragraphs
+// built by groupParagraphs carry it; hand-built Paragraph values in tests fall
+// back to their union Box.
+func paragraphTail(prev Paragraph) idm.Rect {
+	if prev.tail.X1 > prev.tail.X0 && prev.tail.Y1 > prev.tail.Y0 {
+		return prev.tail
+	}
+	return prev.Box
+}
+
 func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
-	prev.Text = ev.JoinLines(prev.Text, next.Text)
-	prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
+	tail := paragraphTail(prev)
+	size := geometrySize(prev, next)
+	touching := false
+	if size > 0 && sameLineBand(tail, next.BBox, size) &&
+		sameLineSizes(prev.FontSize, next.FontSize) && prev.column == next.Column {
+		gap := next.BBox.X0 - tail.X1
+		touching = gap >= -1 && gap <= 0.3*size
+	}
+	if touching {
+		// Same-baseline fragments continue the line with no inserted
+		// separator: the gap was already small enough to be one run of text.
+		prev.Text = before + nextText
+		prev.Spans = concatSpans(before, prev.Spans, nextText, next.Spans)
+	} else {
+		prev.Text = ev.JoinLines(before, next.Text)
+		prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
+	}
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
 		Y0: math.Min(prev.Box.Y0, next.BBox.Y0),
 		X1: math.Max(prev.Box.X1, next.BBox.X1),
 		Y1: math.Max(prev.Box.Y1, next.BBox.Y1),
 	}
+	usedAscenderless := !touching && math.Abs(prev.FontSize-next.FontSize) > 0.15*math.Max(prev.FontSize, next.FontSize)
+	prev.tail = next.BBox
+	prev.tailText = nextText
+	prev.mono = prev.mono || next.Mono
+	prev.tailEmSize = next.EmSize
+	prev.tailFontSize = next.FontSize
+	prev.ascenderlessTail = usedAscenderless
 	if next.FontSize > prev.FontSize {
 		prev.FontSize = next.FontSize
 	}
 	return prev
+}
+
+// concatSpans joins two same-baseline fragments' styling with no separator.
+// Runs are copied unchanged, so Sub and Super survive the join.
+func concatSpans(prevText string, prev []idm.Span, nextText string, next []idm.Span) []idm.Span {
+	if len(prev) == 0 && len(next) == 0 {
+		return nil
+	}
+	left := prev
+	if len(left) == 0 {
+		left = []idm.Span{{Text: prevText}}
+	}
+	right := next
+	if len(right) == 0 {
+		right = []idm.Span{{Text: nextText}}
+	}
+	out := make([]idm.Span, 0, len(left)+len(right))
+	out = append(out, left...)
+	out = append(out, right...)
+	if spanText(out) != prevText+nextText {
+		return nil
+	}
+	return out
 }
 
 // mergeSpans joins the inline styling of two merged lines.
@@ -311,9 +652,15 @@ func classifyHeadings(paras []Paragraph) {
 
 	for i := range paras {
 		p := &paras[i]
-		// Code and figures are separate roles already: a big label inside a
-		// figure or a short code line is not a section title.
-		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure {
+		// Code, figures, equations and printed contents/index rows are
+		// separate roles already: a big label inside a figure, a short code
+		// line or a contents row is not a section title.
+		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure ||
+			p.Kind == idm.KindEquation || p.Kind == idm.KindTOCEntry || p.Kind == idm.KindIndexEntry {
+			continue
+		}
+		// A title-role aside line is a box title, not a section heading.
+		if isTitleAside(p.Aside) {
 			continue
 		}
 		if p.FontSize < 1.2*body {

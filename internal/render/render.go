@@ -356,6 +356,9 @@ func chapterRefs(paras []Paragraph, notes map[int]footnote) references {
 	used := make(map[string]bool, len(notes))
 	for i := range paras {
 		p := &paras[i]
+		if p.Aside != nil {
+			continue
+		}
 		if p.Kind != idm.KindParagraph || len(p.Spans) == 0 || spanText(p.Spans) != p.Text {
 			continue
 		}
@@ -422,6 +425,8 @@ func inlineXHTML(text string, spans []idm.Span, ref *noteref, resolve func(strin
 				// plain text.
 				if s.Super {
 					b.WriteString("<sup>" + inner + "</sup>")
+				} else if s.Sub {
+					b.WriteString("<sub>" + inner + "</sub>")
 				} else {
 					b.WriteString(inner)
 				}
@@ -440,12 +445,18 @@ func inlineXHTML(text string, spans []idm.Span, ref *noteref, resolve func(strin
 				ref.refID, ref.noteID, inner)
 		case href != "" && s.Super:
 			b.WriteString(open + "<sup>" + inner + "</sup></a>")
+		case href != "" && s.Sub:
+			b.WriteString(open + "<sub>" + inner + "</sub></a>")
 		case href != "":
 			b.WriteString(open + inner + "</a>")
 		case s.Super:
 			b.WriteString("<sup>")
 			b.WriteString(inner)
 			b.WriteString("</sup>")
+		case s.Sub:
+			b.WriteString("<sub>")
+			b.WriteString(inner)
+			b.WriteString("</sub>")
 		case s.Bold:
 			b.WriteString("<strong>")
 			b.WriteString(inner)
@@ -496,6 +507,10 @@ func pageLinkResolver(filename string, pageFile map[int]string) func(string) (st
 type assets struct {
 	names  map[string]string
 	images []epub.Image
+	// resolve maps a page link to its chapter file for the chapter being
+	// written. chapterXHTML sets it so list helpers (contents, index) link
+	// across chapters the same way paragraphs do. Nil means no resolution.
+	resolve func(string) (string, bool)
 }
 
 func (a *assets) add(img *idm.Image) string {
@@ -980,20 +995,50 @@ func ParagraphText(paras []Paragraph) string {
 	var b strings.Builder
 	for _, p := range paras {
 		text := p.Text
-		if p.Kind == idm.KindTable && p.Table != nil {
-			// A table's words live in its grid, not in Text. Measurement
-			// must see them: otherwise ground truth counts every recovered
-			// cell as lost text and the score describes a book nobody gets.
-			text = tableText(p.Table)
-		}
-		if p.Kind == idm.KindFigure && p.Alt != "" {
-			// A figure's labels live in the image and in its alt text, not
-			// in the caption. Measurement must see them for the same reason
-			// table cells are counted: they are text the reader still gets.
-			if strings.TrimSpace(text) == "" {
+		switch p.Kind {
+		case idm.KindTable:
+			if p.Table != nil {
+				// A table's words live in its grid, not in Text. Measurement
+				// must see them: otherwise ground truth counts every recovered
+				// cell as lost text and the score describes a book nobody gets.
+				text = tableText(p.Table)
+			}
+		case idm.KindFigure:
+			if p.Alt != "" {
+				// A figure's labels live in the image and in its alt text, not
+				// in the caption. Measurement must see them for the same reason
+				// table cells are counted: they are text the reader still gets.
+				if strings.TrimSpace(text) == "" {
+					text = p.Alt
+				} else {
+					text = text + " " + p.Alt
+				}
+			}
+		case idm.KindCode:
+			// Code keeps its verbatim lines, then each annotation on its own
+			// line in slice order.
+			if len(p.Annotations) > 0 {
+				var c strings.Builder
+				c.WriteString(text)
+				for _, a := range p.Annotations {
+					c.WriteByte('\n')
+					c.WriteString(a.Text)
+				}
+				text = c.String()
+			}
+		case idm.KindEquation:
+			// The placeholder alt text is markup, not source text; any other
+			// alt text was recovered and counts.
+			if p.Alt != "Equation" {
 				text = p.Alt
 			} else {
-				text = text + " " + p.Alt
+				text = ""
+			}
+		case idm.KindTOCEntry, idm.KindIndexEntry:
+			text = p.Text
+		default:
+			if isTitleAside(p.Aside) {
+				text = p.Text
 			}
 		}
 		if text == "" {
@@ -1048,24 +1093,92 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 	notes := chapterNotes(ch.paras)
 	refs := chapterRefs(ch.paras, notes)
 	resolve := pageLinkResolver(filename, pageFile)
+	assets.resolve = resolve
 
-	for i, p := range ch.paras {
+	// One aside stays open across its members, including across page breaks:
+	// the page anchor is emitted inside it. It closes on an ID change, on a
+	// nil Aside, and at chapter end.
+	openAsideID := ""
+	hasAside := false
+	openAside := func(a *idm.Aside) {
+		if hasAside && (a == nil || a.ID != openAsideID) {
+			b.WriteString(asideClose())
+			hasAside = false
+			openAsideID = ""
+		}
+		if a != nil && !hasAside {
+			b.WriteString(asideOpen(a))
+			hasAside = true
+			openAsideID = a.ID
+		}
+	}
+	closeAside := func() {
+		if hasAside {
+			b.WriteString(asideClose())
+			hasAside = false
+			openAsideID = ""
+		}
+	}
+	emitPage := func(page int) {
+		if page == lastPage {
+			return
+		}
+		// The anchor is empty so it does not disturb the flow, but it
+		// carries the printed page number for the page list.
+		fmt.Fprintf(&b, `<span id="page-%d" role="doc-pagebreak" epub:type="pagebreak" aria-label="%d"></span>`+"\n",
+			page, page)
+		pages = append(pages, page)
+		lastPage = page
+	}
+	emitSections := func(p Paragraph) {
 		for next < len(sections) && sectionStartsAt(sections[next], p) {
 			b.WriteString(sectionAnchorHTML(sections[next]))
 			b.WriteByte('\n')
 			next++
 		}
+	}
 
-		if p.Page != lastPage {
-			// The anchor is empty so it does not disturb the flow, but it
-			// carries the printed page number for the page list.
-			fmt.Fprintf(&b, `<span id="page-%d" role="doc-pagebreak" epub:type="pagebreak" aria-label="%d"></span>`+"\n",
-				p.Page, p.Page)
-			pages = append(pages, p.Page)
-			lastPage = p.Page
+	for i := 0; i < len(ch.paras); {
+		p := ch.paras[i]
+
+		// Printed contents and index entries render as one list per page:
+		// a page change flushes the run so every page keeps its own list,
+		// its anchor and its page-list entry.
+		if p.Kind == idm.KindTOCEntry || p.Kind == idm.KindIndexEntry {
+			// The aside boundary comes before any section anchor due at this
+			// paragraph, so an anchor for the paragraph after an aside never
+			// lands inside the previous aside.
+			openAside(p.Aside)
+			emitSections(p)
+			j := i + 1
+			for j < len(ch.paras) {
+				q := ch.paras[j]
+				if q.Kind != p.Kind || q.Page != p.Page || asideKey(q.Aside) != asideKey(p.Aside) {
+					break
+				}
+				if next < len(sections) && sectionStartsAt(sections[next], q) {
+					break
+				}
+				j++
+			}
+			emitPage(p.Page)
+			if p.Kind == idm.KindTOCEntry {
+				b.WriteString(tocXHTML(ch.paras[i:j], assets))
+			} else {
+				b.WriteString(indexXHTML(ch.paras[i:j], assets))
+			}
+			i = j
+			continue
 		}
 
+		openAside(p.Aside)
+		emitSections(p)
+		emitPage(p.Page)
+
 		switch {
+		case p.Aside != nil && p.Aside.Role == "title":
+			fmt.Fprintf(&b, "<p class=\"aside-title\">%s</p>\n",
+				inlineXHTML(p.Text, p.Spans, refs.inline[i], resolve))
 		case p.Kind == idm.KindFootnote && notes[i].id != "":
 			note := notes[i]
 			fmt.Fprintf(&b, "<aside class=\"footnote\" epub:type=\"footnote\" role=\"doc-footnote\" id=\"%s\">\n<p>", note.id)
@@ -1077,17 +1190,27 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 		case p.Kind == idm.KindHeading:
 			fmt.Fprintf(&b, "<h%d>%s</h%d>\n", p.Level, escape(p.Text), p.Level)
 		case p.Kind == idm.KindCode:
-			fmt.Fprintf(&b, "<pre><code>%s</code></pre>\n", escapeCode(p.Text))
+			b.WriteString("<pre><code>")
+			b.WriteString(escapeCode(p.Text))
+			b.WriteString("</code></pre>")
+			b.WriteString(annotationsXHTML(p.Annotations))
+			b.WriteByte('\n')
 		case p.Kind == idm.KindTable && p.Table != nil:
 			b.WriteString(tableXHTML(p.Table))
 		case p.Kind == idm.KindFigure && p.Image != nil:
 			b.WriteString(figureXHTML(p, assets, resolve))
 		case p.Kind == idm.KindFigure:
-			continue
+			// A figure without an image is skipped; i still advances below.
+		case p.Kind == idm.KindEquation && p.Image != nil:
+			b.WriteString(equationXHTML(p, assets))
+		case p.Kind == idm.KindEquation:
+			// An equation without an image is skipped; i still advances below.
 		default:
 			fmt.Fprintf(&b, "<p>%s</p>\n", inlineXHTML(p.Text, p.Spans, refs.inline[i], resolve))
 		}
+		i++
 	}
+	closeAside()
 
 	// A section whose page holds no paragraph still needs its anchor, or the
 	// navigation link would dangle and the writer would reject the book.

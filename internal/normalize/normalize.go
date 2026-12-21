@@ -254,6 +254,98 @@ var invisible = strings.NewReplacer(
 	"\ufeff", "", // byte-order mark that leaked into the text layer
 )
 
+// symbolPUA maps the Private Use Area code points producers emit for glyphs
+// set in the Adobe Symbol face back to the Unicode characters they stand for.
+// It follows the standard Symbol encoding, including the variant Greek forms
+// (theta symbol, final sigma, phi symbol and pi symbol). Anything else in the
+// Private Use Area is left alone: it may be a legitimate icon or a producer's
+// private glyph.
+var symbolPUA = map[rune]rune{
+	// Uppercase Greek, Symbol codes 0x41..0x5A.
+	'\uf041': '\u0391', // Α Alpha
+	'\uf042': '\u0392', // Β Beta
+	'\uf043': '\u03a7', // Χ Chi
+	'\uf044': '\u0394', // Δ Delta
+	'\uf045': '\u0395', // Ε Epsilon
+	'\uf046': '\u03a6', // Φ Phi
+	'\uf047': '\u0393', // Γ Gamma
+	'\uf048': '\u0397', // Η Eta
+	'\uf049': '\u0399', // Ι Iota
+	'\uf04a': '\u03d1', // ϑ theta symbol
+	'\uf04b': '\u039a', // Κ Kappa
+	'\uf04c': '\u039b', // Λ Lambda
+	'\uf04d': '\u039c', // Μ Mu
+	'\uf04e': '\u039d', // Ν Nu
+	'\uf04f': '\u039f', // Ο Omicron
+	'\uf050': '\u03a0', // Π Pi
+	'\uf051': '\u0398', // Θ Theta
+	'\uf052': '\u03a1', // Ρ Rho
+	'\uf053': '\u03a3', // Σ Sigma
+	'\uf054': '\u03a4', // Τ Tau
+	'\uf055': '\u03a5', // Υ Upsilon
+	'\uf056': '\u03c2', // ς final sigma
+	'\uf057': '\u03a9', // Ω Omega
+	'\uf058': '\u039e', // Ξ Xi
+	'\uf059': '\u03a8', // Ψ Psi
+	'\uf05a': '\u0396', // Ζ Zeta
+
+	// Lowercase Greek, Symbol codes 0x61..0x7A.
+	'\uf061': '\u03b1', // α alpha
+	'\uf062': '\u03b2', // β beta
+	'\uf063': '\u03c7', // χ chi
+	'\uf064': '\u03b4', // δ delta
+	'\uf065': '\u03b5', // ε epsilon
+	'\uf066': '\u03c6', // φ phi
+	'\uf067': '\u03b3', // γ gamma
+	'\uf068': '\u03b7', // η eta
+	'\uf069': '\u03b9', // ι iota
+	'\uf06a': '\u03d5', // ϕ phi symbol
+	'\uf06b': '\u03ba', // κ kappa
+	'\uf06c': '\u03bb', // λ lambda
+	'\uf06d': '\u03bc', // μ mu
+	'\uf06e': '\u03bd', // ν nu
+	'\uf06f': '\u03bf', // ο omicron
+	'\uf070': '\u03c0', // π pi
+	'\uf071': '\u03b8', // θ theta
+	'\uf072': '\u03c1', // ρ rho
+	'\uf073': '\u03c3', // σ sigma
+	'\uf074': '\u03c4', // τ tau
+	'\uf075': '\u03c5', // υ upsilon
+	'\uf076': '\u03d6', // ϖ pi symbol
+	'\uf077': '\u03c9', // ω omega
+	'\uf078': '\u03be', // ξ xi
+	'\uf079': '\u03c8', // ψ psi
+	'\uf07a': '\u03b6', // ζ zeta
+
+	// Symbols and operators.
+	'\uf0a1': '\u2022', // • bullet
+	'\uf0a3': '\u2264', // ≤ less-than or equal to
+	'\uf0a5': '\u221e', // ∞ infinity
+	'\uf0b1': '\u00b1', // ± plus-minus sign
+	'\uf0b3': '\u2265', // ≥ greater-than or equal to
+	'\uf0b4': '\u00d7', // × multiplication sign
+	'\uf0b9': '\u2260', // ≠ not equal to
+	'\uf0d6': '\u221a', // √ square root
+	'\uf0e5': '\u2211', // ∑ n-ary summation
+}
+
+// mapSymbolPUA replaces the known Adobe Symbol Private Use Area code points
+// with their Unicode characters. Other code points pass through unchanged.
+func mapSymbolPUA(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool {
+		_, ok := symbolPUA[r]
+		return ok
+	}) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if mapped, ok := symbolPUA[r]; ok {
+			return mapped
+		}
+		return r
+	}, s)
+}
+
 // Text normalizes one block of text. It is idempotent.
 func Text(s string) string {
 	if s == "" {
@@ -261,6 +353,7 @@ func Text(s string) string {
 	}
 
 	s = cleanChars(s)
+	s = mapSymbolPUA(s)
 	s = collapseSpaces(s)
 	s = collapseSpacedCaps(s)
 

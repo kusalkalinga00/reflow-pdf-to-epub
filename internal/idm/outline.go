@@ -28,10 +28,18 @@ func IsSectionNumber(s string) bool {
 	return bareSectionNumber.MatchString(strings.TrimSpace(s))
 }
 
-// NormalizeTitle lowercases, applies NFC and collapses whitespace runs to one
-// space, trimmed.
+// NormalizeTitle lowercases, applies NFC, folds the Unicode dashes (em dash,
+// en dash, minus sign, hyphen and non-breaking hyphen) to a space and
+// collapses whitespace runs to one space, trimmed.
 func NormalizeTitle(s string) string {
 	s = strings.ToLower(norm.NFC.String(s))
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u2014', '\u2013', '\u2212', '\u2010', '\u2011':
+			return ' '
+		}
+		return r
+	}, s)
 	return strings.Join(strings.Fields(s), " ")
 }
 

@@ -11,6 +11,12 @@ func TestNormalizeTitle(t *testing.T) {
 		{name: "lowercases and trims", in: "  Tokenizing   Text\t", want: "tokenizing text"},
 		{name: "collapses inner whitespace", in: "Tokenizing\n  text", want: "tokenizing text"},
 		{name: "applies NFC", in: "Cafe\u0301", want: "caf\u00e9"},
+		{name: "folds an em dash to a space", in: "part A\u2014Synthetic wrapped title", want: "part a synthetic wrapped title"},
+		{name: "folds an en dash to a space", in: "part B\u2013Synthetic reference list", want: "part b synthetic reference list"},
+		{name: "folds a minus sign to a space", in: "A\u2212B", want: "a b"},
+		{name: "folds a hyphen to a space", in: "A\u2010B", want: "a b"},
+		{name: "folds a non-breaking hyphen to a space", in: "A\u2011B", want: "a b"},
+		{name: "keeps an ASCII hyphen", in: "A-B", want: "a-b"},
 	}
 
 	for _, tt := range tests {
@@ -73,6 +79,13 @@ func TestTitleMatches(t *testing.T) {
 		{name: "numbered text with inner and trailing whitespace", text: "2.2 Tokenizing\ttext  ", title: "   tokenizing text", want: true},
 		{name: "numbered title", text: "Tokenizing text", title: "2.2 Tokenizing text", want: true},
 		{name: "appendix title", text: "Understanding tensors", title: "A.2 Understanding tensors", want: true},
+		{name: "em dash title folded", text: "part A Synthetic wrapped title", title: "part A\u2014Synthetic wrapped title", want: true},
+		{name: "em dash title folded on text side", text: "part A\u2014Synthetic wrapped title", title: "part A Synthetic wrapped title", want: true},
+		{name: "en dash title folded", text: "part B Synthetic reference list", title: "part B\u2013Synthetic reference list", want: true},
+		{name: "minus sign title folded", text: "Section 9 Summary", title: "Section 9\u2212Summary", want: true},
+		{name: "dash folding keeps words apart", text: "one.two", title: "one two", want: false},
+		{name: "different labels with dashes do not match", text: "part A Synthetic wrapped title", title: "part B\u2014Synthetic wrapped title", want: false},
+		{name: "ASCII hyphen is preserved and does not match a space", text: "part A Synthetic title", title: "part A-Synthetic title", want: false},
 		{name: "year matches year", text: "1984", title: "1984", want: true},
 		{name: "year does not match another year", text: "1984", title: "1985", want: false},
 		{name: "digit prefix is preserved", text: "3D Printing", title: "3D printing", want: true},

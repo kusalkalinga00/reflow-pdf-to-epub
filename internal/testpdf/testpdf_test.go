@@ -2,6 +2,7 @@ package testpdf_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"image"
@@ -20,6 +21,8 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/klippa-app/go-pdfium/single_threaded"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/extract"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
 )
 
@@ -86,6 +89,21 @@ func pageText(t *testing.T, instance pdfium.Pdfium, doc references.FPDF_DOCUMENT
 		text.WriteString(c.Text)
 	}
 	return text.String()
+}
+
+func extractDocument(t *testing.T, data []byte) idm.Document {
+	t.Helper()
+
+	extractor, err := extract.NewPDFium(extract.Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	t.Cleanup(func() { _ = extractor.Close() })
+	doc, err := extractor.Extract(context.Background(), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	return doc
 }
 
 func roundedRectPath(x, y, w, h, r float64) testpdf.Path {
@@ -1184,6 +1202,118 @@ func TestWithFormImageWrapsImageInFormXObject(t *testing.T) {
 			approx(t, "form top", float64(bounds.Top), tc.bounds[3], 0.5)
 		})
 	}
+}
+
+func TestWithLinksAnnotatesPages(t *testing.T) {
+	pdf := testpdf.Build(2,
+		testpdf.WithPages(
+			[]testpdf.Line{
+				{Text: "Go to chapter two", Size: 12, X: 72, Y: 700},
+				{Text: "Visit example", Size: 12, X: 72, Y: 670},
+			},
+			[]testpdf.Line{
+				{Text: "Target page", Size: 12, X: 72, Y: 700},
+			},
+		),
+		testpdf.WithLinks(
+			testpdf.Link{Page: 1, X0: 60, Y0: 690, X1: 260, Y1: 720, TargetPage: 2, TargetY: 650},
+			testpdf.Link{Page: 1, X0: 60, Y0: 660, X1: 260, Y1: 690, URI: "https://example.com/read"},
+		),
+	)
+
+	for _, want := range []string{
+		"/Subtype /Link",
+		"/Border [0 0 0]",
+		"/Dest [7 0 R /XYZ 0 650 0]",
+		"/A << /S /URI /URI (https://example.com/read) >>",
+	} {
+		if !bytes.Contains(pdf, []byte(want)) {
+			t.Errorf("PDF is missing %q", want)
+		}
+	}
+
+	doc := extractDocument(t, pdf)
+	got := make(map[string]string)
+	for _, b := range doc.Blocks {
+		for _, s := range b.Spans {
+			if s.Href != "" {
+				got[s.Href] += s.Text
+			}
+		}
+	}
+	want := map[string]string{
+		"#page-2":                  "Go to chapter two",
+		"https://example.com/read": "Visit example",
+	}
+	for href, text := range want {
+		if got[href] != text {
+			t.Errorf("span with href %q = %q, want %q (all spans: %+v)", href, got[href], text, got)
+		}
+	}
+}
+
+func TestWithLinksEscapesURIAndIgnoresInvalid(t *testing.T) {
+	base := testpdf.Build(1, testpdf.WithPages(nil))
+	withIgnored := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithLinks(
+			testpdf.Link{Page: 0, TargetPage: 1, URI: "https://ignored.example"},
+			testpdf.Link{Page: 2, TargetPage: 1, URI: "https://ignored.example"},
+			testpdf.Link{Page: 1, TargetPage: 4, URI: "https://ignored.example"},
+		),
+	)
+	if !bytes.Equal(base, withIgnored) {
+		t.Error("invalid links changed the output PDF")
+	}
+
+	pdf := testpdf.Build(1,
+		testpdf.WithPages(nil),
+		testpdf.WithLinks(testpdf.Link{Page: 1, X0: 10, Y0: 20, X1: 30, Y1: 40, URI: `https://example.com/a(b)\c`}),
+	)
+	if !bytes.Contains(pdf, []byte(`/URI (https://example.com/a\(b\)\\c)`)) {
+		t.Error("URI is not escaped inside the PDF string")
+	}
+	doc := extractDocument(t, pdf)
+	if len(doc.Links) != 1 || doc.Links[0].Href != `https://example.com/a(b)\c` {
+		t.Errorf("extracted links = %+v, want the original URI", doc.Links)
+	}
+}
+
+func TestBoldAndSymbolFonts(t *testing.T) {
+	t.Run("bold", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "Strong text", Size: 12, X: 72, Y: 700, Font: "bold"},
+		}))
+		if !bytes.Contains(pdf, []byte("/BaseFont /Helvetica-Bold")) {
+			t.Fatal("PDF is missing the Helvetica-Bold font")
+		}
+		instance, rawDoc := openPDF(t, pdf)
+		names := fontNames(structuredChars(t, instance, rawDoc, 0))
+		if !hasFont("Helvetica-Bold", names) {
+			t.Errorf("fonts = %v, want Helvetica-Bold", names)
+		}
+		doc := extractDocument(t, pdf)
+		if got := doc.Text(); !strings.Contains(got, "Strong text") {
+			t.Errorf("extracted text = %q, want it to contain the bold line", got)
+		}
+	})
+
+	t.Run("symbol", func(t *testing.T) {
+		pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+			{Text: "aw", Size: 12, X: 72, Y: 700, Font: "symbol"},
+		}))
+		if !bytes.Contains(pdf, []byte("/BaseFont /Symbol")) {
+			t.Fatal("PDF is missing the Symbol font")
+		}
+		instance, rawDoc := openPDF(t, pdf)
+		if got := pageText(t, instance, rawDoc, 0); got != "αω" {
+			t.Errorf("PDFium page text = %q, want %q", got, "αω")
+		}
+		doc := extractDocument(t, pdf)
+		if got := doc.Text(); !strings.Contains(got, "αω") {
+			t.Errorf("extracted text = %q, want it to contain %q", got, "αω")
+		}
+	})
 }
 
 // TestExistingOptionOutputBytesUnchanged pins the exact bytes of every

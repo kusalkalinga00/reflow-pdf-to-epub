@@ -1107,10 +1107,11 @@ func lineSpans(styled []styledPiece, links []idm.Link) []idm.Span {
 
 	for _, p := range styled {
 		href := hrefAt(p.box, links)
-		if open && (cur.Super != p.super || cur.Href != href || cur.Mono != p.mono) {
+		if open && (cur.Super != p.super || cur.Sub != p.sub || cur.Href != href || cur.Mono != p.mono) {
 			flush()
 		}
 		cur.Super = p.super
+		cur.Sub = p.sub
 		cur.Href = href
 		cur.Mono = p.mono
 		cur.Text += p.text
@@ -1119,7 +1120,7 @@ func lineSpans(styled []styledPiece, links []idm.Link) []idm.Span {
 	flush()
 
 	for _, span := range spans {
-		if span.Super || span.Href != "" || span.Mono {
+		if span.Super || span.Sub || span.Href != "" || span.Mono {
 			return spans
 		}
 	}
@@ -1134,7 +1135,7 @@ func onlyMonoSpans(spans []idm.Span) bool {
 		return false
 	}
 	for _, span := range spans {
-		if span.Super || span.Href != "" {
+		if span.Super || span.Sub || span.Href != "" {
 			return false
 		}
 	}

@@ -191,7 +191,7 @@ func TestGroupCode(t *testing.T) {
 				monoLine("second", 1, 72, 100, 0),
 				monoLine("third", 1, 72, 110, 0),
 			},
-			want: []codeWant{{idm.KindCode, "first\nsecond\nthird"}},
+			want: []codeWant{{idm.KindCode, "third\nfirst\nsecond"}},
 		},
 		{
 			name:  "two lines with one large gap stay one block",
@@ -360,5 +360,36 @@ func TestGroupCodeLeavesNonMonoUntouched(t *testing.T) {
 	}
 	if !reflect.DeepEqual(out.Blocks[1], before) {
 		t.Errorf("non-mono block changed: got %+v, want %+v", out.Blocks[1], before)
+	}
+}
+
+func TestGroupCodeKeepsSourceOrderForStaggeredDiagramLabels(t *testing.T) {
+	// A two-column flow diagram set in a monospaced font: the right column's
+	// labels sit between the left column's rows, overlapping them vertically.
+	// A top-down sort would interleave the columns; source order keeps each
+	// column together.
+	blocks := []idm.Block{
+		monoLine("Draft one", 1, 72, 116, 6),
+		monoLine("Review", 1, 72, 104, 6),
+		monoLine("File", 1, 72, 92, 6),
+		monoLine("Hub", 1, 225, 109, 6),
+		monoLine("keeps it", 1, 225, 97, 6),
+	}
+	out := GroupCode(document(1, blocks...))
+	var code []idm.Block
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindCode {
+			code = append(code, b)
+		}
+	}
+	if len(code) != 1 {
+		t.Fatalf("got %d code blocks, want 1", len(code))
+	}
+	var got []string
+	for _, l := range strings.Split(code[0].Text, "\n") {
+		got = append(got, strings.TrimSpace(l))
+	}
+	if want := "Draft one|Review|File|Hub|keeps it"; strings.Join(got, "|") != want {
+		t.Errorf("line order = %q, want %q", strings.Join(got, "|"), want)
 	}
 }

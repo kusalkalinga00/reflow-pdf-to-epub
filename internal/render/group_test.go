@@ -270,3 +270,355 @@ func TestWrappedHeadingMergesOnAPageOfSmallerText(t *testing.T) {
 		t.Fatalf("heading paragraphs = %+v", paras)
 	}
 }
+
+func sizedLine(text string, page int, y0, y1, fontSize, emSize float64, x0, x1 float64) idm.Block {
+	return idm.Block{
+		Kind: idm.KindParagraph, Text: text, Page: page,
+		BBox:     idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
+		FontSize: fontSize, EmSize: emSize,
+	}
+}
+
+func TestGroupParagraphsUsesFontSizeNotEmSizeForStackedLines(t *testing.T) {
+	// A paragraph line with inline code can have a lower median EmSize while
+	// its ink-height FontSize still matches the following line. Stacked-line
+	// equality is the original FontSize test, so they stay one paragraph.
+	paras := GroupParagraphs([]idm.Block{
+		sizedLine("the amber lantern glowed beside the inline code line", 1, 700, 710, 7.1, 8.46, 72, 460),
+		sizedLine("while the small boat drifted past the marker.", 1, 688, 698, 7.15, 9.96, 72, 460),
+	})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if want := "the amber lantern glowed beside the inline code line while the small boat drifted past the marker."; paras[0].Text != want {
+		t.Errorf("text = %q, want %q", paras[0].Text, want)
+	}
+
+	// Equal EmSize does not override a FontSize change of more than 15%: the
+	// original role guard is kept.
+	paras = GroupParagraphs([]idm.Block{
+		sizedLine("A line set in a normal body size.", 1, 700, 710, 7.1, 10, 72, 300),
+		sizedLine("A line set in a larger role size.", 1, 688, 698, 8.5, 10, 72, 300),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("font size change merged because EmSize matched: %v", texts(paras))
+	}
+}
+
+func TestGroupParagraphsSplitsIndentedNewParagraph(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		sizedLine("The harbor glows under a pale moon.", 1, 700, 710, 10, 10, 72, 300),
+		sizedLine("A new paragraph starts on an indented line.", 1, 688, 698, 10, 10, 90, 300),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("indented new paragraph was not split: %v", texts(paras))
+	}
+	if paras[0].Text != "The harbor glows under a pale moon." || paras[1].Text != "A new paragraph starts on an indented line." {
+		t.Errorf("paragraph texts changed: %v", texts(paras))
+	}
+}
+
+func TestGroupParagraphsJoinsSameBaselineMathFragment(t *testing.T) {
+	prev := sizedLine("the slow river bends past marker m", 1, 186, 196, 7.5, 10, 96, 300)
+	prev.Spans = []idm.Span{{Text: "the slow river bends past marker "}, {Text: "m", Italic: true}}
+	next := sizedLine("(7) marks the turning point on the map", 1, 186, 196, 8.5, 10, 301, 460)
+	next.Spans = []idm.Span{{Text: "(7)", Sub: true}, {Text: " marks the turning point on the map"}}
+
+	paras := GroupParagraphs([]idm.Block{prev, next})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if want := "the slow river bends past marker m(7) marks the turning point on the map"; paras[0].Text != want {
+		t.Errorf("text = %q, want %q", paras[0].Text, want)
+	}
+	if spanText(paras[0].Spans) != paras[0].Text {
+		t.Fatalf("spans %+v do not describe %q", paras[0].Spans, paras[0].Text)
+	}
+	foundSub := false
+	for _, s := range paras[0].Spans {
+		if s.Text == "(7)" && s.Sub {
+			foundSub = true
+		}
+		if s.Sub && s.Super {
+			t.Errorf("span %+v is both sub and super", s)
+		}
+	}
+	if !foundSub {
+		t.Errorf("merged spans lost the subscript run: %+v", paras[0].Spans)
+	}
+}
+
+func TestGroupParagraphsSameBaselineJoinGuards(t *testing.T) {
+	base := sizedLine("marker m", 1, 186, 196, 7.5, 10, 96, 300)
+	tail := func() idm.Block {
+		return sizedLine("(7) marks the turning point on the map", 1, 186, 196, 8.5, 10, 301, 460)
+	}
+
+	t.Run("no join across columns", func(t *testing.T) {
+		next := tail()
+		next.Column = 1
+		if paras := GroupParagraphs([]idm.Block{base, next}); len(paras) != 2 {
+			t.Fatalf("cross-column paragraphs merged: %v", texts(paras))
+		}
+	})
+
+	t.Run("no join across aside IDs", func(t *testing.T) {
+		prev := base
+		prev.Aside = &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "body"}
+		next := tail()
+		next.Aside = &idm.Aside{ID: "aside-2", Kind: "note", Title: "NOTE", Role: "body"}
+		if paras := GroupParagraphs([]idm.Block{prev, next}); len(paras) != 2 {
+			t.Fatalf("paragraphs from different asides merged: %v", texts(paras))
+		}
+	})
+
+	t.Run("same aside ID merges", func(t *testing.T) {
+		prev := base
+		prev.Aside = &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "body"}
+		next := tail()
+		next.Aside = &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "body"}
+		if paras := GroupParagraphs([]idm.Block{prev, next}); len(paras) != 1 {
+			t.Fatalf("same-aside fragments did not merge: %v", texts(paras))
+		}
+	})
+
+	t.Run("wide gap does not join", func(t *testing.T) {
+		next := tail()
+		next.BBox.X0, next.BBox.X1 = 340, 500
+		if paras := GroupParagraphs([]idm.Block{base, next}); len(paras) != 2 {
+			t.Fatalf("far-apart same-baseline blocks merged: %v", texts(paras))
+		}
+	})
+
+	t.Run("different baseline bands do not join", func(t *testing.T) {
+		next := tail()
+		// Bottom differs by 5pt (> 0.25*10) and the ink boxes overlap only
+		// half their height, so this is not one visual line.
+		next.BBox = idm.Rect{X0: 301, Y0: 191, X1: 460, Y1: 201}
+		if paras := GroupParagraphs([]idm.Block{base, next}); len(paras) != 2 {
+			t.Fatalf("different baseline blocks merged: %v", texts(paras))
+		}
+	})
+
+	t.Run("drop cap size ratio does not join", func(t *testing.T) {
+		prev := base
+		prev.FontSize = 32
+		prev.Text = "P"
+		next := tail()
+		next.FontSize = 10
+		next.Text = "ale moonlight crossed the quiet harbor."
+		if paras := GroupParagraphs([]idm.Block{prev, next}); len(paras) != 2 {
+			t.Fatalf("drop cap joined onto its sentence: %v", texts(paras))
+		}
+	})
+
+	nonParagraph := []struct {
+		name  string
+		block func() idm.Block
+	}{
+		{"table", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindTable
+			b.Table = &idm.TableGrid{Cells: [][]string{{"a", "b"}}}
+			return b
+		}},
+		{"code", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindCode
+			b.Mono = true
+			return b
+		}},
+		{"toc", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindTOCEntry
+			b.TOC = &idm.TOCEntry{Depth: 0, Title: b.Text}
+			return b
+		}},
+		{"index", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindIndexEntry
+			b.Index = &idm.IndexEntry{Depth: 0}
+			return b
+		}},
+		{"equation", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindEquation
+			b.Image = &idm.Image{Data: []byte("img"), MediaType: "image/png"}
+			return b
+		}},
+		{"figure", func() idm.Block {
+			b := tail()
+			b.Kind = idm.KindFigure
+			b.Image = &idm.Image{Data: []byte("img"), MediaType: "image/png"}
+			return b
+		}},
+	}
+	for _, tc := range nonParagraph {
+		t.Run("no join into "+tc.name, func(t *testing.T) {
+			paras := GroupParagraphs([]idm.Block{base, tc.block()})
+			if len(paras) != 2 {
+				t.Fatalf("paragraph merged into %s: %+v", tc.name, paras)
+			}
+			if paras[0].Text != base.Text {
+				t.Errorf("first paragraph changed: %q", paras[0].Text)
+			}
+			if paras[1].Kind == idm.KindParagraph && tc.name != "code" {
+				t.Errorf("second block kind = %q, want %s kept separate", paras[1].Kind, tc.name)
+			}
+		})
+	}
+}
+
+func TestMergeSpansKeepsSubAndSuper(t *testing.T) {
+	// Stacked-line merge: the seam gains a space, the Sub and Super flags on
+	// the second line's runs survive.
+	first := line("alpha", 1, 700, 710, 10)
+	first.Spans = []idm.Span{{Text: "alpha"}}
+	second := line("21", 1, 688, 698, 10)
+	second.Spans = []idm.Span{{Text: "2", Sub: true}, {Text: "1", Super: true}}
+
+	paras := GroupParagraphs([]idm.Block{first, second})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if spanText(paras[0].Spans) != paras[0].Text {
+		t.Fatalf("spans %+v do not describe %q", paras[0].Spans, paras[0].Text)
+	}
+	var sawSub, sawSuper bool
+	for _, s := range paras[0].Spans {
+		if s.Text == "2" && s.Sub && !s.Super {
+			sawSub = true
+		}
+		if s.Text == "1" && s.Super && !s.Sub {
+			sawSuper = true
+		}
+	}
+	if !sawSub || !sawSuper {
+		t.Errorf("merged spans = %+v, want Sub and Super runs kept", paras[0].Spans)
+	}
+}
+
+func TestGroupParagraphsSameBaselineWideGapKeepsSeparator(t *testing.T) {
+	// The previous paragraph's union box is wide because its first line was
+	// wide, while its last line is short. A non-touching block on the same
+	// baseline as that last line falls through to the stacked-line rules (as
+	// the baseline did); when it merges, the seam must still get a space
+	// rather than being treated as a touching same-baseline fragment.
+	wideFirst := sizedLine("the harbor lights glowed across the wide bay", 1, 700, 710, 10, 0, 72, 600)
+	shortLast := sizedLine("the small boat", 1, 688, 698, 10, 0, 72, 200)
+	towardRight := sizedLine("drifted past the marker.", 1, 688, 698, 10, 0, 210, 420)
+
+	paras := GroupParagraphs([]idm.Block{wideFirst, shortLast, towardRight})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if want := "the harbor lights glowed across the wide bay the small boat drifted past the marker."; paras[0].Text != want {
+		t.Errorf("text = %q, want %q (missing separator at wide-gap seam)", paras[0].Text, want)
+	}
+}
+
+func TestGroupParagraphsIndentSkipsListItemsAndMarginNotes(t *testing.T) {
+	prose := func(text string, x0, x1 float64) idm.Block {
+		return sizedLine(text, 1, 700, 710, 10, 10, x0, x1)
+	}
+	nextLine := func(text string, x0, x1 float64) idm.Block {
+		return sizedLine(text, 1, 688, 698, 10, 10, x0, x1)
+	}
+
+	t.Run("next line starts a list marker", func(t *testing.T) {
+		for _, marker := range []string{"• bullet item starts here", "– nested bullet item", "— dash item", "→ arrow item", "● dot item", "1. numbered item", "2) parenthesised number"} {
+			paras := GroupParagraphs([]idm.Block{
+				prose("A lead-in line closes with a colon:", 72, 300),
+				nextLine(marker, 90, 300),
+			})
+			if len(paras) != 1 {
+				t.Errorf("marker %q caused an indent split: %v", marker, texts(paras))
+			}
+		}
+	})
+
+	t.Run("previous paragraph is a list item or hanging continuation", func(t *testing.T) {
+		paras := GroupParagraphs([]idm.Block{
+			prose("• To begin, the lanterns are hung along the pier.", 72, 300),
+			nextLine("Later, each lantern is lit by hand at dusk.", 90, 320),
+		})
+		if len(paras) != 1 {
+			t.Fatalf("bullet continuation was split: %v", texts(paras))
+		}
+	})
+
+	t.Run("far-right margin note is not a first-line indent", func(t *testing.T) {
+		// Next x0 is more than 3 line-heights right of the previous left edge.
+		paras := GroupParagraphs([]idm.Block{
+			prose("A prose line ends with a closed sentence.", 72, 300),
+			nextLine("A margin note sits far to the right.", 140, 320),
+		})
+		if len(paras) != 1 {
+			t.Fatalf("margin note was split as an indent: %v", texts(paras))
+		}
+	})
+
+	t.Run("centred display line is not a first-line indent", func(t *testing.T) {
+		// Same centre as the previous line, left edge shifted right and right
+		// edge pulled back: a centred/ragged quote line, not an indent.
+		prev := sizedLine("the harbor glimmers under pale moonlight!", 1, 700, 710, 10, 10, 300, 440)
+		next := sizedLine("every boat returns to shore safely", 1, 688, 698, 10, 10, 312, 428)
+		paras := GroupParagraphs([]idm.Block{prev, next})
+		if len(paras) != 1 {
+			t.Fatalf("centred line was split as an indent: %v", texts(paras))
+		}
+	})
+}
+
+func TestGroupParagraphsKeepsDashAttributionSeparateFromQuote(t *testing.T) {
+	quote := sizedLine("The harbor glows after midnight! The boats are safely home.”", 1, 700, 710, 9.2, 0, 72, 460)
+	attribution := sizedLine("—A. Writer, author of many books", 1, 688, 698, 8.1, 0, 72, 300)
+	paras := GroupParagraphs([]idm.Block{quote, attribution})
+	if len(paras) != 2 {
+		t.Fatalf("attribution merged into its quote: %v", texts(paras))
+	}
+	if paras[0].Text != quote.Text || paras[1].Text != attribution.Text {
+		t.Errorf("paragraph texts changed: %v", texts(paras))
+	}
+}
+
+func TestGroupParagraphsAscenderlessLineMergesByEqualEmSize(t *testing.T) {
+	normal := sizedLine("the harbor glides past the", 1, 700, 710, 7.15, 10, 72, 300)
+	ascenderless := sizedLine("moor.", 1, 688, 698, 5.72, 10, 72, 300)
+	paras := GroupParagraphs([]idm.Block{normal, ascenderless})
+	if len(paras) != 1 {
+		t.Fatalf("ascenderless wrapped line did not merge: %v", texts(paras))
+	}
+	if want := "the harbor glides past the moor."; paras[0].Text != want {
+		t.Errorf("text = %q, want %q", paras[0].Text, want)
+	}
+
+	// Different EmSize, monospace, or a list-marker line must not use this fallback.
+	wrongEm := ascenderless
+	wrongEm.EmSize = 9
+	if got := GroupParagraphs([]idm.Block{normal, wrongEm}); len(got) != 2 {
+		t.Errorf("different EmSize merged: %v", texts(got))
+	}
+	monoNext := ascenderless
+	monoNext.Mono = true
+	if got := GroupParagraphs([]idm.Block{normal, monoNext}); len(got) != 2 {
+		t.Errorf("mono block merged through prose fallback: %v", texts(got))
+	}
+	leadIn := sizedLine("A list lead-in line:", 1, 700, 710, 7.15, 10, 72, 300)
+	bulletLow := sizedLine("• short marks", 1, 688, 698, 5.72, 10, 90, 300)
+	if got := GroupParagraphs([]idm.Block{leadIn, bulletLow}); len(got) != 2 {
+		t.Errorf("bullet line merged through ascenderless fallback: %v", texts(got))
+	}
+}
+
+func TestGroupParagraphsKeepsFullIndentUnderShortCentredLine(t *testing.T) {
+	// A short closing line and an indented next line can share a midpoint by
+	// chance. A shift of two line heights is a first-line indent, not a
+	// centred display line.
+	prev := sizedLine("(The harbor log keeps the rest of the details.)", 1, 700, 710, 10, 10, 100, 480)
+	next := sizedLine("First, the crew counts every boat at the pier.", 1, 688, 698, 10, 10, 121, 459)
+	paras := GroupParagraphs([]idm.Block{prev, next})
+	if len(paras) != 2 {
+		t.Fatalf("indented paragraph merged as a centred line: %v", texts(paras))
+	}
+}

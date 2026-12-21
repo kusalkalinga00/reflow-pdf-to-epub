@@ -17,10 +17,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/asides"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/epub"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/equations"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/extract"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/figures"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/index"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ingest"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/layout"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
@@ -28,6 +31,7 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/render"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/score"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/tables"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/toc"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
@@ -166,22 +170,22 @@ func (c *Converter) Run(ctx context.Context, src io.ReaderAt, size int64, doc Do
 
 	report(Progress{Stage: "laying out"})
 	document = normalize.Apply(document)
-	regions := figures.Detect(document)
-	reqs, slots := requestsFor(regions)
+	figRegions := figures.Detect(document)
+	eqRegions := equations.Detect(document, figRegions)
+	reqs, slots := batchRequests(figRegions, eqRegions)
 	rendered, err := c.extractor.RenderRegions(ctx, src, size, password, reqs)
 	if err != nil {
 		return Result{}, err
 	}
-	images := make([]*idm.Image, len(regions))
-	for k, i := range slots {
-		if k < len(rendered) && i >= 0 && i < len(images) {
-			images[i] = rendered[k]
-		}
-	}
-	document = figures.Apply(document, regions, images)
+	figImages, eqImages := splitImages(rendered, figRegions, eqRegions, slots)
+	document = figures.Apply(document, figRegions, figImages)
+	document = equations.Apply(document, eqRegions, eqImages)
 	document = layout.Apply(document)
 	document = layout.GroupCode(document)
 	document = c.applyTables(document)
+	document = asides.Mark(document)
+	document = toc.Mark(document)
+	document = index.Mark(document)
 
 	paras := render.BuildParagraphs(document)
 	text := render.ParagraphText(paras)
@@ -395,10 +399,11 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 	wordsByPage := make(map[int][]idm.Word, len(doc.Pages))
 
 	for _, b := range doc.Blocks {
-		if b.Kind == idm.KindCode || b.Kind == idm.KindFigure {
-			// Code is verbatim and a figure is already finished content: their
-			// words belong to neither a table grid nor the text flow, even
-			// when a rule happens to run beside or across them.
+		if tableExcludedKind(b.Kind) {
+			// Code is verbatim, a figure is finished content, and equations,
+			// contents and index entries are structure: their words belong to
+			// neither a table grid nor the text flow, even when a rule happens
+			// to run beside or across them.
 			continue
 		}
 		wordsByPage[b.Page] = append(wordsByPage[b.Page], b.Words...)
@@ -429,7 +434,7 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 
 	var blocks []idm.Block
 	for _, b := range doc.Blocks {
-		if b.Kind.IsFurniture() || b.Kind == idm.KindCode || b.Kind == idm.KindFigure {
+		if b.Kind.IsFurniture() || tableExcludedKind(b.Kind) {
 			blocks = append(blocks, b)
 			continue
 		}
@@ -456,6 +461,16 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 	return doc.WithBlocks(blocks)
 }
 
+// tableExcludedKind reports whether blocks of kind keep their own content and
+// words out of recovered tables.
+func tableExcludedKind(kind idm.Kind) bool {
+	switch kind {
+	case idm.KindCode, idm.KindFigure, idm.KindEquation, idm.KindTOCEntry, idm.KindIndexEntry:
+		return true
+	}
+	return false
+}
+
 // requestsFor turns figure regions into RenderRegions requests. Pass-through
 // regions reuse an extracted image as-is and need no render; slots[k] is the
 // region index that request k fills, so rendered results can be expanded back
@@ -475,6 +490,38 @@ func requestsFor(regions []figures.Region) ([]extract.RegionRequest, []int) {
 		slots = append(slots, i)
 	}
 	return reqs, slots
+}
+
+// batchRequests builds the single RenderRegions batch: figure requests first,
+// followed by equation requests. slots[k] is the figure region index that
+// rendered result k fills; equation results follow the figure results in
+// region order.
+func batchRequests(figRegions []figures.Region, eqRegions []equations.Region) ([]extract.RegionRequest, []int) {
+	figReqs, slots := requestsFor(figRegions)
+	reqs := make([]extract.RegionRequest, 0, len(figReqs)+len(eqRegions))
+	reqs = append(reqs, figReqs...)
+	reqs = append(reqs, equations.Requests(eqRegions)...)
+	return reqs, slots
+}
+
+// splitImages expands one combined RenderRegions result back into one image
+// slot per figure region and one per equation region, with nil for a failed
+// or missing render.
+func splitImages(rendered []*idm.Image, figRegions []figures.Region, eqRegions []equations.Region, slots []int) (figImages, eqImages []*idm.Image) {
+	figImages = make([]*idm.Image, len(figRegions))
+	for k, i := range slots {
+		if k < len(rendered) && i >= 0 && i < len(figImages) {
+			figImages[i] = rendered[k]
+		}
+	}
+	eqImages = make([]*idm.Image, len(eqRegions))
+	offset := len(slots)
+	for k := range eqRegions {
+		if offset+k < len(rendered) {
+			eqImages[k] = rendered[offset+k]
+		}
+	}
+	return figImages, eqImages
 }
 
 // tableAt returns the recovered table containing this block, if any. A table

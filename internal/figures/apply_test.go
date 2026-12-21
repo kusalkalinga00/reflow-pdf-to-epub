@@ -426,3 +426,168 @@ func TestApplyTruncatesLabelAlt(t *testing.T) {
 	}
 	assertValid(t, out)
 }
+
+func captionBlock(text string, spans []idm.Span) idm.Block {
+	b := textBlock(text, 0)
+	b.Spans = spans
+	return b
+}
+
+func TestApplyKeepsCaptionSpansWithHyphenJoin(t *testing.T) {
+	doc := applyTestDoc(
+		textBlock("The lantern-glow festival lit the quiet harbor.", 0), // 0: hyphen evidence
+		captionBlock("Figure 1. The lantern-", []idm.Span{
+			{Text: "Figure 1. The "},
+			{Text: "lantern-", Italic: true},
+		}), // 1
+		captionBlock("glow model.", []idm.Span{
+			{Text: "glow", Bold: true, Sub: true},
+			{Text: " model."},
+		}), // 2
+		textBlock("A label", 0), // 3
+	)
+	region := Region{
+		Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 400, Y1: 200},
+		Caption: []int{1, 2}, Labels: []int{3}, PassThrough: -1,
+	}
+	out := Apply(doc, []Region{region}, []*idm.Image{testImage("image/png", "fig")})
+	assertValid(t, out)
+
+	if len(out.Blocks) != 2 {
+		t.Fatalf("blocks = %d, want evidence + figure: %+v", len(out.Blocks), out.Blocks)
+	}
+	fig := out.Blocks[1]
+	if fig.Kind != idm.KindFigure {
+		t.Fatalf("block 1 = %+v, want figure", fig)
+	}
+	if want := "Figure 1. The lantern-glow model."; fig.Text != want {
+		t.Errorf("Text = %q, want %q", fig.Text, want)
+	}
+	wantSpans := []idm.Span{
+		{Text: "Figure 1. The "},
+		{Text: "lantern-", Italic: true},
+		{Text: "glow", Bold: true, Sub: true},
+		{Text: " model."},
+	}
+	if len(fig.Spans) != len(wantSpans) {
+		t.Fatalf("Spans = %+v, want %+v", fig.Spans, wantSpans)
+	}
+	for i := range wantSpans {
+		if fig.Spans[i] != wantSpans[i] {
+			t.Errorf("Spans[%d] = %+v, want %+v", i, fig.Spans[i], wantSpans[i])
+		}
+	}
+}
+
+func TestApplyKeepsCaptionSpansAppendingJoinSpaceToPreviousSpan(t *testing.T) {
+	doc := applyTestDoc(
+		captionBlock("Figure 1. A caption", []idm.Span{
+			{Text: "Figure 1. "},
+			{Text: "A caption", Italic: true},
+		}), // 0
+		captionBlock("wrapped here.", []idm.Span{
+			{Text: "wrapped", Super: true},
+			{Text: " here."},
+		}), // 1
+		textBlock("A label", 0), // 2
+	)
+	region := Region{
+		Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 400, Y1: 200},
+		Caption: []int{0, 1}, Labels: []int{2}, PassThrough: -1,
+	}
+	out := Apply(doc, []Region{region}, []*idm.Image{testImage("image/png", "fig")})
+	assertValid(t, out)
+	if len(out.Blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1: %+v", len(out.Blocks), out.Blocks)
+	}
+	fig := out.Blocks[0]
+	if want := "Figure 1. A caption wrapped here."; fig.Text != want {
+		t.Fatalf("Text = %q, want %q", fig.Text, want)
+	}
+	if len(fig.Spans) != 4 {
+		t.Fatalf("Spans = %+v, want 4 runs", fig.Spans)
+	}
+	if fig.Spans[1].Text != "A caption " {
+		t.Errorf("previous line's last span = %q, want join space appended", fig.Spans[1].Text)
+	}
+	if !fig.Spans[2].Super {
+		t.Errorf("joined span lost Super: %+v", fig.Spans[2])
+	}
+}
+
+func TestApplyCaptionSpansDehyphenatesAndDropsOnMismatch(t *testing.T) {
+	t.Run("removed hyphen is trimmed from previous last span", func(t *testing.T) {
+		doc := applyTestDoc(
+			captionBlock("Figure 1. The lantern-", []idm.Span{
+				{Text: "Figure 1. The "},
+				{Text: "lantern-", Italic: true},
+			}),
+			captionBlock("glow model.", []idm.Span{
+				{Text: "glow model."},
+			}),
+			textBlock("A label", 0),
+		)
+		region := Region{
+			Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 400, Y1: 200},
+			Caption: []int{0, 1}, Labels: []int{2}, PassThrough: -1,
+		}
+		out := Apply(doc, []Region{region}, []*idm.Image{testImage("image/png", "fig")})
+		assertValid(t, out)
+		fig := out.Blocks[0]
+		if want := "Figure 1. The lanternglow model."; fig.Text != want {
+			t.Fatalf("Text = %q, want %q", fig.Text, want)
+		}
+		if len(fig.Spans) != 3 || fig.Spans[1].Text != "lantern" || !fig.Spans[1].Italic {
+			t.Errorf("Spans = %+v, want hyphen trimmed from italic run", fig.Spans)
+		}
+	})
+
+	t.Run("inconsistent caption spans are dropped", func(t *testing.T) {
+		doc := applyTestDoc(
+			captionBlock("Figure 1. Broken", []idm.Span{{Text: "Figure 1. "}}),
+			textBlock("A label", 0),
+		)
+		region := Region{
+			Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 400, Y1: 200},
+			Caption: []int{0}, Labels: []int{1}, PassThrough: -1,
+		}
+		out := Apply(doc, []Region{region}, []*idm.Image{testImage("image/png", "fig")})
+		if len(out.Blocks) != 1 {
+			t.Fatalf("blocks = %d, want 1", len(out.Blocks))
+		}
+		if out.Blocks[0].Text != "Figure 1. Broken" {
+			t.Errorf("Text = %q, want plain caption text", out.Blocks[0].Text)
+		}
+		if out.Blocks[0].Spans != nil {
+			t.Errorf("Spans = %+v, want nil on mismatch", out.Blocks[0].Spans)
+		}
+		assertValid(t, out)
+	})
+
+	t.Run("pass-through keeps caption spans", func(t *testing.T) {
+		doc := applyTestDoc(
+			textBlock("prose", 0),
+			captionBlock("Figure 1. Caption", []idm.Span{{Text: "Figure 1. Caption", Bold: true}}),
+			imageBlock(testImage("image/png", "img"), 0, idm.Rect{X0: 10, Y0: 10, X1: 50, Y1: 50}),
+			textBlock("A label", 0),
+		)
+		region := Region{
+			Page: 1, BBox: idm.Rect{X0: 10, Y0: 10, X1: 400, Y1: 200},
+			Caption: []int{1}, Labels: []int{3}, Images: []int{2}, PassThrough: 2,
+		}
+		out := Apply(doc, []Region{region}, []*idm.Image{nil})
+		assertValid(t, out)
+		var fig *idm.Block
+		for i := range out.Blocks {
+			if out.Blocks[i].Kind == idm.KindFigure {
+				fig = &out.Blocks[i]
+			}
+		}
+		if fig == nil {
+			t.Fatalf("no figure in %+v", out.Blocks)
+		}
+		if len(fig.Spans) != 1 || fig.Spans[0].Text != "Figure 1. Caption" || !fig.Spans[0].Bold {
+			t.Errorf("pass-through caption spans = %+v, want bold caption", fig.Spans)
+		}
+	})
+}

@@ -848,3 +848,127 @@ func TestJoinLinesKeepsASeparatorDash(t *testing.T) {
 		t.Errorf("standalone dash = %q", got)
 	}
 }
+
+func TestTextMapsAdobeSymbolPUA(t *testing.T) {
+	tests := []struct{ pua, want string }{
+		// Uppercase Greek (Symbol 0x41..0x5A).
+		{"\uf041", "Α"}, {"\uf042", "Β"}, {"\uf043", "Χ"}, {"\uf044", "Δ"},
+		{"\uf045", "Ε"}, {"\uf046", "Φ"}, {"\uf047", "Γ"}, {"\uf048", "Η"},
+		{"\uf049", "Ι"}, {"\uf04a", "ϑ"}, {"\uf04b", "Κ"}, {"\uf04c", "Λ"},
+		{"\uf04d", "Μ"}, {"\uf04e", "Ν"}, {"\uf04f", "Ο"}, {"\uf050", "Π"},
+		{"\uf051", "Θ"}, {"\uf052", "Ρ"}, {"\uf053", "Σ"}, {"\uf054", "Τ"},
+		{"\uf055", "Υ"}, {"\uf056", "ς"}, {"\uf057", "Ω"}, {"\uf058", "Ξ"},
+		{"\uf059", "Ψ"}, {"\uf05a", "Ζ"},
+		// Lowercase Greek (Symbol 0x61..0x7A).
+		{"\uf061", "α"}, {"\uf062", "β"}, {"\uf063", "χ"}, {"\uf064", "δ"},
+		{"\uf065", "ε"}, {"\uf066", "φ"}, {"\uf067", "γ"}, {"\uf068", "η"},
+		{"\uf069", "ι"}, {"\uf06a", "ϕ"}, {"\uf06b", "κ"}, {"\uf06c", "λ"},
+		{"\uf06d", "μ"}, {"\uf06e", "ν"}, {"\uf06f", "ο"}, {"\uf070", "π"},
+		{"\uf071", "θ"}, {"\uf072", "ρ"}, {"\uf073", "σ"}, {"\uf074", "τ"},
+		{"\uf075", "υ"}, {"\uf076", "ϖ"}, {"\uf077", "ω"}, {"\uf078", "ξ"},
+		{"\uf079", "ψ"}, {"\uf07a", "ζ"},
+		// Symbols and operators.
+		{"\uf0a1", "•"}, {"\uf0a3", "≤"}, {"\uf0a5", "∞"}, {"\uf0b1", "±"},
+		{"\uf0b3", "≥"}, {"\uf0b4", "×"}, {"\uf0b9", "≠"}, {"\uf0d6", "√"},
+		{"\uf0e5", "∑"},
+	}
+
+	for _, tt := range tests {
+		if got := Text(tt.pua); got != tt.want {
+			t.Errorf("Text(%q) = %q, want %q", tt.pua, got, tt.want)
+		}
+		if got := Text(tt.want); got != tt.want {
+			t.Errorf("Text(%q) = %q, want idempotent", tt.want, got)
+		}
+	}
+}
+
+func TestTextLeavesOtherPUAAndTextAlone(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"\uf000\uf040\uf05b\uf060\uf07b\uf0ff", "\uf000\uf040\uf05b\uf060\uf07b\uf0ff"},
+		{"\ue000\ue123", "\ue000\ue123"},
+		{"plain ASCII 123", "plain ASCII 123"},
+		{"\uf07721 to \uf0772T; \uf06121 to \uf0612T", "ω21 to ω2T; α21 to α2T"},
+	}
+	for _, tt := range tests {
+		if got := Text(tt.in); got != tt.want {
+			t.Errorf("Text(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestApplyMapsSymbolPUAInTextAndSpans(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{{
+			Kind: idm.KindParagraph,
+			Text: "\uf06121 to \uf0772T and \uf0a1 bullets",
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+			Confidence: 1, FontSize: 12,
+			Spans: []idm.Span{
+				{Text: "\uf06121"},
+				{Text: " to "},
+				{Text: "\uf0772T", Italic: true},
+				{Text: " and "},
+				{Text: "\uf0a1", Bold: true},
+				{Text: " bullets"},
+			},
+		}},
+	}
+
+	out := Apply(doc)
+	if got, want := out.Blocks[0].Text, "α21 to ω2T and • bullets"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	if err := out.Validate(); err != nil {
+		t.Fatalf("normalized document is invalid: %v", err)
+	}
+	wantSpans := []idm.Span{
+		{Text: "α21"},
+		{Text: " to "},
+		{Text: "ω2T", Italic: true},
+		{Text: " and "},
+		{Text: "•", Bold: true},
+		{Text: " bullets"},
+	}
+	if !reflect.DeepEqual(out.Blocks[0].Spans, wantSpans) {
+		t.Errorf("spans = %+v, want %+v", out.Blocks[0].Spans, wantSpans)
+	}
+	if doc.Blocks[0].Text != "\uf06121 to \uf0772T and \uf0a1 bullets" {
+		t.Error("Apply modified the caller's document")
+	}
+}
+
+func TestApplyLeavesSymbolPUAInMonoTextAlone(t *testing.T) {
+	doc := idm.Document{
+		Meta: idm.Metadata{Title: "Test", Language: "en"},
+		Pages: []idm.Page{{
+			Number: 1, Width: 595, Height: 842,
+			Provenance: idm.ProvenanceDigital, TextCoverage: 0.4,
+		}},
+		Blocks: []idm.Block{
+			{
+				Kind: idm.KindParagraph, Mono: true, Text: "\uf06121",
+				Page: 1, BBox: idm.Rect{X0: 72, Y0: 600, X1: 500, Y1: 612},
+				Confidence: 1, FontSize: 12,
+			},
+			{
+				Kind: idm.KindCode, Mono: true, Text: "\uf077 == 1",
+				Page: 1, BBox: idm.Rect{X0: 72, Y0: 580, X1: 500, Y1: 592},
+				Confidence: 1, FontSize: 12,
+			},
+		},
+	}
+
+	out := Apply(doc)
+	if got, want := out.Blocks[0].Text, "\uf06121"; got != want {
+		t.Errorf("mono paragraph text = %q, want %q", got, want)
+	}
+	if got, want := out.Blocks[1].Text, "\uf077 == 1"; got != want {
+		t.Errorf("code text = %q, want %q", got, want)
+	}
+}
