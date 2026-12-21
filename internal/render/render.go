@@ -986,6 +986,16 @@ func ParagraphText(paras []Paragraph) string {
 			// cell as lost text and the score describes a book nobody gets.
 			text = tableText(p.Table)
 		}
+		if p.Kind == idm.KindFigure && p.Alt != "" {
+			// A figure's labels live in the image and in its alt text, not
+			// in the caption. Measurement must see them for the same reason
+			// table cells are counted: they are text the reader still gets.
+			if strings.TrimSpace(text) == "" {
+				text = p.Alt
+			} else {
+				text = text + " " + p.Alt
+			}
+		}
 		if text == "" {
 			continue
 		}

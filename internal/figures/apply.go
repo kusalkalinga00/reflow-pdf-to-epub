@@ -1,6 +1,17 @@
 package figures
 
-import "github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+import (
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
+)
+
+// altMaxRunes caps figure Alt text so a dense diagram's labels cannot bloat
+// every XHTML alt attribute.
+const altMaxRunes = 250
 
 // Apply replaces detected figure regions with KindFigure blocks using the
 // rendered images aligned with regions.
@@ -21,6 +32,188 @@ import "github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 // by a single space, at most 250 runes, cut at the last space within 250 (hard
 // cut if none). Cover regions carry Alt = "" and Text = "" because cover text
 // is dropped rather than captioned.
+//
+// Detect promises disjoint regions, but Apply is defensive: when regions share
+// a block index the first region wins and later regions are skipped, so no
+// block is dropped twice or claimed by two figures.
 func Apply(doc idm.Document, regions []Region, images []*idm.Image) idm.Document {
-	return doc
+	if len(images) != len(regions) || len(regions) == 0 {
+		return doc
+	}
+
+	ev := normalize.CollectHyphenEvidence(doc.Body())
+	claimed := make(map[int]bool)
+	drop := make(map[int]bool)
+	emit := make(map[int]idm.Block)
+
+	for i, r := range regions {
+		members, ok := regionMembers(r, len(doc.Blocks))
+		if !ok || len(members) == 0 {
+			continue
+		}
+		if overlapsAny(members, claimed) {
+			continue
+		}
+		for _, idx := range members {
+			claimed[idx] = true
+		}
+
+		caption, alt := regionTexts(doc, r, ev)
+		if r.PassThrough >= 0 {
+			kept := doc.Blocks[r.PassThrough]
+			kept.Text = caption
+			kept.Alt = alt
+			emit[r.PassThrough] = kept
+			for _, idx := range members {
+				if idx != r.PassThrough {
+					drop[idx] = true
+				}
+			}
+			continue
+		}
+		if images[i] == nil {
+			continue
+		}
+
+		first := members[0]
+		block := idm.Block{
+			Kind:       idm.KindFigure,
+			Page:       r.Page,
+			BBox:       r.BBox,
+			Confidence: 1,
+			Image:      images[i],
+			Text:       caption,
+			Alt:        alt,
+			Cover:      r.Cover,
+			Column:     doc.Blocks[first].Column,
+		}
+		emit[first] = block
+		for _, idx := range members {
+			drop[idx] = true
+		}
+	}
+
+	if len(emit) == 0 && len(drop) == 0 {
+		return doc
+	}
+
+	blocks := make([]idm.Block, 0, len(doc.Blocks))
+	for i, b := range doc.Blocks {
+		if replacement, ok := emit[i]; ok {
+			blocks = append(blocks, replacement)
+			continue
+		}
+		if drop[i] {
+			continue
+		}
+		blocks = append(blocks, b)
+	}
+	return doc.WithBlocks(blocks)
+}
+
+// regionMembers returns the sorted unique block indexes a region owns,
+// including its pass-through image and caption, label and image members. ok is
+// false when any index falls outside [0, blockCount), which lets a malformed
+// region be skipped instead of panicking or dropping the wrong block.
+func regionMembers(r Region, blockCount int) ([]int, bool) {
+	seen := make(map[int]bool, len(r.Caption)+len(r.Labels)+len(r.Images)+1)
+	add := func(idx int) bool {
+		if idx < 0 || idx >= blockCount {
+			return false
+		}
+		seen[idx] = true
+		return true
+	}
+	for _, idx := range r.Caption {
+		if !add(idx) {
+			return nil, false
+		}
+	}
+	for _, idx := range r.Labels {
+		if !add(idx) {
+			return nil, false
+		}
+	}
+	for _, idx := range r.Images {
+		if !add(idx) {
+			return nil, false
+		}
+	}
+	if r.PassThrough >= 0 && !add(r.PassThrough) {
+		return nil, false
+	}
+	members := make([]int, 0, len(seen))
+	for idx := range seen {
+		members = append(members, idx)
+	}
+	sort.Ints(members)
+	return members, true
+}
+
+// overlapsAny reports whether any member index was already claimed by an
+// earlier region.
+func overlapsAny(members []int, claimed map[int]bool) bool {
+	for _, idx := range members {
+		if claimed[idx] {
+			return true
+		}
+	}
+	return false
+}
+
+// regionTexts derives the block's caption and Alt text. Cover regions drop
+// their text entirely: the page is the artwork, not a captioned figure.
+func regionTexts(doc idm.Document, r Region, ev *normalize.HyphenEvidence) (caption, alt string) {
+	if r.Cover {
+		return "", ""
+	}
+
+	caption = ""
+	seenCaption := make(map[int]bool, len(r.Caption))
+	firstCaption := true
+	for _, idx := range r.Caption {
+		if seenCaption[idx] {
+			continue
+		}
+		seenCaption[idx] = true
+		line := doc.Blocks[idx].Text
+		if firstCaption {
+			caption = line
+			firstCaption = false
+			continue
+		}
+		caption = ev.JoinLines(caption, line)
+	}
+
+	labels := append([]int(nil), r.Labels...)
+	sort.Ints(labels)
+	parts := make([]string, 0, len(labels))
+	prev := -1
+	for _, idx := range labels {
+		if idx == prev {
+			continue
+		}
+		prev = idx
+		if text := strings.TrimSpace(doc.Blocks[idx].Text); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return caption, truncateAlt(strings.Join(parts, " "))
+}
+
+// truncateAlt limits Alt to altMaxRunes runes, preferring the last word
+// boundary within the limit and falling back to a hard cut for long unbroken
+// text.
+func truncateAlt(s string) string {
+	runes := []rune(s)
+	if len(runes) <= altMaxRunes {
+		return s
+	}
+	head := runes[:altMaxRunes]
+	for i := len(head) - 1; i >= 0; i-- {
+		if unicode.IsSpace(head[i]) {
+			return strings.TrimRightFunc(string(head[:i]), unicode.IsSpace)
+		}
+	}
+	return string(head)
 }

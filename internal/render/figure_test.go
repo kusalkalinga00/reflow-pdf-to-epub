@@ -195,19 +195,38 @@ func TestRenderFigureCaptionSpans(t *testing.T) {
 	}
 }
 
-func TestParagraphTextIncludesFigureCaptionsNotAlt(t *testing.T) {
-	doc := document([]idm.Block{
-		line("Body text.", 1, 700, 710, 10),
-		figureBlock("Figure 1. Caption text", "ALT LABEL", 1, []byte("img"), "image/jpeg"),
-	}, 1)
-
-	got := ParagraphText(BuildParagraphs(doc))
-	want := "Body text. Figure 1. Caption text"
-	if got != want {
-		t.Errorf("ParagraphText = %q, want %q", got, want)
+func TestParagraphTextIncludesFigureCaptionsAndAlt(t *testing.T) {
+	tests := []struct {
+		name string
+		fig  idm.Block
+		want string
+	}{
+		{
+			name: "caption then alt",
+			fig:  figureBlock("Figure 1. Caption text", "ALT LABEL", 1, []byte("img"), "image/jpeg"),
+			want: "Body text. Figure 1. Caption text ALT LABEL",
+		},
+		{
+			name: "alt only without caption",
+			fig:  figureBlock("", "ALT LABEL", 1, []byte("img"), "image/jpeg"),
+			want: "Body text. ALT LABEL",
+		},
+		{
+			name: "empty caption and alt contribute nothing",
+			fig:  figureBlock("", "", 1, []byte("img"), "image/jpeg"),
+			want: "Body text.",
+		},
 	}
-	if strings.Contains(got, "ALT LABEL") {
-		t.Errorf("ParagraphText includes alt text: %q", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := document([]idm.Block{
+				line("Body text.", 1, 700, 710, 10),
+				tt.fig,
+			}, 1)
+			if got := ParagraphText(BuildParagraphs(doc)); got != tt.want {
+				t.Errorf("ParagraphText = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

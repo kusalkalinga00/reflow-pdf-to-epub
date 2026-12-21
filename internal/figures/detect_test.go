@@ -733,6 +733,207 @@ func splitDiagramBoundaryDocument() idm.Document {
 	return doc
 }
 
+// calloutContinuationDocument models a wrapped bold callout beside a figure:
+// the first line touches the cluster, the second and third extend upward only
+// by transitive continuation, while a full-width body line and a line beyond
+// it stay text.
+func calloutContinuationDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 280, 300, 340), [3]uint8{100, 150, 200}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		lineBlock(1, "Figure 9.9 Callout continuation", 110, 210, 216, 5.5),
+		lineBlock(1, "The LLM has a", 250, 341, 347, 6.0),
+		lineBlock(1, "few basic capabilities", 250, 349, 355, 6.5),
+		lineBlock(1, "after pretraining.", 250, 357, 363, 7.0),
+		para(1, "This full width body sentence stays text.", rect(150, 365, 450, 371), 6.7),
+		lineBlock(1, "far continuation blocked", 250, 373, 379, 7.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// cropSafetyDocument models a thick-stroked figure path plus a tiny attached
+// arrowhead: both expand the crop box, while the raw cluster area is unchanged.
+func cropSafetyDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	body := curvedG(1, rect(100, 300, 150, 360), [3]uint8{100, 150, 200})
+	body.StrokeWidth = 4
+	arrowhead := pathG(1, rect(156, 330, 157.8, 331.8))
+	arrowhead.Curved = true
+	doc.Graphics = append(doc.Graphics, body, arrowhead)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 1.1 Stroke and arrowhead crop", rect(100, 280, 250, 286), 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// cropSafetyCapDocument checks that an unscaled huge stroke width from a
+// scaled slide producer is capped rather than ballooning the crop.
+func cropSafetyCapDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	body := curvedG(1, rect(100, 300, 150, 360), [3]uint8{100, 150, 200})
+	body.StrokeWidth = 400
+	doc.Graphics = append(doc.Graphics, body)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 1.2 Capped stroke pad crop", rect(100, 280, 250, 286), 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// inCropLabelsDocument places small annotation lines between two wide-set
+// panels: they are inside the final region bbox but outside every cluster's
+// capture pad, so only the in-crop pass can claim them. Full-width body prose
+// and a Figure prose mention stay text.
+func inCropLabelsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 300, 130, 400), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(310, 300, 340, 400), [3]uint8{200, 80, 60}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 9.8 Wide panels with gap annotations", rect(100, 285, 340, 291), 5.5),
+		para(1, "callout text", rect(200, 350, 260, 356), 5.5),
+		para(1, "Short bold label", rect(200, 335, 250, 341), 6.7),
+		para(1, "This full width body prose stays in the text flow.", rect(138, 370, 302, 376), 6.7),
+		para(1, "Figure 1.2 trend", rect(190, 320, 290, 326), 7.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// straddlingRightDocument models p228-shaped straddlers: lines partly inside
+// or just beyond the right crop edge, including a chained straddler reached
+// only after the first one expands the bbox. A full-width body line stays text.
+func straddlingRightDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.2 Right edge straddlers", rect(110, 280, 280, 286), 5.5),
+		para(1, "Long right label", rect(260, 350, 380, 356), 5.5),
+		para(1, "edge straddler", rect(382, 320, 450, 326), 7.5),
+		para(1, "chained straddler", rect(454, 340, 520, 346), 5.5),
+		para(1, "This full width body sentence stays in the text flow.", rect(500, 370, 760, 376), 6.7),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// straddlingLeftDocument models p256-shaped straddlers chained off the left
+// crop edge beyond the capture pad of the clusters.
+func straddlingLeftDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(250, 300, 450, 400), [3]uint8{200, 80, 60}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.3 Left edge straddlers", rect(250, 280, 420, 286), 5.5),
+		para(1, "Long left label", rect(170, 350, 260, 356), 5.5),
+		para(1, "left edge straddler", rect(120, 320, 168, 326), 7.5),
+		para(1, "chained left one", rect(80, 340, 115, 346), 5.5),
+		para(1, "chained left two", rect(50, 330, 78, 336), 7.2),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// calloutFontToleranceDocument checks relative callout font tolerance in both
+// directions: 6.44->5.75 and 5.69->6.47 exceed 0.6 pt but stay within 15%.
+func calloutFontToleranceDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.4 Callout font tolerance", rect(110, 280, 280, 286), 5.5),
+		para(1, "First callout label", rect(110, 398, 170, 404), 6.44),
+		// Continuation lines sit 6 pt above their parents, outside the 2 pt
+		// straddle reach, so only relative callout growth can claim them.
+		para(1, "second wrapped line", rect(110, 410, 170, 416), 5.75),
+		para(1, "Other callout head", rect(220, 398, 280, 404), 5.69),
+		para(1, "larger continuation", rect(220, 410, 280, 416), 6.47),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// sameLineFragmentDocument models p353-shaped same-line fragments sitting to
+// the right of existing labels across a small horizontal gap.
+func sameLineFragmentDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 250, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.5 Same line fragments", rect(110, 280, 280, 286), 5.5),
+		para(1, "Parent label", rect(252, 350, 290, 356), 6.4),
+		// Fragments sit 6 pt away: outside the 2 pt straddle reach, inside
+		// 1.5x line height (9 pt) for same-line callout growth.
+		para(1, "layers", rect(296, 350, 330, 356), 6.4),
+		para(1, "layers.", rect(336, 350, 370, 356), 6.4),
+		para(1, "far fragment", rect(385, 350, 420, 356), 6.4),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// sparseAnnotationsDocument holds only a captioned cluster and two wrapped
+// body-size callout lines. The column width must fall back to the page width
+// less margins rather than measuring the 120 pt callout as the column.
+func sparseAnnotationsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	doc.Blocks = []idm.Block{
+		para(1, "Figure 7.1 Sparse annotations", rect(100, 280, 250, 286), 6.0),
+		para(1, "first callout annotation line here", rect(250, 398, 370, 406), 8.0),
+		para(1, "second callout annotation line here", rect(250, 414, 370, 422), 8.0),
+	}
+	return doc
+}
+
+// promotedBoundaryDocument models p213: callout continuation promotes lines
+// that are themselves body boundary lines; a later in-crop neighbour must not
+// be blocked by those now-label lines.
+func promotedBoundaryDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.6 Promoted boundary labels", rect(110, 280, 280, 286), 5.5),
+		para(1, "Base label line", rect(200, 300, 300, 306), 6.4),
+		para(1, "promoted boundary line one", rect(200, 288, 300, 294), 6.4),
+		para(1, "promoted boundary line two here", rect(200, 280, 300, 286), 6.4),
+		para(1, "in crop neighbour", rect(200, 274, 280, 280), 4.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// p235BracesDocument models JSON braces left of the crop beside mono labels.
+func p235BracesDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 500, 520), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.7 JSON braces beside code labels", rect(110, 280, 360, 286), 5.5),
+		monoLine(1, `"instruction": "Convert 45 km"`, rect(85, 500, 300, 506), 4.2),
+		monoLine(1, `"output": "45 km"`, rect(85, 440, 230, 446), 4.2),
+		monoLine(1, `"instruction": "Spell word"`, rect(85, 380, 290, 386), 4.2),
+		monoLine(1, `"output": "Occasion"`, rect(85, 350, 240, 356), 4.2),
+		monoLine(1, "{", rect(72, 505, 74.2, 511.2), 6.35),
+		monoLine(1, "}", rect(72, 460, 74.2, 466.2), 6.19),
+		monoLine(1, "{", rect(72, 385, 74.2, 391.2), 6.02),
+		monoLine(1, "}", rect(72, 345, 74.2, 351.2), 6.36),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 func textCardDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	card := pathG(1, rect(100, 200, 500, 300))
@@ -1133,6 +1334,137 @@ func detectCases() []detectCase {
 					if regionMentions(r, idx) {
 						t.Fatalf("body paragraph block %d is part of region %+v", idx, r)
 					}
+				}
+			}),
+		detectingCase("straddling right edge labels grow to fixed point; body prose stays text", straddlingRightDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+				if r.BBox.X1 < 520 {
+					t.Fatalf("BBox = %v, want to include the chained straddler", r.BBox)
+				}
+			}),
+		detectingCase("straddling left edge labels chain off the crop edge", straddlingLeftDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+				if r.BBox.X0 > 50 {
+					t.Fatalf("BBox = %v, want to include chained left straddlers", r.BBox)
+				}
+			}),
+		detectingCase("promoted labels do not block in-crop neighbours", promotedBoundaryDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+				if r.BBox.Y0 > 274 {
+					t.Fatalf("BBox = %v, want to include the in-crop neighbour", r.BBox)
+				}
+			}),
+		detectingCase("punctuation-only JSON braces join mono labels and expand crop", p235BracesDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8, 9, 10, 11, 12}) {
+					t.Fatalf("Labels = %v, want all mono labels and braces [5..12]", r.Labels)
+				}
+				if r.BBox.X0 > 72 {
+					t.Fatalf("BBox = %v, want crop to cover braces at x=72", r.BBox)
+				}
+			}),
+		detectingCase("callout font tolerance is relative in both directions", calloutFontToleranceDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+			}),
+		detectingCase("same-line callout fragments grow across a small horizontal gap", sameLineFragmentDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+			}),
+		detectingCase("sparse annotation page falls back to page column width", sparseAnnotationsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{0}) {
+					t.Fatalf("Caption = %v, want [0]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{1, 2}) {
+					t.Fatalf("Labels = %v, want [1 2]", r.Labels)
+				}
+			}),
+		detectingCase("crop safety pads thick strokes and keeps attached arrowheads", cropSafetyDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if len(r.Labels) != 0 {
+					t.Fatalf("Labels = %v, want none", r.Labels)
+				}
+				// Path rect(100,300,150,360) strokeWidth 4 pads 3.5pt to
+				// [96.5,296.5,153.5,363.5]; the tiny arrowhead at 156..157.8
+				// joins the crop box; then the 3.365 region pad applies.
+				wantBox := rect(96.5-3.365, 296.5-3.365, 157.8+3.365, 363.5+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("crop safety caps huge scaled stroke widths", cropSafetyCapDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				// Half of strokeWidth 400 is capped at 6pt plus 1.5pt = 7.5pt.
+				wantBox := rect(100-7.5-3.365, 300-7.5-3.365, 150+7.5+3.365, 360+7.5+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("in-crop gap annotations become labels; body prose and Figure mention stay text", inCropLabelsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6}) {
+					t.Fatalf("Labels = %v, want [5 6]", r.Labels)
+				}
+			}),
+		detectingCase("wrapped callout lines grow transitively but body line stops", calloutContinuationDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7}) {
+					t.Fatalf("Labels = %v, want [5 6 7]", r.Labels)
+				}
+				if r.BBox.Y1 < 363 {
+					t.Fatalf("BBox = %v, want to include the grown callout line", r.BBox)
 				}
 			}),
 		detectingCase("p27-like tiled screenshot with callouts", p27Document,
@@ -1777,6 +2109,51 @@ func TestUnionAreaExact(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := unionAreaExact(tt.rects); !rectNear(rect(0, 0, got, 1), rect(0, 0, tt.want, 1), 1e-9) {
 				t.Errorf("unionAreaExact = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPageTextColumnWidthFallback(t *testing.T) {
+	const body = 10.0
+	page1 := testPage(1)
+	page2 := testPage(2)
+	box := page1.Box
+	tests := []struct {
+		name      string
+		pageWidth float64
+		docWidth  float64
+		want      float64
+	}{
+		{
+			name:      "widest candidate below 35% page falls back to document width",
+			pageWidth: 120,
+			docWidth:  400,
+			want:      400,
+		},
+		{
+			name:      "widest candidate between 35% and 99% page is kept",
+			pageWidth: 300,
+			docWidth:  400,
+			want:      300,
+		},
+		{
+			name:      "narrow candidate without wider document line uses page margins",
+			pageWidth: 120,
+			docWidth:  0,
+			want:      box.Width() - 2*pageFallbackMargin,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := idm.Document{Pages: []idm.Page{page1, page2}}
+			doc.Blocks = append(doc.Blocks, para(1, "one two three four five", rect(10, 600, 10+tt.pageWidth, 606), body))
+			if tt.docWidth > 0 {
+				doc.Blocks = append(doc.Blocks, para(2, "one two three four five", rect(10, 600, 10+tt.docWidth, 606), body))
+			}
+			got := pageTextColumnWidth(doc, []int{0}, nil, map[int]bool{}, box, body)
+			if got != tt.want {
+				t.Errorf("pageTextColumnWidth = %v, want %v", got, tt.want)
 			}
 		})
 	}
