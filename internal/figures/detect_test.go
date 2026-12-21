@@ -478,6 +478,50 @@ func sidebarWithLogoDocument() idm.Document {
 	return doc
 }
 
+func textCardDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	card := pathG(1, rect(100, 200, 500, 300))
+	card.Fill = [3]uint8{0, 0, 0}
+	badge := pathG(1, rect(110, 270, 250, 290))
+	badge.Fill = [3]uint8{7, 117, 115}
+	badgeEdge := pathG(1, rect(110, 270.5, 250, 290.5))
+	badgeEdge.Fill = [3]uint8{0, 0, 0}
+	doc.Graphics = append(doc.Graphics, card, badge, badgeEdge)
+	doc.Blocks = append(doc.Blocks,
+		para(1, "View logs of all services. Debugging, teaching logs concept, showing errors live.",
+			rect(120, 220, 450, 228), testBody),
+	)
+	return doc
+}
+
+func largeDiagramDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(10, 100, 250, 400), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(240, 200, 500, 525), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(100, 300, 300, 500), [3]uint8{40, 160, 90}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks, bodyRun(1, 50, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
+func exactRasterDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(100, 200, 400, 250), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(100, 230, 400, 280), [3]uint8{200, 80, 60}),
+		curvedG(1, rect(100, 260, 400, 300), [3]uint8{40, 160, 90}),
+	)
+	// Three identical overlapping images: exact union is 9,600 pt² (30% of
+	// the region), while summing them would give 28,800 pt² (91%).
+	for i := 0; i < 3; i++ {
+		doc.Graphics = append(doc.Graphics, imageG(1, rect(100, 210, 220, 290)))
+	}
+	return doc
+}
+
 func twoBodyLinesDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1020,9 +1064,28 @@ func detectCases() []detectCase {
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
 			}),
+		detectingCase("slide text card with nested badge paths rejected by rect guard", textCardDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				expectNoRegions(t, doc, regions)
+			}),
 		detectingCase("slide text card with two body lines rejected by D2", twoBodyLinesDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
 				expectNoRegions(t, doc, regions)
+			}),
+		detectingCase("large uncaptioned diagram uses raw cluster area for page cap", largeDiagramDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(10-3.365, 100-3.365, 500+3.365, 525+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("Raster uses exact union of overlapping image graphics", exactRasterDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if r.Raster {
+					t.Fatalf("Raster = true, want false for 9600/31616 exact image union")
+				}
 			}),
 		detectingCase("sidebar box stays text", sidebarDocument,
 			func(t *testing.T, doc idm.Document, regions []Region) {
