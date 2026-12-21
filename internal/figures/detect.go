@@ -645,6 +645,272 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 	return anchors, used
 }
 
+// isImageBlock reports whether b is an extracted image block (KindFigure).
+func isImageBlock(b idm.Block) bool {
+	return b.Kind == idm.KindFigure
+}
+
+// wordCenterFraction returns the share of b's word centres inside region.
+// Blocks without word boxes fall back to the block centre as one word.
+func wordCenterFraction(b idm.Block, region idm.Rect) float64 {
+	if len(b.Words) == 0 {
+		x, y := rectCenter(b.BBox)
+		if pointInRect(region, x, y) {
+			return 1
+		}
+		return 0
+	}
+	inside := 0
+	for _, w := range b.Words {
+		x, y := rectCenter(w.Box)
+		if pointInRect(region, x, y) {
+			inside++
+		}
+	}
+	return float64(inside) / float64(len(b.Words))
+}
+
+// labelFractions returns the text blocks whose word centres are at least 60%
+// inside region, with that fraction for deterministic ownership resolution.
+func labelFractions(doc idm.Document, region idm.Rect, pageBlocks []int, usedCaption map[int]bool) map[int]float64 {
+	out := make(map[int]float64)
+	for _, idx := range pageBlocks {
+		if usedCaption[idx] {
+			continue
+		}
+		b := doc.Blocks[idx]
+		if isImageBlock(b) {
+			continue
+		}
+		if strings.TrimSpace(b.Text) == "" && len(b.Words) == 0 {
+			continue
+		}
+		f := wordCenterFraction(b, region)
+		if f >= labelWordCenterFraction-1e-9 {
+			out[idx] = f
+		}
+	}
+	return out
+}
+
+// imageBlockScores returns the image blocks whose centre lies inside region,
+// scored by the overlap area of the block and region for deterministic
+// ownership resolution.
+func imageBlockScores(doc idm.Document, region idm.Rect, pageBlocks []int) map[int]float64 {
+	out := make(map[int]float64)
+	for _, idx := range pageBlocks {
+		b := doc.Blocks[idx]
+		if !isImageBlock(b) {
+			continue
+		}
+		x, y := rectCenter(b.BBox)
+		if !pointInRect(region, x, y) {
+			continue
+		}
+		score := 0.0
+		if inter, ok := intersectRect(b.BBox, region); ok && inter.Area() > 0 {
+			score = inter.Area()
+		}
+		out[idx] = score
+	}
+	return out
+}
+
+// clusterMeetsComplexity applies the uncaptioned complexity predicate: at
+// least one image graphic of 100 pt² or three drawn paths with a curve or two
+// fills.
+func clusterMeetsComplexity(c *graphicCluster) bool {
+	if c.hasImageAtLeast(uncaptionedMinImageArea) {
+		return true
+	}
+	if len(c.nonRulePaths()) < uncaptionedMinPathCount {
+		return false
+	}
+	return c.hasCurvedPath() || c.distinctFillCount() >= 2
+}
+
+// acceptUncaptioned reports whether a cluster without a caption is a figure.
+// All guards must hold: size range (D5), drawn complexity, not a ruled table,
+// D2 text stays outside, not a sidebar/listing box, not a chapter opener.
+func acceptUncaptioned(c *graphicCluster, pageBox idm.Rect, labels map[int]float64, doc idm.Document, body float64) bool {
+	area := c.bbox.Area()
+	if area < uncaptionedMinArea || area > uncaptionedMaxPageFrac*pageBox.Area() {
+		return false
+	}
+	if !clusterMeetsComplexity(c) {
+		return false
+	}
+	if c.tableRulesSpanning() >= tableRuleMinCount {
+		return false
+	}
+
+	monoLines, bodyLines := 0, 0
+	maxFont := 0.0
+	for idx := range labels {
+		b := doc.Blocks[idx]
+		if b.Mono {
+			monoLines++
+			if monoLines >= uncaptionedMaxMonoLines {
+				return false
+			}
+		}
+		if body > 0 && b.FontSize >= uncaptionedBodyFontFactor*body &&
+			len(strings.Fields(b.Text)) >= uncaptionedBodyMinWords {
+			bodyLines++
+			if bodyLines >= uncaptionedMaxBodyLines {
+				return false
+			}
+		}
+		if b.FontSize > maxFont {
+			maxFont = b.FontSize
+		}
+	}
+
+	if len(labels) > 0 && c.isAxisAlignedRectBox() {
+		return false
+	}
+	if body > 0 && maxFont >= chapterTitleFontFactor*body {
+		return false
+	}
+	return true
+}
+
+// regionCandidate is one cluster that will become a region once overlapping
+// label and image claims are resolved.
+type regionCandidate struct {
+	clusterIdx int
+	bbox       idm.Rect
+	captioned  bool
+	caption    []int
+	labels     map[int]float64
+	images     map[int]float64
+}
+
+// resolveLabelOwners keeps each text block in at most one region: the region
+// containing the highest fraction of its word centres wins, ties go to the
+// earlier region.
+func resolveLabelOwners(cands []*regionCandidate) {
+	type claim struct {
+		region int
+		score  float64
+	}
+	owners := make(map[int]claim)
+	for ri, c := range cands {
+		for idx, score := range c.labels {
+			o, ok := owners[idx]
+			if !ok || score > o.score || (score == o.score && ri < o.region) {
+				owners[idx] = claim{region: ri, score: score}
+			}
+		}
+	}
+	for ri, c := range cands {
+		for idx := range c.labels {
+			if owners[idx].region != ri {
+				delete(c.labels, idx)
+			}
+		}
+	}
+}
+
+// resolveImageOwners keeps each image block in at most one region: the region
+// overlapping it most wins, ties go to the earlier region.
+func resolveImageOwners(cands []*regionCandidate) {
+	type claim struct {
+		region int
+		score  float64
+	}
+	owners := make(map[int]claim)
+	for ri, c := range cands {
+		for idx, score := range c.images {
+			o, ok := owners[idx]
+			if !ok || score > o.score || (score == o.score && ri < o.region) {
+				owners[idx] = claim{region: ri, score: score}
+			}
+		}
+	}
+	for ri, c := range cands {
+		for idx := range c.images {
+			if owners[idx].region != ri {
+				delete(c.images, idx)
+			}
+		}
+	}
+}
+
+// sortedCaptionLines returns a copy of lines ordered top to bottom.
+func sortedCaptionLines(doc idm.Document, lines []int) []int {
+	out := append([]int(nil), lines...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := doc.Blocks[out[i]], doc.Blocks[out[j]]
+		if a.BBox.Y1 != b.BBox.Y1 {
+			return a.BBox.Y1 > b.BBox.Y1
+		}
+		if a.BBox.Y0 != b.BBox.Y0 {
+			return a.BBox.Y0 > b.BBox.Y0
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// sortedScores returns the sorted block indexes of a score map.
+func sortedScores(m map[int]float64) []int {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(m))
+	for idx := range m {
+		out = append(out, idx)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// regionMinMember returns the lowest doc.Blocks index a region references.
+func regionMinMember(r Region) int {
+	min := math.MaxInt
+	for _, idx := range r.Caption {
+		if idx < min {
+			min = idx
+		}
+	}
+	for _, idx := range r.Labels {
+		if idx < min {
+			min = idx
+		}
+	}
+	for _, idx := range r.Images {
+		if idx < min {
+			min = idx
+		}
+	}
+	return min
+}
+
+// sortRegions orders regions by page, then top to bottom, then left to right,
+// with block membership as the final deterministic tie-breaker.
+func sortRegions(regions []Region) {
+	sort.SliceStable(regions, func(i, j int) bool {
+		a, b := regions[i], regions[j]
+		if a.Page != b.Page {
+			return a.Page < b.Page
+		}
+		if a.BBox.Y1 != b.BBox.Y1 {
+			return a.BBox.Y1 > b.BBox.Y1
+		}
+		if a.BBox.X0 != b.BBox.X0 {
+			return a.BBox.X0 < b.BBox.X0
+		}
+		if a.BBox.Y0 != b.BBox.Y0 {
+			return a.BBox.Y0 > b.BBox.Y0
+		}
+		if a.BBox.X1 != b.BBox.X1 {
+			return a.BBox.X1 < b.BBox.X1
+		}
+		return regionMinMember(a) < regionMinMember(b)
+	})
+}
+
 // Detect finds figure regions in a document.
 //
 // The input is the document after normalize.Apply and before layout.Apply: one
@@ -652,5 +918,81 @@ func findCaptionAnchors(doc idm.Document, body float64, clusters []graphicCluste
 // are into doc.Blocks, and the returned regions are disjoint in block indexes.
 // Detect is pure and reads only Blocks, Pages and Graphics.
 func Detect(doc idm.Document) []Region {
-	return nil
+	if len(doc.Pages) == 0 {
+		return nil
+	}
+	body := BodyFontSize(doc.Blocks)
+	blocksByPage := make([][]int, len(doc.Pages))
+	for i, b := range doc.Blocks {
+		if b.Page >= 1 && b.Page <= len(doc.Pages) {
+			blocksByPage[b.Page-1] = append(blocksByPage[b.Page-1], i)
+		}
+	}
+
+	var regions []Region
+	for pi := range doc.Pages {
+		page := pi + 1
+		box := pageBox(doc.Pages[pi])
+		if box.Area() <= 0 {
+			continue
+		}
+		clusters := buildClusters(doc, page, box, body)
+		if len(clusters) == 0 {
+			continue
+		}
+		pageBlocks := blocksByPage[pi]
+		anchors, usedCaption := findCaptionAnchors(doc, body, clusters, pageBlocks)
+
+		var cands []*regionCandidate
+		for ci := range clusters {
+			c := &clusters[ci]
+			pad := math.Max(regionPadMin, regionPadBodyFactor*body)
+			bbox, ok := intersectRect(expandRect(c.bbox, pad), box)
+			if !ok || bbox.Area() <= 0 {
+				continue
+			}
+			labels := labelFractions(doc, bbox, pageBlocks, usedCaption)
+			caption := anchors[ci]
+			if len(caption) == 0 && !acceptUncaptioned(c, box, labels, doc, body) {
+				continue
+			}
+			cands = append(cands, &regionCandidate{
+				clusterIdx: ci,
+				bbox:       bbox,
+				captioned:  len(caption) > 0,
+				caption:    caption,
+				labels:     labels,
+				images:     imageBlockScores(doc, bbox, pageBlocks),
+			})
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		resolveLabelOwners(cands)
+		resolveImageOwners(cands)
+
+		rotation := doc.Pages[pi].Rotation
+		for _, cd := range cands {
+			c := &clusters[cd.clusterIdx]
+			region := Region{
+				Page:        page,
+				BBox:        cd.bbox,
+				Caption:     sortedCaptionLines(doc, cd.caption),
+				Labels:      sortedScores(cd.labels),
+				Images:      sortedScores(cd.images),
+				PassThrough: -1,
+				Raster:      c.imageArea() >= rasterImageAreaFraction*cd.bbox.Area(),
+			}
+			if rotation == 0 && len(region.Images) == 1 && len(region.Labels) == 0 &&
+				!c.hasNonRulePath() {
+				img := doc.Blocks[region.Images[0]]
+				if img.Image != nil && img.Image.Upright {
+					region.PassThrough = region.Images[0]
+				}
+			}
+			regions = append(regions, region)
+		}
+	}
+	sortRegions(regions)
+	return regions
 }
