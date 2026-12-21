@@ -31,11 +31,13 @@ type line struct {
 	styled []styledPiece
 }
 
-// styledPiece is one character with its box and whether it is raised.
+// styledPiece is one character with its box and whether it is raised or
+// lowered.
 type styledPiece struct {
 	text  string
 	box   idm.Rect
 	super bool
+	sub   bool
 	mono  bool
 }
 
@@ -303,10 +305,21 @@ func flatten(runs [][]piece) []piece {
 // reject the rendered em size; the line's FontSize and baseline are measured
 // later on the same piece sequence the base code used.
 func infoForPieces(pieces []piece) lineInfo {
-	rawCapHeight := capHeight(pieces, piecesBox(pieces))
+	mono := lineMono(pieces)
+	box := piecesBox(pieces)
+	rawCapHeight := 0.0
+	if mono {
+		if baseline, ok := baselineOf(pieces); ok {
+			rawCapHeight = legacyCapHeight(pieces, baseline, box)
+		} else {
+			rawCapHeight = box.Height()
+		}
+	} else {
+		rawCapHeight = capHeight(pieces, box)
+	}
 	return lineInfo{
 		emSize: lineEmSize(pieces, rawCapHeight),
-		mono:   lineMono(pieces),
+		mono:   mono,
 	}
 }
 
@@ -357,8 +370,19 @@ func joinPiecesWithInfo(raw []piece, info lineInfo) line {
 func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
 	mono := info.mono
 	box := piecesBox(measure)
-	baseline, _ := baselineOf(measure)
+	baseline, haveBaseline := baselineOf(measure)
 	size := capHeight(measure, box)
+	styleSize := size
+	if haveBaseline {
+		if legacy := legacyCapHeight(measure, baseline, box); legacy > 0 {
+			styleSize = legacy
+		}
+	}
+	if mono && haveBaseline {
+		// Code keeps its legacy ink-height size; inline-math cleaning is for
+		// prose lines, not monospace listings.
+		size = styleSize
+	}
 	if !mono && info.emSize > 0 {
 		// The metrics gap threshold can keep a leading or trailing space glyph
 		// attached; the base split it off, so the block's box must not include
@@ -379,7 +403,13 @@ func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
 		return line{}
 	}
 
-	super := pieceStyles(pieces, size, baseline)
+	// Line text is trimmed, so edge space glyphs cannot belong to styled
+	// runs: keeping them would make span text differ from the line text and
+	// drop otherwise valid styling (for example a subscripted caption).
+	pieces = trimEdgeSpaces(pieces)
+	// Styles are inferred with the legacy ink-height size, as before; the
+	// measured capHeight is what FontSize and layout consumers use.
+	super, sub := pieceStyles(pieces, styleSize, baseline)
 
 	styled := make([]styledPiece, 0, len(pieces))
 	for i, p := range pieces {
@@ -394,6 +424,7 @@ func buildLine(pieces, measure []piece, info lineInfo, advance float64) line {
 			text:  p.text,
 			box:   p.box,
 			super: super[i],
+			sub:   sub[i],
 			mono:  pieceMono,
 		})
 	}
@@ -669,17 +700,26 @@ func wordBoxes(pieces []piece) []word {
 // baseline, and lifting them would corrupt text throughout the book. So a run
 // must be small, raised, short, attached to the word before it, and made of
 // digits, note marks, or an ordinal suffix. Everything else stays plain text.
-// pieceStyles marks each piece of a line as raised annotation or ordinary text.
+// pieceStyles marks each piece of a line as raised (superscript), lowered
+// (subscript) or ordinary text.
 //
-// The rules are narrow because a false positive is visible: quote marks, hyphens
-// and the asterisk in a code sample are small glyphs whose ink sits above the
-// baseline, and lifting them would corrupt text throughout the book. So a run
-// must be small, raised, short, attached to the word before it, and made of
-// digits, note marks, or an ordinal suffix. Everything else stays plain text.
-func pieceStyles(pieces []piece, size, baseline float64) []bool {
-	super := make([]bool, len(pieces))
+// The superscript rules are narrow because a false positive is visible: quote
+// marks, hyphens and the asterisk in a code sample are small glyphs whose ink
+// sits above the baseline, and lifting them would corrupt text throughout the
+// book. So a run must be small, raised, short, attached to the word before it,
+// and made of digits, note marks, or an ordinal suffix. Everything else stays
+// plain text.
+//
+// A subscript is recognised by its geometry instead of its characters being
+// special: a short run of digits, ASCII letters or a combination sits below
+// the line's baseline but near it, hangs off the previous glyph without a
+// word space, and is set smaller than the line when rendered sizes are known.
+// Raised text wins when both rules could match.
+func pieceStyles(pieces []piece, size, baseline float64) (super, sub []bool) {
+	super = make([]bool, len(pieces))
+	sub = make([]bool, len(pieces))
 	if size <= 0 {
-		return super
+		return super, sub
 	}
 
 	var (
@@ -740,7 +780,155 @@ func pieceStyles(pieces []piece, size, baseline float64) []bool {
 	}
 	flush(len(pieces))
 
-	return super
+	markSubscripts(pieces, size, baseline, super, sub)
+	return super, sub
+}
+
+// markSubscripts finds lowered runs: 1-3 ASCII letters/digits attached to the
+// previous non-space glyph, sitting below the baseline yet within half a line
+// height of it, and set at most 85% of the line's modal rendered size when the
+// page carries per-glyph metrics.
+func markSubscripts(pieces []piece, size, baseline float64, super, sub []bool) {
+	em := modalRenderedSize(pieces, size, baseline)
+
+	var (
+		begin   int
+		lowered bool
+	)
+	flush := func(end int) {
+		if end <= begin || !lowered {
+			return
+		}
+		if !isSubscriptRun(pieces[:end], begin, end, size, baseline, em) {
+			return
+		}
+		for i := begin; i < end; i++ {
+			if !super[i] {
+				sub[i] = true
+			}
+		}
+	}
+
+	for i, p := range pieces {
+		if strings.TrimSpace(p.text) == "" {
+			if lowered && begin < i {
+				flush(i)
+				begin = i
+				lowered = false
+			}
+			continue
+		}
+		down := loweredPiece(p, size, baseline, em)
+		if begin < i && down != lowered {
+			flush(i)
+			begin = i
+		}
+		if begin == i {
+			lowered = down
+		}
+	}
+	flush(len(pieces))
+}
+
+// modalRenderedSize is the most common positive rendered glyph size among the
+// line's base glyphs, or 0 when none carries metrics. Geometrically lowered
+// candidates are skipped first so a formula like "x12" is compared against the
+// line's upright size rather than against its own subscripts; if nothing else
+// carries metrics, every piece is considered.
+func modalRenderedSize(pieces []piece, size, baseline float64) float64 {
+	if v := modeRenderedSize(pieces, func(p piece) bool {
+		return !geometricallyLowered(p, size, baseline)
+	}); v > 0 {
+		return v
+	}
+	return modeRenderedSize(pieces, func(piece) bool { return true })
+}
+
+func modeRenderedSize(pieces []piece, use func(piece) bool) float64 {
+	counts := make(map[int]int, len(pieces))
+	bestCount := 0
+	best := 0.0
+	for _, p := range pieces {
+		if p.metrics == nil || isSpace(p.text) || !use(p) {
+			continue
+		}
+		v := p.metrics.renderedSize
+		if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		key := int(math.Round(v * 100))
+		counts[key]++
+		if counts[key] > bestCount {
+			bestCount = counts[key]
+			best = v
+		}
+	}
+	return best
+}
+
+// geometricallyLowered reports whether one non-space glyph sits below the
+// baseline within the subscript band, ignoring its rendered size.
+func geometricallyLowered(p piece, size, baseline float64) bool {
+	if p.box.Height() <= 0 {
+		return false
+	}
+	if p.box.Y0 >= baseline-0.1*size {
+		return false
+	}
+	return p.box.Y1 <= baseline+0.5*size
+}
+
+// loweredPiece reports whether one non-space glyph sits below the baseline
+// within the subscript band and, when rendered sizes are known, at most 85% of
+// the line's modal rendered size.
+func loweredPiece(p piece, size, baseline, em float64) bool {
+	if !geometricallyLowered(p, size, baseline) {
+		return false
+	}
+	if em > 0 && p.metrics != nil && p.metrics.renderedSize > 0 {
+		if p.metrics.renderedSize > 0.85*em {
+			return false
+		}
+	}
+	return true
+}
+
+// isSubscriptRun validates one candidate run pieces[begin:end]: 1-3 ASCII
+// letters or digits, each lowered, and attached to the previous non-space
+// glyph with no word space between them.
+func isSubscriptRun(pieces []piece, begin, end int, size, baseline, em float64) bool {
+	glyphs := 0
+	for _, p := range pieces[begin:end] {
+		if !loweredPiece(p, size, baseline, em) {
+			return false
+		}
+		for _, r := range p.text {
+			if !isSubscriptGlyph(r) {
+				return false
+			}
+			glyphs++
+		}
+	}
+	if glyphs < 1 || glyphs > 3 {
+		return false
+	}
+
+	prev := -1
+	for i := begin - 1; i >= 0; i-- {
+		if !isSpace(pieces[i].text) {
+			prev = i
+			break
+		}
+	}
+	if prev < 0 {
+		return false
+	}
+	return pieces[begin].box.HorizontalGap(pieces[prev].box) <= 0.3*size
+}
+
+// isSubscriptGlyph is the ASCII letter or digit a subscript run may carry.
+func isSubscriptGlyph(r rune) bool {
+	return r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
 }
 
 // pieceBefore is the piece before index, or the zero piece at the start of a
@@ -755,7 +943,7 @@ func pieceBefore(pieces []piece, index int) piece {
 // superscriptSpans is the span form of pieceStyles, used by tests and by any
 // caller that does not need link geometry.
 func superscriptSpans(pieces []piece, size, baseline float64) []idm.Span {
-	styles := pieceStyles(pieces, size, baseline)
+	styles, _ := pieceStyles(pieces, size, baseline)
 
 	var (
 		spans []idm.Span
@@ -888,26 +1076,152 @@ func pieceText(pieces []piece) string {
 // The bounding box height is not usable as a size: a line containing a
 // descender ("page", "gently") is roughly 30% taller than the same line without
 // one, which is enough to make heading detection classify body text as a
-// heading. The baseline is the highest glyph bottom in the line; the cap height
-// is the tallest glyph top above it. Both are stable across lines set in the
-// same font.
+// heading. A bare maximum top is not stable either: inline math adds tall
+// parentheses, raised markers and lowered runs, inflating a body line by 15-20%
+// and breaking paragraph merging and heading detection.
+//
+// So capHeight measures the top minus the baseline of ordinary alphanumeric
+// glyphs only when the line shows raised or lowered math glyphs, excluding
+// glyphs already classified as super/subscripts, raised glyphs and all
+// punctuation, brackets and symbols, and takes the tallest remaining
+// alphanumeric height. Lines without such math evidence keep the old maximum
+// top measurement so normal prose, headings and captions do not drift. When
+// there are too few ordinary glyphs, the old maximum top is the fallback too.
 func capHeight(pieces []piece, box idm.Rect) float64 {
 	baseline, ok := baselineOf(pieces)
 	if !ok {
 		return box.Height()
 	}
+	legacy := legacyCapHeight(pieces, baseline, box)
+	if legacy <= 0 {
+		return box.Height()
+	}
 
+	super, sub := pieceStyles(pieces, legacy, baseline)
+	if !hasMathInflation(pieces, baseline, legacy, super, sub) {
+		// Ordinary prose, headings and captions keep the existing measure
+		// exactly, so only lines distorted by inline math change size.
+		return legacy
+	}
+
+	const minCapHeightSamples = 8
+	top := 0.0
+	samples := 0
+	for i, p := range pieces {
+		if super[i] || sub[i] || !isAlphanumericPiece(p) {
+			continue
+		}
+		// Raised math runs such as "(i)" are not always classed Super
+		// because of their punctuation; a glyph whose ink bottom sits
+		// clearly above the baseline is raised regardless.
+		if p.box.Y0 > baseline+0.12*legacy {
+			continue
+		}
+		if h := p.box.Y1 - baseline; h > 0 {
+			samples++
+			if h > top {
+				top = h
+			}
+		}
+	}
+	if samples < minCapHeightSamples || top <= 0 {
+		return legacy
+	}
+	// The upper tail of the ordinary letter heights is the cap/ascender
+	// height. A low quantile drifts with the mix of short and tall letters on
+	// a line (t and x-height glyphs can dominate a short sentence), so take
+	// the tallest remaining alphanumeric height after excluding the outliers
+	// above.
+	return top
+}
+
+// mathRenderedSizeRatio is the largest rendered size, as a fraction of the
+// line's modal rendered size, that counts as a smaller inline math glyph.
+const mathRenderedSizeRatio = 0.8
+
+// hasMathInflation reports whether a line actually carries inline math
+// styling: a Super/Sub run, a glyph rendered noticeably smaller than the
+// line's modal glyphs, or a glyph sitting in the measured raised/lowered
+// band. Full-size parentheses, operators and ordinary punctuation do not
+// trigger it.
+func hasMathInflation(pieces []piece, baseline, legacy float64, super, sub []bool) bool {
+	em := modalRenderedSize(pieces, legacy, baseline)
+	for i, p := range pieces {
+		if super[i] || sub[i] {
+			return true
+		}
+		if isSpace(p.text) || p.box.Height() <= 0 {
+			continue
+		}
+		// Inline code is set a little smaller than prose (about 85% in
+		// technical books), so monospaced glyphs are never rendered-size
+		// evidence, and the threshold sits below that ratio. Math
+		// subscripts render near 75%.
+		if em > 0 && p.metrics != nil && !p.metrics.mono && p.metrics.renderedSize > 0 &&
+			p.metrics.renderedSize < mathRenderedSizeRatio*em {
+			return true
+		}
+		if !isAlphanumericPiece(p) && !isRaisedMathPiece(p) {
+			continue
+		}
+		if p.box.Height() <= 0.8*legacy && p.box.Y0 >= baseline+0.25*legacy {
+			return true
+		}
+		if isAlphanumericPiece(p) && geometricallyLowered(p, legacy, baseline) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRaisedMathPiece reports whether a non-alphanumeric glyph is something
+// inline math raises (brackets, operators or symbols) rather than a raised
+// quotation mark or ordinary punctuation.
+func isRaisedMathPiece(p piece) bool {
+	for _, r := range p.text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.IsSymbol(r) {
+			return true
+		}
+		if strings.ContainsRune("()[]{}<>/\\|", r) {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyCapHeight is the old capHeight measurement: the tallest glyph top above
+// the baseline, including punctuation and raised or lowered runs.
+func legacyCapHeight(pieces []piece, baseline float64, box idm.Rect) float64 {
 	top := math.Inf(-1)
 	for _, p := range pieces {
 		if y := p.box.Y1; y > top {
 			top = y
 		}
 	}
-
 	if cap := top - baseline; cap > 0 {
 		return cap
 	}
 	return box.Height()
+}
+
+// isAlphanumericPiece reports whether a piece is a letter or digit (possibly
+// with combining marks attached) rather than punctuation, a bracket or a
+// symbol. Multi-rune pieces must consist only of letters, digits or marks.
+func isAlphanumericPiece(p piece) bool {
+	if strings.TrimSpace(p.text) == "" {
+		return false
+	}
+	sawAlnum := false
+	for _, r := range p.text {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			sawAlnum = true
+		case unicode.IsMark(r):
+		default:
+			return false
+		}
+	}
+	return sawAlnum
 }
 
 // baselineOf finds the line's baseline as the most common glyph bottom.

@@ -20,11 +20,13 @@ const altMaxRunes = 250
 // unchanged. For each region i:
 //   - PassThrough >= 0: keep that image block (its Image, BBox and position),
 //     set Text to the caption and Alt to the labels; drop caption, label and
-//     the other Images blocks.
+//     the other Images blocks. Caption spans, when every caption line carries
+//     consistent styling, become the kept block's Spans.
 //   - else images[i] == nil: leave the region untouched.
 //   - else emit Block{Kind: KindFigure, Page, BBox: Region.BBox, Confidence: 1,
 //     Image: images[i], Text: caption, Alt: labels, Cover: Region.Cover,
-//     Column: first member's, Words nil, Spans nil} at the position of the
+//     Column: first member's, Words nil, Spans from the caption lines} at the
+//     position of the
 //     region's lowest member index, and drop all members.
 //
 // Caption lines are joined with normalize.CollectHyphenEvidence(doc.Body())
@@ -58,11 +60,12 @@ func Apply(doc idm.Document, regions []Region, images []*idm.Image) idm.Document
 			claimed[idx] = true
 		}
 
-		caption, alt := regionTexts(doc, r, ev)
+		caption, alt, spans := regionTexts(doc, r, ev)
 		if r.PassThrough >= 0 {
 			kept := doc.Blocks[r.PassThrough]
 			kept.Text = caption
 			kept.Alt = alt
+			kept.Spans = spans
 			emit[r.PassThrough] = kept
 			for _, idx := range members {
 				if idx != r.PassThrough {
@@ -86,6 +89,7 @@ func Apply(doc idm.Document, regions []Region, images []*idm.Image) idm.Document
 			Alt:        alt,
 			Cover:      r.Cover,
 			Column:     doc.Blocks[first].Column,
+			Spans:      spans,
 		}
 		emit[first] = block
 		for _, idx := range members {
@@ -161,28 +165,73 @@ func overlapsAny(members []int, claimed map[int]bool) bool {
 	return false
 }
 
-// regionTexts derives the block's caption and Alt text. Cover regions drop
-// their text entirely: the page is the artwork, not a captioned figure.
-func regionTexts(doc idm.Document, r Region, ev *normalize.HyphenEvidence) (caption, alt string) {
+// regionTexts derives the block's caption, Alt text and caption spans. Cover
+// regions drop their text entirely: the page is the artwork, not a captioned
+// figure.
+//
+// Caption spans are kept only when every styled line is self-consistent and the
+// lines can be concatenated exactly as the caption text is: each join appends
+// its separator to the previous line's last span (or trims a hyphen the join
+// removed), then appends the next line's runs. Any mismatch drops the spans
+// entirely, because styling that does not describe the caption is worse than
+// plain caption text.
+func regionTexts(doc idm.Document, r Region, ev *normalize.HyphenEvidence) (caption, alt string, spans []idm.Span) {
 	if r.Cover {
-		return "", ""
+		return "", "", nil
 	}
 
-	caption = ""
 	seenCaption := make(map[int]bool, len(r.Caption))
 	firstCaption := true
+	styled := false
+	spansOK := true
 	for _, idx := range r.Caption {
 		if seenCaption[idx] {
 			continue
 		}
 		seenCaption[idx] = true
-		line := doc.Blocks[idx].Text
+		block := doc.Blocks[idx]
+		line := block.Text
+		lineSpans := block.Spans
+		if len(lineSpans) > 0 {
+			styled = true
+			if captionSpanText(lineSpans) != line {
+				spansOK = false
+			}
+		}
 		if firstCaption {
 			caption = line
 			firstCaption = false
+			if spansOK {
+				if len(lineSpans) > 0 {
+					spans = append([]idm.Span(nil), lineSpans...)
+				} else {
+					spans = []idm.Span{{Text: line}}
+				}
+			}
 			continue
 		}
+		before := caption
 		caption = ev.JoinLines(caption, line)
+		if !spansOK {
+			spans = nil
+			continue
+		}
+		if spans == nil {
+			spans = []idm.Span{{Text: before}}
+		}
+		nextSpans := lineSpans
+		if len(nextSpans) == 0 {
+			nextSpans = []idm.Span{{Text: line}}
+		} else {
+			nextSpans = append([]idm.Span(nil), nextSpans...)
+		}
+		spans = joinCaptionSpans(before, caption, line, spans, nextSpans)
+		if spans == nil {
+			spansOK = false
+		}
+	}
+	if !styled || !spansOK || len(spans) == 0 || captionSpanText(spans) != caption {
+		spans = nil
 	}
 
 	labels := append([]int(nil), r.Labels...)
@@ -198,7 +247,90 @@ func regionTexts(doc idm.Document, r Region, ev *normalize.HyphenEvidence) (capt
 			parts = append(parts, text)
 		}
 	}
-	return caption, truncateAlt(strings.Join(parts, " "))
+	return caption, truncateAlt(strings.Join(parts, " ")), spans
+}
+
+// joinCaptionSpans joins the spans of two caption lines. before and after are
+// the caption texts before and after the join, and line is the new line's
+// text. prefix is whatever the hyphen-aware join left of the old caption at
+// the front of after: unchanged, a trailing space added, or a trailing hyphen
+// removed. The styling mismatch cases return nil.
+func joinCaptionSpans(before, after, line string, prev, next []idm.Span) []idm.Span {
+	if captionSpanText(prev) != before || captionSpanText(next) != line {
+		return nil
+	}
+	if !strings.HasSuffix(after, line) {
+		return nil
+	}
+	prefix := after[:len(after)-len(line)]
+	out := append([]idm.Span(nil), prev...)
+	switch {
+	case prefix == before:
+	case prefix == before+" ":
+		if len(out) == 0 {
+			return nil
+		}
+		out[len(out)-1].Text += " "
+	case strings.HasPrefix(before, prefix) && captionJoinHyphen(before[len(prefix):]):
+		if len(out) == 0 {
+			return nil
+		}
+		out = trimSpanTail(out, len(before)-len(prefix))
+		if out == nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	out = append(out, next...)
+	if captionSpanText(out) != after {
+		return nil
+	}
+	return out
+}
+
+// captionJoinHyphen reports whether removed is exactly one trailing hyphen the
+// hyphen-aware join dropped from the earlier caption line.
+func captionJoinHyphen(removed string) bool {
+	switch removed {
+	case "-", "\u2010", "\u2011":
+		return true
+	}
+	return false
+}
+
+// trimSpanTail removes n bytes from the end of a span list, dropping spans
+// that become empty. It returns nil when the spans are shorter than n.
+func trimSpanTail(spans []idm.Span, n int) []idm.Span {
+	out := append([]idm.Span(nil), spans...)
+	for n > 0 && len(out) > 0 {
+		last := &out[len(out)-1]
+		if len(last.Text) <= n {
+			n -= len(last.Text)
+			out = out[:len(out)-1]
+			continue
+		}
+		last.Text = last.Text[:len(last.Text)-n]
+		n = 0
+	}
+	if n != 0 || len(out) == 0 {
+		return nil
+	}
+	for _, s := range out {
+		if s.Text == "" {
+			return nil
+		}
+	}
+	return out
+}
+
+// captionSpanText concatenates a span list's text.
+func captionSpanText(spans []idm.Span) string {
+	var b strings.Builder
+	for _, s := range spans {
+		b.WriteString(s.Text)
+	}
+	return b.String()
 }
 
 // truncateAlt limits Alt to altMaxRunes runes, preferring the last word
