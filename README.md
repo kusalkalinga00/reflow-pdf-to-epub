@@ -57,8 +57,10 @@ What comes out:
 - **Superscripts stay superscripts** — footnote markers and ordinal suffixes keep their raised
   type instead of arriving as inline digits.
 - **A print page list**, so "go to page 42" still works in a reflowed book.
-- **Figures embedded** — JPEG, PNG, grayscale and CMYK — and page breaks marked with EPUB
-  `pagebreak` semantics.
+- **Figures stay figures** — captioned diagrams and clear uncaptioned artwork become `<figure>`
+  images, with the caption in `<figcaption>` and the diagram's own labels in `alt`; a page-sized
+  or whole-page vector cover near the front becomes the EPUB cover. JPEG, PNG, grayscale and CMYK
+  images embed, and page breaks carry EPUB `pagebreak` semantics.
 - **An accessibility contract the writer enforces**: a document language is required, navigation
   landmarks are always emitted, and an image without `alt` is rejected. `alt=""` is allowed for
   decoration, because that is what empty alt means.
@@ -106,8 +108,8 @@ What a book carries:
 | Sections | Outline entries below chapter level become anchors inside the chapter file and nested `<ol>`/`navPoint` entries |
 | Page list | One anchor per printed page, wherever the page begins |
 | Tables | Ruled regions, or a ruled region split at its content change; cells rebuilt from words |
-| Figures | Embedded once per unique image, referenced from every place it appears |
-| Cover | The first page-sized figure near the front — including a cover whose title was read off the artwork by OCR — declared as the cover image |
+| Figures | A `Figure N` caption anchors a diagram or picture region; captioned regions are kept, while uncaptioned artwork is kept only when it is clearly a diagram or picture. The region is rasterised at 144 DPI unless one upright image can be reused, its caption becomes `<figcaption>`, and text drawn inside it becomes `alt` (capped at 250 runes) instead of body prose |
+| Cover | The first page-sized figure near the front, or a page 1–3 vector page whose artwork covers at least 60% with little text, is declared as the cover image and removed from the chapters; cover words are dropped, not left in the reading flow |
 | Footnotes | A marked, small-type paragraph at the foot of a page becomes an `aside epub:type="footnote"` when the page's text cites its marker; the reference becomes a noteref link |
 | Links | URL annotations become `<a href>`; a link to another page becomes a link to that page's anchor, in the chapter that holds it |
 | Running heads | Detected by masked repetition across pages, removed from the text |
@@ -575,8 +577,11 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
 - **Links a book cannot offer are skipped by name.** Only `http`, `https` and `mailto` targets are
   carried; `javascript:`, `data:`, `file:` and links to other documents are counted in the report.
   A link to a page that carries no anchor (a blank page) stays as plain text.
-- **Vector figures and alpha** are not preserved: a PDF's vector art becomes an embedded raster or
-  is skipped, and PNG alpha is flattened.
+- **Vector figures are rasterised and alpha is flattened.** A recovered vector diagram is rendered
+  at 144 DPI as one raster image; its vector data is not kept. Labels drawn inside a figure live
+  in the image and its `alt` text, capped at 250 runes, not in the reading flow. Only `Figure N`
+  captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
+  artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
   so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
   OCR can read still reflow as T2.
