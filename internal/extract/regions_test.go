@@ -282,6 +282,51 @@ func TestRenderRegionsRotatedSpanMatchesFullPage(t *testing.T) {
 	}
 }
 
+// TestRenderRegionsOffsetCropFullPageMatchesFullRender requests the whole
+// offset crop box on an asymmetric page for quarter turns and checks the
+// result matches the PDFium full-page render pixel for pixel, pinning
+// rotation and non-zero origin together.
+func TestRenderRegionsOffsetCropFullPageMatchesFullRender(t *testing.T) {
+	const (
+		mediaBox = "[100 100 400 500]"
+		cropBox  = "[120 120 380 480]"
+	)
+	crop := idm.Rect{X0: 120, Y0: 120, X1: 380, Y1: 480}
+
+	for _, deg := range []int{90, 270} {
+		t.Run("rotate "+strconv.Itoa(deg), func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return mediaBox }),
+				testpdf.WithCropBox(func(int) string { return cropBox }),
+				testpdf.WithRotate(1, deg),
+				testpdf.WithPaths(1,
+					filledRect(150, 300, 220, 350, regionRed),
+					filledRect(250, 140, 340, 220, regionBlue),
+				),
+			)
+			e := newRegionExtractor(t)
+			full := renderFullPageRegion(t, e, bytes.NewReader(pdf), int64(len(pdf)), 0)
+
+			images := renderRegionImages(t, e, pdf, RegionRequest{Page: 1, BBox: crop})
+			img := images[0]
+			if img == nil {
+				t.Fatal("full crop region is nil")
+			}
+			decoded := decodeRegion(t, img)
+			if decoded.Bounds() != full.Bounds() {
+				t.Fatalf("crop size = %v, full-page render = %v", decoded.Bounds(), full.Bounds())
+			}
+			for y := full.Bounds().Min.Y; y < full.Bounds().Max.Y; y++ {
+				for x := full.Bounds().Min.X; x < full.Bounds().Max.X; x++ {
+					if !nearRGB(decoded.At(x, y), rgbOf(full.At(x, y)), 0) {
+						t.Fatalf("pixel (%d,%d) = %v, full-page render = %v", x, y, decoded.At(x, y), full.At(x, y))
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestRenderRegionsFlippedImageMatchesFullPage places an image with a
 // negative-d matrix (the PDF idiom for a vertically flipped tile) and checks
 // the cropped region matches the full-page PDFium render pixel for pixel, so
