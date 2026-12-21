@@ -4,13 +4,16 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/figures"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
 )
 
-// Annotation detection thresholds, from M3-C5 W5.
+// Annotation detection thresholds, from M3-C5 W5 and review r1.
 const (
 	// annotationSizeRatio is the largest annotation font size relative to the
 	// document body size.
@@ -21,18 +24,26 @@ const (
 	// annotationMarginBody is how far into the margin column an annotation
 	// must start, measured in body line heights from the body-left margin.
 	annotationMarginBody = 2.0
-	// annotationClusterGap is the largest vertical gap between two lines of
-	// one annotation cluster, as a multiple of line height.
-	annotationClusterGap = 1.5
-	// annotationClusterX is the x0 tolerance for clustering two lines that do
-	// not overlap horizontally.
-	annotationClusterX = 3.0
+	// annotationClusterGapFraction is the largest vertical gap between two
+	// lines of one annotation cluster, as a fraction of the line's em size.
+	annotationClusterGapFraction = 0.47
+	// annotationClusterEdge is the tolerance for two note lines sharing a
+	// left or right edge.
+	annotationClusterEdge = 3.0
 	// annotationClusterSize is the largest size difference between two lines
 	// of one cluster, in points.
 	annotationClusterSize = 0.5
 	// annotationCaptionTolerance allows a caption to sit a hair below the
 	// run's top line when deciding whether it sits directly above.
 	annotationCaptionTolerance = 0.5
+	// annotationBandExpandFactor is how many annotation line heights the run
+	// band is expanded by at each edge when assigning a wrapped note cluster.
+	annotationBandExpandFactor = 1.5
+	// annotationMaxBodyPageRatio gates slide-like documents whose body text
+	// is very large relative to the page: body / min page dimension > 2.5%.
+	annotationMaxBodyPageRatio = 0.025
+	// annotationMaxIterations bounds the accepted-skip fixed point.
+	annotationMaxIterations = 8
 )
 
 var (
@@ -59,12 +70,22 @@ type codeAnnotationPlan struct {
 	byAnchor map[int][]plannedAnnotation
 }
 
-// provisionalRun is a contiguous monospaced run found while ignoring
-// candidate annotation blocks.
+// annotationCluster is one margin note built from candidate blocks.
+type annotationCluster struct {
+	blocks []int // original block indexes, top-down
+	bbox   idm.Rect
+	topY   float64
+	topX   float64
+	text   string
+	expand float64
+}
+
+// provisionalRun is a contiguous monospaced run found while ignoring accepted
+// annotation blocks.
 type provisionalRun struct {
 	page    int
 	column  int
-	lines   []int // original block indexes, in document order
+	lines   []int // original block indexes
 	bottomY float64
 	topY    float64
 	x0      float64
@@ -81,6 +102,12 @@ type preparedRun struct {
 	margin float64
 }
 
+// clusterAssignment binds one annotation cluster to the run it annotates.
+type clusterAssignment struct {
+	runIndex int
+	cluster  annotationCluster
+}
+
 // detectCodeAnnotations finds margin notes attached to code listings and
 // plans their removal from the reading flow. It works on the document after
 // layout.Apply and before GroupCode.
@@ -95,6 +122,9 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 
 	body := figures.BodyFontSize(doc.Blocks)
 	if body <= 0 {
+		return plan
+	}
+	if minDim := minPageDimension(doc.Pages); minDim > 0 && body/minDim > annotationMaxBodyPageRatio {
 		return plan
 	}
 
@@ -128,7 +158,11 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 	}
 
 	captions := make(map[int][]int)
+	candidatePages := make(map[int][]int)
 	for i, b := range doc.Blocks {
+		if candidates[i] {
+			candidatePages[b.Page] = append(candidatePages[b.Page], i)
+		}
 		if b.Kind != idm.KindParagraph || b.Mono || b.Kind.IsFurniture() {
 			continue
 		}
@@ -137,20 +171,139 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 		}
 	}
 
-	margins := make(map[int]float64)
-	candidatePages := make(map[int][]int)
-	for i, b := range doc.Blocks {
-		if candidates[i] {
-			candidatePages[b.Page] = append(candidatePages[b.Page], i)
+	clustersByPage := make(map[int][]annotationCluster)
+	for page, ids := range candidatePages {
+		for _, raw := range clusterAnnotations(doc.Blocks, ids) {
+			clustersByPage[page] = append(clustersByPage[page], buildAnnotationCluster(doc.Blocks, raw))
 		}
 	}
+	if len(clustersByPage) == 0 {
+		return plan
+	}
 
-	runs := buildProvisionalRuns(doc, candidates)
-	prepared := make([]preparedRun, 0, len(runs))
-	for _, run := range runs {
-		if _, ok := candidatePages[run.page]; !ok {
+	// Start by ignoring every candidate so a listing's own note blocks do not
+	// split its band; then iterate to a fixed point where only accepted
+	// annotations are ignored, matching GroupCode's final skip set.
+	skipMask := make([]bool, len(doc.Blocks))
+	for i, c := range candidates {
+		if c {
+			skipMask[i] = true
+		}
+	}
+	margins := make(map[int]float64)
+	var lastPrepared []preparedRun
+	var lastAssignments []clusterAssignment
+	for iter := 0; iter < annotationMaxIterations; iter++ {
+		runs := buildProvisionalRuns(doc, skipMask)
+		prepared := prepareRuns(doc, runs, captions, byPage, pages, margins)
+		assignments, newSkip := assignAnnotationClusters(doc, clustersByPage, prepared, body)
+		lastPrepared = prepared
+		lastAssignments = assignments
+		if boolMasksEqual(skipMask, newSkip) {
+			return buildAnnotationPlan(doc, prepared, assignments)
+		}
+		skipMask = newSkip
+	}
+	return buildAnnotationPlan(doc, lastPrepared, lastAssignments)
+}
+
+// buildAnnotationPlan turns final cluster assignments into the plan consumed
+// by GroupCode.
+func buildAnnotationPlan(doc idm.Document, prepared []preparedRun, assignments []clusterAssignment) codeAnnotationPlan {
+	plan := codeAnnotationPlan{
+		skip:     make(map[int]bool),
+		byAnchor: make(map[int][]plannedAnnotation),
+	}
+	type anchored struct {
+		runIndex    int
+		anchorBlock int
+		cluster     annotationCluster
+	}
+	items := make([]anchored, 0, len(assignments))
+	for _, a := range assignments {
+		run := &prepared[a.runIndex]
+		top := doc.Blocks[a.cluster.blocks[0]]
+		anchorPos := nearestCodeLine(run.lines, doc.Blocks, top)
+		items = append(items, anchored{
+			runIndex:    a.runIndex,
+			anchorBlock: run.lines[anchorPos],
+			cluster:     a.cluster,
+		})
+	}
+	// Trailing note clusters that anchor the last code line below the run
+	// describe one wrapped margin note around the bottom of the listing.
+	merged := make([]anchored, 0, len(items))
+	used := make([]bool, len(items))
+	for i := range items {
+		if used[i] {
 			continue
 		}
+		item := items[i]
+		used[i] = true
+		run := &prepared[item.runIndex]
+		bottomBlock := run.lines[0]
+		for _, li := range run.lines[1:] {
+			if doc.Blocks[li].BBox.Y0 < doc.Blocks[bottomBlock].BBox.Y0 {
+				bottomBlock = li
+			}
+		}
+		if item.anchorBlock != bottomBlock || item.cluster.bbox.Y0 >= run.bottomY {
+			merged = append(merged, item)
+			continue
+		}
+		group := []anchored{item}
+		for j := i + 1; j < len(items); j++ {
+			if used[j] {
+				continue
+			}
+			other := items[j]
+			if other.runIndex == item.runIndex && other.anchorBlock == bottomBlock &&
+				other.cluster.bbox.Y0 < run.bottomY {
+				group = append(group, other)
+				used[j] = true
+			}
+		}
+		if len(group) == 1 {
+			merged = append(merged, item)
+			continue
+		}
+		sort.SliceStable(group, func(a, b int) bool {
+			return group[a].cluster.bbox.X0 < group[b].cluster.bbox.X0
+		})
+		combined := group[0].cluster
+		for _, g := range group[1:] {
+			combined.blocks = append(combined.blocks, g.cluster.blocks...)
+			combined.text = joinAnnotationLines(combined.text, g.cluster.text)
+			combined.bbox = unionRect(combined.bbox, g.cluster.bbox)
+			if g.cluster.topY > combined.topY {
+				combined.topY = g.cluster.topY
+			}
+			if g.cluster.topX < combined.topX {
+				combined.topX = g.cluster.topX
+			}
+		}
+		merged = append(merged, anchored{
+			runIndex: item.runIndex, anchorBlock: bottomBlock, cluster: combined,
+		})
+	}
+	for _, item := range merged {
+		plan.byAnchor[item.anchorBlock] = append(plan.byAnchor[item.anchorBlock], plannedAnnotation{
+			text:        item.cluster.text,
+			anchorBlock: item.anchorBlock,
+			topY:        item.cluster.topY,
+			topX:        item.cluster.topX,
+		})
+		for _, bi := range item.cluster.blocks {
+			plan.skip[bi] = true
+		}
+	}
+	return plan
+}
+
+// prepareRuns computes caption bands and page margins for each run.
+func prepareRuns(doc idm.Document, runs []provisionalRun, captions map[int][]int, byPage map[int][]int, pages map[int]idm.Page, margins map[int]float64) []preparedRun {
+	prepared := make([]preparedRun, 0, len(runs))
+	for _, run := range runs {
 		pr := prepareRun(run, doc.Blocks, captions[run.page])
 		if margin, ok := margins[run.page]; ok {
 			pr.margin = margin
@@ -160,32 +313,40 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 		}
 		prepared = append(prepared, pr)
 	}
-	if len(prepared) == 0 {
-		return plan
-	}
+	return prepared
+}
 
-	// Assign each candidate to the run it annotates.
-	runCandidates := make([][]int, len(prepared))
-	for page, cands := range candidatePages {
-		for _, ci := range cands {
-			b := doc.Blocks[ci]
-			centerY := (b.BBox.Y0 + b.BBox.Y1) / 2
+// assignAnnotationClusters attaches each cluster to the nearest eligible run
+// on its page and returns the accepted block skip mask.
+func assignAnnotationClusters(doc idm.Document, clustersByPage map[int][]annotationCluster, prepared []preparedRun, body float64) ([]clusterAssignment, []bool) {
+	newSkip := make([]bool, len(doc.Blocks))
+	var assignments []clusterAssignment
+	pages := make([]int, 0, len(clustersByPage))
+	for page := range clustersByPage {
+		pages = append(pages, page)
+	}
+	sort.Ints(pages)
+	for _, page := range pages {
+		for _, cluster := range clustersByPage[page] {
 			best := -1
 			bestDistance := math.Inf(1)
+			centerY := (cluster.bbox.Y0 + cluster.bbox.Y1) / 2
 			for ri := range prepared {
 				run := &prepared[ri]
 				if run.page != page {
 					continue
 				}
-				if centerY < run.bottomY || centerY > run.bandTop {
+				expand := annotationBandExpandFactor * cluster.expand
+				if cluster.bbox.Y0 > run.bandTop+expand ||
+					cluster.bbox.Y1 < run.bottomY-expand {
 					continue
 				}
-				if !annotationTie(b, doc.Blocks, run, body) {
+				if !clusterPassesTie(cluster, doc.Blocks, run, body) {
 					continue
 				}
 				dist := 0.0
-				if centerY > run.topY {
-					dist = centerY - run.topY
+				if centerY > run.bandTop {
+					dist = centerY - run.bandTop
 				} else if centerY < run.bottomY {
 					dist = run.bottomY - centerY
 				}
@@ -194,39 +355,83 @@ func detectCodeAnnotations(doc idm.Document) codeAnnotationPlan {
 					best = ri
 				}
 			}
-			if best >= 0 {
-				runCandidates[best] = append(runCandidates[best], ci)
+			if best < 0 {
+				continue
+			}
+			assignments = append(assignments, clusterAssignment{runIndex: best, cluster: cluster})
+			for _, bi := range cluster.blocks {
+				newSkip[bi] = true
 			}
 		}
 	}
+	return assignments, newSkip
+}
 
-	for ri := range prepared {
-		if len(runCandidates[ri]) == 0 {
+// clusterPassesTie reports whether every line of the cluster satisfies tie
+// rule (a) or (b) for run.
+func clusterPassesTie(cluster annotationCluster, blocks []idm.Block, run *preparedRun, body float64) bool {
+	for _, bi := range cluster.blocks {
+		if !annotationTie(blocks[bi], blocks, run, body) {
+			return false
+		}
+	}
+	return true
+}
+
+// buildAnnotationCluster builds one cluster from its top-down block indexes.
+func buildAnnotationCluster(blocks []idm.Block, ids []int) annotationCluster {
+	cluster := annotationCluster{
+		blocks: append([]int(nil), ids...),
+		bbox:   blocks[ids[0]].BBox,
+	}
+	top := blocks[ids[0]]
+	cluster.topY = top.BBox.Y1
+	cluster.topX = top.BBox.X0
+	cluster.text = top.Text
+	cluster.expand = annotationEffectiveSize(top)
+	for _, bi := range ids[1:] {
+		b := blocks[bi]
+		cluster.bbox = unionRect(cluster.bbox, b.BBox)
+		cluster.text = joinAnnotationLines(cluster.text, b.Text)
+		if s := annotationEffectiveSize(b); s > cluster.expand {
+			cluster.expand = s
+		}
+	}
+	if cluster.expand <= 0 {
+		cluster.expand = cluster.bbox.Height()
+	}
+	return cluster
+}
+
+// minPageDimension returns the smallest page side across the document.
+func minPageDimension(pages []idm.Page) float64 {
+	minDim := math.Inf(1)
+	for _, p := range pages {
+		if p.Width <= 0 || p.Height <= 0 {
 			continue
 		}
-		run := &prepared[ri]
-		clusters := clusterAnnotations(doc.Blocks, runCandidates[ri])
-		for _, cluster := range clusters {
-			text := doc.Blocks[cluster[0]].Text
-			for _, ci := range cluster[1:] {
-				text = normalize.JoinLines(text, doc.Blocks[ci].Text)
-			}
-			top := doc.Blocks[cluster[0]]
-			anchorPos := nearestCodeLine(run.lines, doc.Blocks, top)
-			anchorBlock := run.lines[anchorPos]
-			item := plannedAnnotation{
-				text:        text,
-				anchorBlock: anchorBlock,
-				topY:        top.BBox.Y1,
-				topX:        top.BBox.X0,
-			}
-			plan.byAnchor[anchorBlock] = append(plan.byAnchor[anchorBlock], item)
-			for _, ci := range cluster {
-				plan.skip[ci] = true
-			}
+		d := math.Min(p.Width, p.Height)
+		if d < minDim {
+			minDim = d
 		}
 	}
-	return plan
+	if math.IsInf(minDim, 1) {
+		return 0
+	}
+	return minDim
+}
+
+// boolMasksEqual reports whether two boolean masks are identical.
+func boolMasksEqual(a, b []bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // isAnnotationCandidate reports whether b satisfies the candidate rules.
@@ -241,11 +446,6 @@ func isAnnotationCandidate(b idm.Block, body float64, page idm.Page, boxes, excl
 		return false
 	}
 	if page.Width <= 0 || b.BBox.Width() <= 0 || b.BBox.Width() > annotationWidthRatio*page.Width {
-		return false
-	}
-	// Margin notes live on portrait book pages; landscape slides use the
-	// space beside a code panel for ordinary card labels.
-	if page.Height > 0 && page.Width > page.Height {
 		return false
 	}
 	cx := (b.BBox.X0 + b.BBox.X1) / 2
@@ -299,7 +499,7 @@ func buildProvisionalRuns(doc idm.Document, skip []bool) []provisionalRun {
 }
 
 // splitProvisionalSegment splits one same-page, same-column code segment at
-// pitch breaks, mirroring codeRuns.
+// the same local pitch breaks GroupCode uses.
 func splitProvisionalSegment(blocks []idm.Block, idxs []int) []provisionalRun {
 	if len(idxs) == 0 {
 		return nil
@@ -308,7 +508,6 @@ func splitProvisionalSegment(blocks []idm.Block, idxs []int) []provisionalRun {
 	for i, idx := range idxs {
 		lines[i] = blocks[idx]
 	}
-	median := medianPitch(lines)
 	var runs []provisionalRun
 	appendRun := func(sub []int, subLines []idm.Block) {
 		run := provisionalRun{
@@ -336,11 +535,9 @@ func splitProvisionalSegment(blocks []idm.Block, idxs []int) []provisionalRun {
 		runs = append(runs, run)
 	}
 	start := 0
-	for i := 1; i < len(idxs); i++ {
-		if pitchBreakAt(lines, i, median) {
-			appendRun(idxs[start:i], lines[start:i])
-			start = i
-		}
+	for _, b := range codeRunBreakPositions(idxs, lines) {
+		appendRun(idxs[start:b], lines[start:b])
+		start = b
 	}
 	appendRun(idxs[start:], lines[start:])
 	return runs
@@ -448,14 +645,14 @@ func clusterAnnotations(blocks []idm.Block, ids []int) [][]int {
 		for k, cluster := range clusters {
 			last := blocks[cluster[len(cluster)-1]]
 			gap := last.BBox.Y0 - b.BBox.Y1
-			if gap > annotationClusterGap*annotationLineHeight(last, b) {
+			if gap > annotationClusterGapLimit(last, b) {
 				continue
 			}
-			if !rectsOverlapX(last.BBox, b.BBox) &&
-				math.Abs(last.BBox.X0-b.BBox.X0) > annotationClusterX {
+			if !annotationSharesEdge(last.BBox, b.BBox) {
 				continue
 			}
-			if math.Abs(annotationSize(last)-annotationSize(b)) > annotationClusterSize {
+			sa, sb := annotationBlockSizes(last, b)
+			if math.Abs(sa-sb) > annotationClusterSize {
 				continue
 			}
 			if gap < bestGap {
@@ -472,33 +669,72 @@ func clusterAnnotations(blocks []idm.Block, ids []int) [][]int {
 	return clusters
 }
 
-// annotationSize is the size of a note line used by the cluster size test.
-func annotationSize(b idm.Block) float64 {
-	if b.FontSize > 0 {
-		return b.FontSize
+// annotationBlockSizes compares EmSize when both lines carry it, otherwise
+// FontSize. Cap-height FontSize noise on the same wrapped note is ignored.
+func annotationBlockSizes(a, b idm.Block) (float64, float64) {
+	if a.EmSize > 0 && b.EmSize > 0 {
+		return a.EmSize, b.EmSize
 	}
-	return b.EmSize
+	sa, sb := a.FontSize, b.FontSize
+	if sa <= 0 {
+		sa = a.EmSize
+	}
+	if sb <= 0 {
+		sb = b.EmSize
+	}
+	return sa, sb
 }
 
-// annotationLineHeight is the line height used for the cluster gap test.
-func annotationLineHeight(a, b idm.Block) float64 {
-	if h := math.Max(annotationSize(a), annotationSize(b)); h > 0 {
-		return h
+// annotationClusterGapLimit is the largest vertical gap allowed between two
+// lines of one annotation cluster.
+func annotationClusterGapLimit(a, b idm.Block) float64 {
+	sa, sb := annotationBlockSizes(a, b)
+	h := math.Max(sa, sb)
+	if h <= 0 {
+		h = math.Max(a.BBox.Height(), b.BBox.Height())
 	}
-	return math.Max(a.BBox.Height(), b.BBox.Height())
+	return annotationClusterGapFraction * h
 }
 
-func rectsOverlapX(a, b idm.Rect) bool {
-	return a.X0 < b.X1 && b.X0 < a.X1
+// annotationSharesEdge reports whether two note lines share a left or right
+// edge within the alignment tolerance.
+func annotationSharesEdge(a, b idm.Rect) bool {
+	return math.Abs(a.X0-b.X0) <= annotationClusterEdge ||
+		math.Abs(a.X1-b.X1) <= annotationClusterEdge
+}
+
+// annotationEffectiveSize is the trusted size of one note line.
+func annotationEffectiveSize(b idm.Block) float64 {
+	if b.EmSize > 0 {
+		return b.EmSize
+	}
+	return b.FontSize
+}
+
+// joinAnnotationLines joins two lines of one margin note. A visible compound
+// hyphen at a line break is kept, unlike body prose hyphenation.
+func joinAnnotationLines(a, b string) string {
+	a = strings.TrimRight(a, " \t")
+	b = strings.TrimLeft(b, " \t")
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	last, _ := utf8.DecodeLastRuneInString(a)
+	first, _ := utf8.DecodeRuneInString(b)
+	if (last == '-' || last == '\u2010' || last == '\u2011') &&
+		(unicode.IsLetter(first) || unicode.IsDigit(first)) {
+		return a + b
+	}
+	return normalize.JoinLines(a, b)
 }
 
 // nearestCodeLine returns the position in lines whose baseline is nearest
-// top's baseline. A note above the run's first line anchors to line 1.
+// top's baseline, over all run lines by geometry.
 func nearestCodeLine(lines []int, blocks []idm.Block, top idm.Block) int {
 	if len(lines) == 0 {
-		return 0
-	}
-	if top.BBox.Y0 >= blocks[lines[0]].BBox.Y0 {
 		return 0
 	}
 	best := 0
@@ -514,8 +750,8 @@ func nearestCodeLine(lines []int, blocks []idm.Block, top idm.Block) int {
 }
 
 // pageBodyMargin returns the page's body-left margin: the modal x0 of
-// full-width prose lines, falling back to the leftmost body block when the
-// page has no full-width prose.
+// full-width prose lines, falling back to the leftmost body block (ignoring
+// figures, tables and equations) when the page has no full-width prose.
 func pageBodyMargin(blocks []idm.Block, pageBlocks []int, page idm.Page) float64 {
 	if page.Width <= 0 || len(pageBlocks) == 0 {
 		return 0

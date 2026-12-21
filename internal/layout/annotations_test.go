@@ -252,8 +252,8 @@ func TestGroupCodeJoinsClusterAndCountsBlankLines(t *testing.T) {
 		monoLine("l3", 1, 72, 600, 6),
 		monoLine("l4", 1, 72, 580, 6),
 		monoLine("l5", 1, 72, 570, 6),
-		annNote("A hyphen-", 1, 350, 581, 450, 590),
-		annNote("ated note", 1, 350, 573, 450, 581),
+		annNote("A next-", 1, 350, 581, 450, 590),
+		annNote("token note", 1, 350, 573, 450, 581),
 	)
 
 	out := GroupCode(document(1, blocks...))
@@ -271,13 +271,312 @@ func TestGroupCodeJoinsClusterAndCountsBlankLines(t *testing.T) {
 		t.Fatalf("annotations = %+v, want 1", code[0].Annotations)
 	}
 	ann := code[0].Annotations[0]
-	if ann.Text != "A hyphenated note" {
-		t.Errorf("joined cluster = %q, want %q", ann.Text, "A hyphenated note")
+	if ann.Text != "A next-token note" {
+		t.Errorf("joined cluster = %q, want %q", ann.Text, "A next-token note")
 	}
 	if ann.Line != 5 {
 		t.Errorf("annotation line = %d, want 5 (blank line counted)", ann.Line)
 	}
 	if lines := strings.Split(code[0].Text, "\n"); len(lines) != 6 {
 		t.Errorf("code line count = %d, want 6: %q", len(lines), code[0].Text)
+	}
+}
+
+func annSizedNote(text string, pageNo int, x0, y0, x1, y1, fontSize, emSize float64) idm.Block {
+	return idm.Block{
+		Kind:       idm.KindParagraph,
+		Text:       text,
+		Page:       pageNo,
+		BBox:       idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
+		Confidence: 1,
+		FontSize:   fontSize,
+		EmSize:     emSize,
+	}
+}
+
+func annCodeFixture(pageNo int) []idm.Block {
+	blocks := annBodyLines(pageNo)
+	return append(blocks,
+		monoLine("l1", pageNo, 72, 600, 6),
+		monoLine("l2", pageNo, 72, 590, 6),
+		monoLine("l3", pageNo, 72, 580, 6),
+		monoLine("l4", pageNo, 72, 570, 6),
+		monoLine("l5", pageNo, 72, 560, 6),
+	)
+}
+
+func TestAnnotationClusterUsesEmSizeOverCapHeightNoise(t *testing.T) {
+	blocks := annCodeFixture(1)
+	blocks = append(blocks,
+		annSizedNote("Alpha margin line", 1, 350, 582, 450, 590, 6.0, 9.0),
+		annSizedNote("continues here.", 1, 350, 573, 450, 581, 6.8, 9.0),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("annotations = %+v, want one cluster despite FontSize noise", code)
+	}
+	if got, want := code[0].Annotations[0].Text, "Alpha margin line continues here."; got != want {
+		t.Errorf("cluster text = %q, want %q", got, want)
+	}
+}
+
+func TestAnnotationClusterRejectsDifferentSizes(t *testing.T) {
+	blocks := annCodeFixture(1)
+	blocks = append(blocks,
+		annSizedNote("First note", 1, 350, 582, 450, 590, 9.0, 9.0),
+		annSizedNote("Second note", 1, 350, 573, 450, 581, 9.0, 10.5),
+	)
+	out := GroupCode(document(1, blocks...))
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 2 {
+		t.Fatalf("annotations = %+v, want two clusters for different EmSize", code)
+	}
+}
+
+func TestAnnotationClusterGapRule(t *testing.T) {
+	t.Run("wrapped gap within threshold joins", func(t *testing.T) {
+		blocks := annCodeFixture(1)
+		blocks = append(blocks,
+			annSizedNote("Wrapped alpha", 1, 350, 590, 450, 598, 9.0, 9.0),
+			annSizedNote("continues here.", 1, 350, 578.5, 450, 586.5, 9.0, 9.0),
+		)
+		out := GroupCode(document(1, blocks...))
+		code := annCodeBlocks(out.Blocks)
+		if len(code) != 1 || len(code[0].Annotations) != 1 {
+			t.Fatalf("annotations = %+v, want one cluster at 3.5pt gap", code)
+		}
+	})
+	t.Run("distinct notes split at five point gap", func(t *testing.T) {
+		blocks := annCodeFixture(1)
+		blocks = append(blocks,
+			annSizedNote("Upper note", 1, 350, 590, 450, 598, 9.0, 9.0),
+			annSizedNote("Lower note", 1, 350, 577, 450, 585, 9.0, 9.0),
+		)
+		out := GroupCode(document(1, blocks...))
+		code := annCodeBlocks(out.Blocks)
+		if len(code) != 1 || len(code[0].Annotations) != 2 {
+			t.Fatalf("annotations = %+v, want two clusters at 5pt gap", code)
+		}
+	})
+}
+
+func TestAnnotationClusterEdgeRule(t *testing.T) {
+	t.Run("no shared edge stays separate", func(t *testing.T) {
+		blocks := annCodeFixture(1)
+		blocks = append(blocks,
+			annSizedNote("Left note", 1, 350, 582, 470, 590, 9.0, 9.0),
+			annSizedNote("Shifted note", 1, 380, 573, 500, 581, 9.0, 9.0),
+		)
+		out := GroupCode(document(1, blocks...))
+		code := annCodeBlocks(out.Blocks)
+		if len(code) != 1 || len(code[0].Annotations) != 2 {
+			t.Fatalf("annotations = %+v, want two clusters without shared edge", code)
+		}
+	})
+	t.Run("shared right edge joins", func(t *testing.T) {
+		blocks := annCodeFixture(1)
+		blocks = append(blocks,
+			annSizedNote("Right aligned", 1, 350, 582, 480, 590, 9.0, 9.0),
+			annSizedNote("second line.", 1, 380, 573, 481, 581, 9.0, 9.0),
+		)
+		out := GroupCode(document(1, blocks...))
+		code := annCodeBlocks(out.Blocks)
+		if len(code) != 1 || len(code[0].Annotations) != 1 {
+			t.Fatalf("annotations = %+v, want one right-aligned cluster", code)
+		}
+	})
+}
+
+func TestAnnotationGateSkipsSlideScaleDocument(t *testing.T) {
+	page := idm.Page{Number: 1, Width: 720, Height: 405, Provenance: idm.ProvenanceDigital}
+	blocks := []idm.Block{
+		{
+			Kind: idm.KindParagraph,
+			Text: "A slide body line with large type spanning most of the wide slide page for scale.",
+			Page: 1, BBox: idm.Rect{X0: 22, Y0: 350, X1: 700, Y1: 365},
+			Confidence: 1, FontSize: 16, EmSize: 16,
+		},
+		monoLine("l1", 1, 22, 300, 6),
+		monoLine("l2", 1, 22, 288, 6),
+		monoLine("l3", 1, 22, 276, 6),
+		annSizedNote("slide margin label", 1, 450, 280, 560, 290, 15, 20),
+	}
+	doc := idm.Document{Meta: idm.Metadata{Title: "Slides", Language: "en"}, Pages: []idm.Page{page}, Blocks: blocks}
+	out := GroupCode(doc)
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindCode && len(b.Annotations) != 0 {
+			t.Errorf("slide-scale document got annotation: %+v", b.Annotations)
+		}
+	}
+}
+
+func TestAnnotationGateAllowsLandscapePageInPortraitBook(t *testing.T) {
+	pages := []idm.Page{
+		{Number: 1, Width: 612, Height: 792, Provenance: idm.ProvenanceDigital},
+		{Number: 2, Width: 792, Height: 612, Provenance: idm.ProvenanceDigital},
+	}
+	var blocks []idm.Block
+	for i, y := range []float64{760, 740, 720} {
+		blocks = append(blocks, idm.Block{
+			Kind: idm.KindParagraph,
+			Text: "Portrait book prose line with ordinary body typography for the document scale check " + string(rune('a'+i)),
+			Page: 1, BBox: idm.Rect{X0: 72, Y0: y, X1: 520, Y1: y + 10},
+			Confidence: 1, FontSize: 10, EmSize: 10,
+		})
+	}
+	blocks = append(blocks,
+		monoLine("a = 1", 2, 72, 500, 6),
+		monoLine("b = 2", 2, 72, 490, 6),
+		monoLine("c = 3", 2, 72, 480, 6),
+		monoLine("d = 4", 2, 72, 470, 6),
+		annSizedNote("landscape page note", 2, 400, 474, 500, 482, 9, 9),
+	)
+	doc := idm.Document{Meta: idm.Metadata{Title: "Book", Language: "en"}, Pages: pages, Blocks: blocks}
+	out := GroupCode(doc)
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("code/annotations = %+v, want landscape listing annotated", code)
+	}
+	if got := code[0].Annotations[0].Text; got != "landscape page note" {
+		t.Errorf("annotation text = %q", got)
+	}
+}
+
+func TestGroupCodeSortsAnnotationsTopDown(t *testing.T) {
+	blocks := annBodyLines(1)
+	// Code lines arrive out of vertical order without an annotation gap, so
+	// the run keeps document order; note anchors then arrive bottom-up.
+	blocks = append(blocks,
+		monoLine("lower", 1, 72, 580, 6),
+		monoLine("upper", 1, 72, 600, 6),
+		annNote("Lower note", 1, 350, 573, 450, 581),
+		annNote("Upper note", 1, 350, 593, 450, 601),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 2 {
+		t.Fatalf("annotations = %+v, want two", code)
+	}
+	if got := []string{code[0].Annotations[0].Text, code[0].Annotations[1].Text}; got[0] != "Upper note" || got[1] != "Lower note" {
+		t.Errorf("annotation order = %v, want [Upper note Lower note]", got)
+	}
+}
+
+func TestGroupCodeDoesNotSplitIntactChunkAcrossAnnotation(t *testing.T) {
+	blocks := annBodyLines(1)
+	// Original chunk 1 has pitches 26.5 and 20 (median 23.25, no split). The
+	// merged sequence has tighter pitches, but must keep chunk 1 intact.
+	blocks = append(blocks,
+		monoLine("c1", 1, 72, 120, 6),
+		monoLine("c2", 1, 72, 93.5, 6),
+		monoLine("c3", 1, 72, 73.5, 6),
+		annNote("Margin note for chunk", 1, 350, 55, 460, 63),
+		monoLine("c4", 1, 72, 53.5, 6),
+		monoLine("c5", 1, 72, 43.5, 6),
+		monoLine("c6", 1, 72, 33.5, 6),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 {
+		t.Fatalf("got %d code blocks, want one intact listing: %+v", len(code), code)
+	}
+	if want := "c1\nc2\nc3\nc4\nc5\nc6"; code[0].Text != want {
+		t.Errorf("code text = %q, want %q", code[0].Text, want)
+	}
+	if len(code[0].Annotations) != 1 {
+		t.Errorf("annotations = %+v, want 1", code[0].Annotations)
+	}
+}
+
+func TestGroupCodeAnchorsNearestLineGeometry(t *testing.T) {
+	blocks := annBodyLines(1)
+	// lines[0] is the lower line; the note sits nearest the upper line.
+	blocks = append(blocks,
+		monoLine("lower", 1, 72, 560, 6),
+		monoLine("upper", 1, 72, 590, 6),
+		annNote("Nearest upper", 1, 350, 584, 450, 592),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 || len(code[0].Annotations) != 1 {
+		t.Fatalf("annotations = %+v, want one", code)
+	}
+	if got := code[0].Annotations[0].Line; got != 2 {
+		t.Errorf("annotation line = %d, want 2 (nearest upper line by geometry)", got)
+	}
+}
+
+func TestGroupCodeOrdersMergedRunByGeometry(t *testing.T) {
+	blocks := annBodyLines(1)
+	blocks = append(blocks,
+		monoLine("first", 1, 72, 600, 6),
+		annNote("Margin note between", 1, 350, 592, 460, 600),
+		monoLine("third", 1, 72, 580, 6),
+		monoLine("second", 1, 72, 590, 6),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 1 {
+		t.Fatalf("got %d code blocks, want 1", len(code))
+	}
+	if want := "first\nsecond\nthird"; code[0].Text != want {
+		t.Errorf("merged code order = %q, want %q", code[0].Text, want)
+	}
+}
+
+func TestGroupCodeKeepsRejectedCandidateBetweenListings(t *testing.T) {
+	blocks := annBodyLines(1)
+	prose := annNote("Rejected body margin candidate.", 1, 72, 585, 272, 593)
+	blocks = append(blocks,
+		monoLine("a1", 1, 72, 620, 6),
+		monoLine("a2", 1, 72, 610, 6),
+		monoLine("a3", 1, 72, 600, 6),
+		prose,
+		monoLine("b1", 1, 72, 570, 6),
+		monoLine("b2", 1, 72, 560, 6),
+		monoLine("b3", 1, 72, 550, 6),
+		annNote("Note beside second listing", 1, 350, 560, 470, 568),
+	)
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 2 {
+		t.Fatalf("got %d code blocks, want two listings split by rejected candidate", len(code))
+	}
+	if len(code[0].Annotations) != 0 || len(code[1].Annotations) != 1 {
+		t.Errorf("annotations = %+v / %+v, want second listing annotated only", code[0].Annotations, code[1].Annotations)
+	}
+	var found bool
+	for _, b := range out.Blocks {
+		if b.Kind == idm.KindParagraph && b.Text == prose.Text {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("rejected candidate was removed from the document")
 	}
 }
