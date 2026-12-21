@@ -741,10 +741,12 @@ func findCaptionGroups(doc idm.Document, body float64, clusters []graphicCluster
 	return groups, neverLabel
 }
 
-// bodyBoundaryLine is a full body-text line that can separate figure panels.
+// bodyBoundaryLine is a full body-text line (or another anchored caption
+// line) that can separate figure panels.
 type bodyBoundaryLine struct {
-	idx int
-	box idm.Rect
+	idx     int
+	box     idm.Rect
+	caption bool
 }
 
 // lineNearAnyCluster reports whether a line box is inside or within pad of a
@@ -822,21 +824,44 @@ func separatedByBodyBoundary(cand, unionBox idm.Rect, boundaries []bodyBoundaryL
 // every cluster left of the caption overlapping its vertical band of 11x body.
 func captionBandClusters(clusters []graphicCluster, anchor int, side bool, capBox idm.Rect, body float64, boundaries []bodyBoundaryLine) []int {
 	if side {
-		out := []int{anchor}
-		for i := range clusters {
-			if i == anchor {
-				continue
+		var captionBounds []bodyBoundaryLine
+		for _, bl := range boundaries {
+			if bl.caption {
+				captionBounds = append(captionBounds, bl)
 			}
-			c := clusters[i].bbox
-			if c.X1 > capBox.X0+captionRightEdgeSlack {
-				continue
-			}
-			if gapY(c, capBox) > captionBandPadBodies*body {
-				continue
-			}
-			out = append(out, i)
 		}
-		sort.Ints(out)
+		selected := map[int]bool{anchor: true}
+		unionBox := clusters[anchor].bbox
+		for {
+			added := false
+			for i := range clusters {
+				if selected[i] {
+					continue
+				}
+				c := clusters[i].bbox
+				if c.X1 > capBox.X0+captionRightEdgeSlack {
+					continue
+				}
+				if gapY(c, capBox) > captionBandPadBodies*body {
+					continue
+				}
+				if separatedByBodyBoundary(c, unionBox, captionBounds) {
+					continue
+				}
+				selected[i] = true
+				unionBox = unionRect(unionBox, c)
+				added = true
+			}
+			if !added {
+				break
+			}
+		}
+		out := make([]int, 0, len(selected))
+		for i := range clusters {
+			if selected[i] {
+				out = append(out, i)
+			}
+		}
 		return out
 	}
 	selected := map[int]bool{anchor: true}
@@ -882,12 +907,27 @@ type captionPlan struct {
 }
 
 // buildCaptionPlans grows each caption group into a band and merges groups
-// whose bands share a cluster, so one figure yields one captioned region.
-func buildCaptionPlans(groups []captionGroup, clusters []graphicCluster, body float64, boundaries []bodyBoundaryLine) []captionPlan {
+// whose bands share a cluster, so one figure yields one captioned region. Each
+// anchored caption line is a boundary for every other caption's band, so two
+// stacked captions never share one region.
+func buildCaptionPlans(doc idm.Document, groups []captionGroup, clusters []graphicCluster, body float64, boundaries []bodyBoundaryLine) []captionPlan {
 	var plans []captionPlan
 	owner := make(map[int]int)
-	for _, g := range groups {
-		band := captionBandClusters(clusters, g.anchor, g.side, g.bbox, body, boundaries)
+	for gi, g := range groups {
+		groupBoundaries := append([]bodyBoundaryLine(nil), boundaries...)
+		for gj, other := range groups {
+			if gj == gi {
+				continue
+			}
+			for _, line := range other.lines {
+				groupBoundaries = append(groupBoundaries, bodyBoundaryLine{
+					idx:     line,
+					box:     doc.Blocks[line].BBox,
+					caption: true,
+				})
+			}
+		}
+		band := captionBandClusters(clusters, g.anchor, g.side, g.bbox, body, groupBoundaries)
 		touched := make(map[int]bool)
 		for _, ci := range band {
 			if pi, ok := owner[ci]; ok {
@@ -1504,7 +1544,7 @@ func Detect(doc idm.Document) []Region {
 		spatial := spatialOrder(doc, pageBlocks)
 		groups, neverLabel := findCaptionGroups(doc, body, clusters, spatial)
 		boundaries := bodyBoundaryLines(doc, clusters, spatial, neverLabel, body)
-		plans := buildCaptionPlans(groups, clusters, body, boundaries)
+		plans := buildCaptionPlans(doc, groups, clusters, body, boundaries)
 
 		consumed := make(map[int]bool)
 		var states []captionRegionState

@@ -334,6 +334,22 @@ func sideBandDocument() idm.Document {
 	return doc
 }
 
+func stackedCaptionsDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(150, 450, 380, 600), [3]uint8{100, 150, 200}),
+		curvedG(1, rect(150, 200, 380, 350), [3]uint8{200, 80, 60}),
+	)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.1 Upper figure caption", rect(160, 435, 360, 440), 5.5),
+		para(1, "Figure 8.2 Lower figure caption", rect(160, 185, 360, 190), 5.5),
+	)
+	blocks = append(blocks, bodyRun(1, 50, 2)...)
+	doc.Blocks = blocks
+	return doc
+}
+
 func leftoverMergeDocument() idm.Document {
 	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
 	doc.Graphics = append(doc.Graphics,
@@ -1091,6 +1107,20 @@ func detectCases() []detectCase {
 				wantBox := rect(100-3.365, 300-3.365, 200+3.365, 400+3.365)
 				if !rectNear(r.BBox, wantBox, 1e-9) {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("two stacked figures with captions give two regions", stackedCaptionsDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				if len(regions) != 2 {
+					t.Fatalf("got %d regions, want 2: %+v", len(regions), regions)
+				}
+				for i, r := range regions {
+					if len(r.Caption) != 1 {
+						t.Fatalf("region %d Caption = %v, want one caption line", i, r.Caption)
+					}
+				}
+				if regions[0].Caption[0] == regions[1].Caption[0] {
+					t.Fatalf("regions share caption: %+v", regions)
 				}
 			}),
 		detectingCase("leftover fragment merges into captioned region", leftoverMergeDocument,
