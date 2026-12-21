@@ -36,6 +36,118 @@ func TestSyntheticCorpusPasses(t *testing.T) {
 	}
 }
 
+func TestSyntheticM3CasesEmitTheirStructure(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{"listing-annotations", `<aside class="listing-annotations">`},
+		{"aside-note", `<aside class="note">`},
+		{"inline-math", "x<sub>4</sub>"},
+		{"toc-page", `<li class="toc-depth-0">`},
+		{"index-page", `<li class="index-depth-0">`},
+		{"display-equation", `<figure class="equation">`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, tt.name)
+			result := convertCase(t, c)
+			chapter := chapterXHTML(t, result.EPUB)
+			if !strings.Contains(chapter, tt.want) {
+				t.Errorf("chapter missing %q:\n%s", tt.want, chapter)
+			}
+		})
+	}
+}
+
+func TestM3StructuralExpectationsAreOptionalAndEnforced(t *testing.T) {
+	zero := 0
+	tests := []struct {
+		name        string
+		caseName    string
+		mutate      func(*corpus.Case)
+		reference   bool
+		noExpect    bool
+		wantFailure string
+	}{
+		{
+			name:        "listing annotations",
+			caseName:    "listing-annotations",
+			mutate:      func(c *corpus.Case) { c.WantListingAnnotations = &zero },
+			wantFailure: "listing annotations = 1, want 0",
+		},
+		{
+			name:        "asides on a reference case",
+			caseName:    "aside-note",
+			mutate:      func(c *corpus.Case) { c.WantAsides = &zero },
+			reference:   true,
+			wantFailure: "asides = 1, want 0",
+		},
+		{
+			name:        "subscripts",
+			caseName:    "inline-math",
+			mutate:      func(c *corpus.Case) { c.WantSubscripts = &zero },
+			wantFailure: "subscripts = 1, want 0",
+		},
+		{
+			name:        "toc entries",
+			caseName:    "toc-page",
+			mutate:      func(c *corpus.Case) { c.WantTOCEntries = &zero },
+			wantFailure: "toc entries = 4, want 0",
+		},
+		{
+			name:        "index entries on a no-expectation case",
+			caseName:    "index-page",
+			mutate:      func(c *corpus.Case) { c.WantIndexEntries = &zero },
+			noExpect:    true,
+			wantFailure: "index entries = 10, want 0",
+		},
+		{
+			name:        "equations",
+			caseName:    "display-equation",
+			mutate:      func(c *corpus.Case) { c.WantEquations = &zero },
+			wantFailure: "equations = 1, want 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, tt.caseName)
+			c.Name = "structural"
+			c.Reference = tt.reference
+			c.NoExpectation = tt.noExpect
+			tt.mutate(&c)
+			r := corpus.Run([]corpus.Case{c})[0]
+			if r.Pass {
+				t.Fatalf("case passed despite structural expectation; failure=%q", r.Failure)
+			}
+			if !strings.Contains(r.Failure, tt.wantFailure) {
+				t.Errorf("failure = %q, want it to contain %q", r.Failure, tt.wantFailure)
+			}
+		})
+	}
+
+	// A nil pointer means unchecked, which is the default for loaded books.
+	for _, name := range []string{
+		"listing-annotations", "aside-note", "inline-math",
+		"toc-page", "index-page", "display-equation",
+	} {
+		t.Run("unchecked/"+name, func(t *testing.T) {
+			c := syntheticCase(t, name)
+			c.Name = "unchecked"
+			c.WantFigures = nil
+			c.WantListingAnnotations = nil
+			c.WantAsides = nil
+			c.WantEquations = nil
+			c.WantTOCEntries = nil
+			c.WantIndexEntries = nil
+			c.WantSubscripts = nil
+			if r := corpus.Run([]corpus.Case{c})[0]; !r.Pass {
+				t.Errorf("nil expectations rejected the case: %s", r.Failure)
+			}
+		})
+	}
+}
+
 func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 	names := make(map[string]bool)
 	for _, c := range corpus.Synthetic() {
@@ -54,6 +166,12 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"vector-figure",
 		"flipped-tiles",
 		"vector-cover",
+		"listing-annotations",
+		"aside-note",
+		"inline-math",
+		"toc-page",
+		"index-page",
+		"display-equation",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)

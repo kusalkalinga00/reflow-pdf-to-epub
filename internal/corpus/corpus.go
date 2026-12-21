@@ -61,6 +61,29 @@ type Case struct {
 	WantFigures *int
 	// WantCover requires the package document to declare a cover image.
 	WantCover bool
+
+	// The remaining structural expectations are optional in the same way as
+	// WantFigures: nil means "unchecked", and an explicit zero is a real
+	// expectation. Built-in cases default them to zero so a stage cannot
+	// switch itself on accidentally in a book without that feature.
+	//
+	// WantListingAnnotations requires an exact count of
+	// <aside class="listing-annotations"> blocks in chapter XHTML.
+	WantListingAnnotations *int
+	// WantAsides requires an exact count of content asides (note, exercise,
+	// sidebar and summary classes, not footnotes or listing annotations).
+	WantAsides *int
+	// WantEquations requires an exact count of <figure class="equation">
+	// blocks.
+	WantEquations *int
+	// WantTOCEntries requires an exact count of printed contents entries
+	// (<li class="toc-depth-N">).
+	WantTOCEntries *int
+	// WantIndexEntries requires an exact count of printed index entries
+	// (<li class="index-depth-N">).
+	WantIndexEntries *int
+	// WantSubscripts requires an exact count of <sub> elements.
+	WantSubscripts *int
 }
 
 // Result is the outcome of running one case.
@@ -262,17 +285,41 @@ func structuralProblems(c Case, epub epubLayout) []string {
 	if c.WantCover && !epub.Cover {
 		problems = append(problems, "cover-image missing from package.opf")
 	}
+	if c.WantListingAnnotations != nil && epub.ListingAnnotations != *c.WantListingAnnotations {
+		problems = append(problems, fmt.Sprintf("listing annotations = %d, want %d", epub.ListingAnnotations, *c.WantListingAnnotations))
+	}
+	if c.WantAsides != nil && epub.Asides != *c.WantAsides {
+		problems = append(problems, fmt.Sprintf("asides = %d, want %d", epub.Asides, *c.WantAsides))
+	}
+	if c.WantEquations != nil && epub.Equations != *c.WantEquations {
+		problems = append(problems, fmt.Sprintf("equations = %d, want %d", epub.Equations, *c.WantEquations))
+	}
+	if c.WantTOCEntries != nil && epub.TOCEntries != *c.WantTOCEntries {
+		problems = append(problems, fmt.Sprintf("toc entries = %d, want %d", epub.TOCEntries, *c.WantTOCEntries))
+	}
+	if c.WantIndexEntries != nil && epub.IndexEntries != *c.WantIndexEntries {
+		problems = append(problems, fmt.Sprintf("index entries = %d, want %d", epub.IndexEntries, *c.WantIndexEntries))
+	}
+	if c.WantSubscripts != nil && epub.Subscripts != *c.WantSubscripts {
+		problems = append(problems, fmt.Sprintf("subscripts = %d, want %d", epub.Subscripts, *c.WantSubscripts))
+	}
 	return problems
 }
 
 // epubLayout is what the corpus checks about the produced archive beyond its
 // extracted text.
 type epubLayout struct {
-	Figures int
-	Cover   bool
+	Figures            int
+	Cover              bool
+	ListingAnnotations int
+	Asides             int
+	Equations          int
+	TOCEntries         int
+	IndexEntries       int
+	Subscripts         int
 }
 
-// inspectEPUB counts the <figure> elements in the chapter XHTML and reports
+// inspectEPUB counts the structural markers in the chapter XHTML and reports
 // whether the package document declares a cover image. Counting the emitted
 // EPUB, not a document signal, ties the expectation to what a reader opens;
 // the cover becomes an OPF manifest item, not a <figure>.
@@ -306,6 +353,14 @@ func inspectEPUB(epub []byte) (epubLayout, error) {
 			continue
 		}
 		out.Figures += strings.Count(text, "<figure")
+		out.ListingAnnotations += strings.Count(text, `<aside class="listing-annotations">`)
+		for _, kind := range []string{"note", "exercise", "sidebar", "summary"} {
+			out.Asides += strings.Count(text, `<aside class="`+kind+`">`)
+		}
+		out.Equations += strings.Count(text, `<figure class="equation">`)
+		out.TOCEntries += strings.Count(text, `<li class="toc-depth-`)
+		out.IndexEntries += strings.Count(text, `<li class="index-depth-`)
+		out.Subscripts += strings.Count(text, "<sub>")
 	}
 	return out, nil
 }
