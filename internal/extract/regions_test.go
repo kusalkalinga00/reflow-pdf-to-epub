@@ -875,6 +875,80 @@ func medianDuration(ds []time.Duration) time.Duration {
 	return sorted[len(sorted)/2]
 }
 
+// TestRenderRegionsHonoursRequestDPI checks that 288 DPI yields about twice
+// the pixels of 144 DPI for the same region, that DPI 0 means 144, and that
+// mixed DPIs on one page all render correctly in one call.
+func TestRenderRegionsHonoursRequestDPI(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1, filledRect(40, 40, 140, 140, regionRed)),
+	)
+	bbox := idm.Rect{X0: 40, Y0: 40, X1: 140, Y1: 140}
+	reqs := []RegionRequest{
+		{Page: 1, BBox: bbox, DPI: 0},
+		{Page: 1, BBox: bbox, DPI: 144},
+		{Page: 1, BBox: bbox, DPI: 288},
+		{Page: 1, BBox: bbox, DPI: 144, JPEG: true},
+		{Page: 1, BBox: bbox, DPI: 288, JPEG: true},
+	}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf, reqs...)
+
+	for i, img := range images {
+		if img == nil {
+			t.Fatalf("images[%d] is nil for %+v", i, reqs[i])
+		}
+		decoded := decodeRegion(t, img)
+		b := decoded.Bounds()
+		if b.Dx() != img.PixelWidth || b.Dy() != img.PixelHeight {
+			t.Errorf("images[%d] decoded %dx%d != reported %dx%d", i, b.Dx(), b.Dy(), img.PixelWidth, img.PixelHeight)
+		}
+		if !nearRGB(decoded.At(b.Dx()/2, b.Dy()/2), [3]uint8{255, 0, 0}, 20) {
+			t.Errorf("images[%d] centre = %v, want red", i, decoded.At(b.Dx()/2, b.Dy()/2))
+		}
+	}
+
+	base := images[1]
+	if absInt(base.PixelWidth-200) > 1 || absInt(base.PixelHeight-200) > 1 {
+		t.Fatalf("144 DPI size = %dx%d, want 200x200 (±1)", base.PixelWidth, base.PixelHeight)
+	}
+	for _, i := range []int{0, 3} {
+		if images[i].PixelWidth != base.PixelWidth || images[i].PixelHeight != base.PixelHeight {
+			t.Errorf("images[%d] size = %dx%d, want same as 144 DPI (%dx%d)",
+				i, images[i].PixelWidth, images[i].PixelHeight, base.PixelWidth, base.PixelHeight)
+		}
+	}
+	for _, i := range []int{2, 4} {
+		high := images[i]
+		if absInt(high.PixelWidth-2*base.PixelWidth) > 2 || absInt(high.PixelHeight-2*base.PixelHeight) > 2 {
+			t.Errorf("images[%d] 288 DPI size = %dx%d, want about 2x 144 DPI (%dx%d)",
+				i, high.PixelWidth, high.PixelHeight, 2*base.PixelWidth, 2*base.PixelHeight)
+		}
+	}
+}
+
+// TestRenderRegionsDPICapScales checks that the long-side cap grows
+// proportionally at higher DPI instead of staying fixed at 1600.
+func TestRenderRegionsDPICapScales(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 900 600]" }),
+		testpdf.WithPaths(1, filledRect(0, 0, 900, 600, regionRed)),
+	)
+	full := idm.Rect{X0: 0, Y0: 0, X1: 900, Y1: 600}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf,
+		RegionRequest{Page: 1, BBox: full, DPI: 288},
+	)
+	img := images[0]
+	if img == nil {
+		t.Fatal("288 DPI region image is nil")
+	}
+	if img.PixelWidth != 3200 {
+		t.Errorf("288 DPI capped width = %d, want 3200", img.PixelWidth)
+	}
+	if absInt(img.PixelHeight-2133) > 1 {
+		t.Errorf("288 DPI capped height = %d, want 2133 (±1)", img.PixelHeight)
+	}
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
 func renderFullPageRegion(t *testing.T, e *PDFium, src io.ReaderAt, size int64, pageIndex int) *image.RGBA {
