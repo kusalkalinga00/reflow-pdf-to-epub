@@ -405,6 +405,21 @@ func smallDiagramDocument() idm.Document {
 	return doc
 }
 
+func clampedBoxDocument() idm.Document {
+	page := testPage(1)
+	page.Width, page.Height = 250, 350
+	page.Box = rect(50, 50, 300, 400)
+	doc := idm.Document{Pages: []idm.Page{page}}
+	doc.Graphics = append(doc.Graphics,
+		curvedG(1, rect(50, 50, 100, 120), [3]uint8{100, 150, 200}),
+		pathG(1, rect(104, 50, 150, 120)),
+		pathG(1, rect(120, 90, 150, 120)),
+	)
+	doc.Graphics[1].Fill = [3]uint8{200, 80, 40}
+	doc.Graphics[2].Fill = [3]uint8{40, 160, 90}
+	return doc
+}
+
 func passThroughDocument(upright bool, rotation int, withLabel bool) idm.Document {
 	page := testPage(1)
 	page.Rotation = rotation
@@ -645,6 +660,14 @@ func detectCases() []detectCase {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
 			}),
+		detectingCase("region padding clamps to a non-zero-origin page box", clampedBoxDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				wantBox := rect(50, 50, 150+2, 120+2)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
 		detectingCase("single upright image passes through", func() idm.Document {
 			return passThroughDocument(true, 0, false)
 		}, func(t *testing.T, doc idm.Document, regions []Region) {
@@ -746,6 +769,56 @@ func regionMentions(r Region, idx int) bool {
 		}
 	}
 	return false
+}
+
+func TestUnionAreaExact(t *testing.T) {
+	tests := []struct {
+		name  string
+		rects []idm.Rect
+		want  float64
+	}{
+		{
+			name: "empty",
+		},
+		{
+			name:  "single rect",
+			rects: []idm.Rect{rect(0, 0, 10, 10)},
+			want:  100,
+		},
+		{
+			name: "overlapping rects count overlap once not sum or bbox",
+			// sum = 200, bbox = 225, exact union = 175
+			rects: []idm.Rect{rect(0, 0, 10, 10), rect(5, 5, 15, 15)},
+			want:  175,
+		},
+		{
+			name:  "identical rects",
+			rects: []idm.Rect{rect(0, 0, 10, 10), rect(0, 0, 10, 10)},
+			want:  100,
+		},
+		{
+			name:  "disjoint rects",
+			rects: []idm.Rect{rect(0, 0, 10, 10), rect(20, 0, 30, 10)},
+			want:  200,
+		},
+		{
+			name:  "touching rects do not double count",
+			rects: []idm.Rect{rect(0, 0, 10, 10), rect(10, 0, 20, 10)},
+			want:  200,
+		},
+		{
+			name:  "thin rules",
+			rects: []idm.Rect{rect(0, 0, 100, 1.5), rect(0, 10, 100, 11.5)},
+			want:  300,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := unionAreaExact(tt.rects); !rectNear(rect(0, 0, got, 1), rect(0, 0, tt.want, 1), 1e-9) {
+				t.Errorf("unionAreaExact = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestDetect(t *testing.T) {
