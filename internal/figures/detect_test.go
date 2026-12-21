@@ -772,6 +772,21 @@ func cropSafetyDocument() idm.Document {
 	return doc
 }
 
+// cropSafetyCapDocument checks that an unscaled huge stroke width from a
+// scaled slide producer is capped rather than ballooning the crop.
+func cropSafetyCapDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	body := curvedG(1, rect(100, 300, 150, 360), [3]uint8{100, 150, 200})
+	body.StrokeWidth = 400
+	doc.Graphics = append(doc.Graphics, body)
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 1.2 Capped stroke pad crop", rect(100, 280, 250, 286), 5.5),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
 // inCropLabelsDocument places small annotation lines between two wide-set
 // panels: they are inside the final region bbox but outside every cluster's
 // capture pad, so only the in-crop pass can claim them. Full-width body prose
@@ -1209,6 +1224,18 @@ func detectCases() []detectCase {
 				// [96.5,296.5,153.5,363.5]; the tiny arrowhead at 156..157.8
 				// joins the crop box; then the 3.365 region pad applies.
 				wantBox := rect(96.5-3.365, 296.5-3.365, 157.8+3.365, 363.5+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
+				}
+			}),
+		detectingCase("crop safety caps huge scaled stroke widths", cropSafetyCapDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				// Half of strokeWidth 400 is capped at 6pt plus 1.5pt = 7.5pt.
+				wantBox := rect(100-7.5-3.365, 300-7.5-3.365, 150+7.5+3.365, 360+7.5+3.365)
 				if !rectNear(r.BBox, wantBox, 1e-9) {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
