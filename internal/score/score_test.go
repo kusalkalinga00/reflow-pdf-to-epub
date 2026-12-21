@@ -406,6 +406,58 @@ func TestFigureRegionsSignalAndIssue(t *testing.T) {
 	}
 }
 
+func TestStructureSignalsAreInfoOnly(t *testing.T) {
+	aside := func(id, role string) *idm.Aside {
+		return &idm.Aside{ID: id, Kind: "note", Title: "NOTE", Role: role}
+	}
+	titleBlock := block(idm.KindParagraph, 1)
+	titleBlock.Aside = aside("aside-1", "title")
+	bodyBlock := block(idm.KindParagraph, 1)
+	bodyBlock.Aside = aside("aside-1", "body")
+	otherAside := block(idm.KindParagraph, 1)
+	otherAside.Aside = aside("aside-2", "body")
+
+	code := block(idm.KindCode, 1)
+	code.Mono = true
+	code.Text = "x = 1\ny = 2"
+	code.Annotations = []idm.CodeAnnotation{
+		{Line: 1, Text: "sets x"},
+		{Line: 2, Text: "sets y"},
+	}
+	equation := block(idm.KindEquation, 1)
+	equation.Text = ""
+	equation.Image = &idm.Image{Data: []byte("png"), MediaType: "image/png"}
+	toc := block(idm.KindTOCEntry, 1)
+	toc.TOC = &idm.TOCEntry{Depth: 0, Title: "One"}
+	index := block(idm.KindIndexEntry, 1)
+	index.Index = &idm.IndexEntry{Depth: 0}
+
+	doc := document(2, 0.3,
+		block(idm.KindParagraph, 1),
+		titleBlock, bodyBlock, otherAside, code, equation, toc, index,
+	)
+	report := score.Evaluate(doc, paragraphs(), []string{"Chapter One"})
+
+	if report.Signals.Asides != 2 {
+		t.Errorf("asides = %d, want 2 distinct IDs", report.Signals.Asides)
+	}
+	if report.Signals.Equations != 1 {
+		t.Errorf("equations = %d, want 1", report.Signals.Equations)
+	}
+	if report.Signals.TOCEntries != 1 {
+		t.Errorf("toc entries = %d, want 1", report.Signals.TOCEntries)
+	}
+	if report.Signals.IndexEntries != 1 {
+		t.Errorf("index entries = %d, want 1", report.Signals.IndexEntries)
+	}
+	if report.Signals.CodeAnnotations != 2 {
+		t.Errorf("code annotations = %d, want 2 entries", report.Signals.CodeAnnotations)
+	}
+	if report.Score != 100 {
+		t.Errorf("score = %d, want 100: structure signals are info only: %v", report.Score, report.Issues)
+	}
+}
+
 func TestSummaryMatchesTier(t *testing.T) {
 	structured := score.Evaluate(document(1, 0.3, block(idm.KindParagraph, 1)), paragraphs(), []string{"Chapter One"})
 	if !strings.Contains(structured.Summary, "Structured") {
