@@ -1,0 +1,219 @@
+package extract
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"strconv"
+	"testing"
+
+	"github.com/klippa-app/go-pdfium/requests"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
+)
+
+var (
+	regionRed  = [3]float64{1, 0, 0}
+	regionBlue = [3]float64{0, 0, 1}
+)
+
+func newRegionExtractor(t *testing.T) *PDFium {
+	t.Helper()
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+func renderRegionImages(t *testing.T, e *PDFium, pdf []byte, reqs ...RegionRequest) []*idm.Image {
+	t.Helper()
+	images, err := e.RenderRegions(context.Background(), bytes.NewReader(pdf), int64(len(pdf)), "", reqs)
+	if err != nil {
+		t.Fatalf("RenderRegions: %v", err)
+	}
+	if len(images) != len(reqs) {
+		t.Fatalf("RenderRegions returned %d images, want %d", len(images), len(reqs))
+	}
+	return images
+}
+
+func decodeRegion(t *testing.T, img *idm.Image) image.Image {
+	t.Helper()
+	if img == nil {
+		t.Fatal("image is nil")
+	}
+	var (
+		decoded image.Image
+		err     error
+	)
+	switch img.MediaType {
+	case "image/png":
+		decoded, err = png.Decode(bytes.NewReader(img.Data))
+	case "image/jpeg":
+		decoded, err = jpeg.Decode(bytes.NewReader(img.Data))
+	default:
+		t.Fatalf("MediaType = %q, want image/png or image/jpeg", img.MediaType)
+	}
+	if err != nil {
+		t.Fatalf("decode %s: %v", img.MediaType, err)
+	}
+	return decoded
+}
+
+func filledRect(x0, y0, x1, y1 float64, rgb [3]float64) testpdf.Path {
+	return testpdf.Path{
+		Ops:     []testpdf.PathOp{{Op: "re", Args: []float64{x0, y0, x1 - x0, y1 - y0}}},
+		Fill:    true,
+		FillRGB: rgb,
+	}
+}
+
+func nearRGB(c color.Color, want [3]uint8, tol int) bool {
+	r, g, b, _ := c.RGBA()
+	return absInt(int(r>>8)-int(want[0])) <= tol &&
+		absInt(int(g>>8)-int(want[1])) <= tol &&
+		absInt(int(b>>8)-int(want[2])) <= tol
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// TestRenderRegionsMapsRotationsAndBoxes requests a region around one of two
+// coloured rectangles on pages with every rotation and with non-zero-origin
+// media and crop boxes. The crop must contain only the requested rectangle,
+// centred, with the swapped pixel dimensions for quarter turns.
+func TestRenderRegionsMapsRotationsAndBoxes(t *testing.T) {
+	type geometry struct {
+		name     string
+		mediaBox string
+		cropBox  string
+		red      idm.Rect
+		blue     idm.Rect
+		request  idm.Rect
+	}
+
+	geometries := []geometry{
+		{
+			name:     "default media box",
+			mediaBox: "[0 0 300 400]",
+			red:      idm.Rect{X0: 40, Y0: 40, X1: 90, Y1: 70},
+			blue:     idm.Rect{X0: 200, Y0: 250, X1: 250, Y1: 280},
+			request:  idm.Rect{X0: 30, Y0: 30, X1: 100, Y1: 80},
+		},
+		{
+			name:     "non-zero media box origin",
+			mediaBox: "[100 100 400 500]",
+			red:      idm.Rect{X0: 140, Y0: 140, X1: 190, Y1: 170},
+			blue:     idm.Rect{X0: 300, Y0: 350, X1: 350, Y1: 380},
+			request:  idm.Rect{X0: 130, Y0: 130, X1: 200, Y1: 180},
+		},
+		{
+			name:     "crop box inside non-zero media box",
+			mediaBox: "[100 100 400 500]",
+			cropBox:  "[120 120 380 480]",
+			red:      idm.Rect{X0: 150, Y0: 160, X1: 200, Y1: 190},
+			blue:     idm.Rect{X0: 300, Y0: 300, X1: 350, Y1: 330},
+			request:  idm.Rect{X0: 140, Y0: 150, X1: 210, Y1: 200},
+		},
+	}
+
+	for _, g := range geometries {
+		for _, deg := range []int{0, 90, 180, 270} {
+			t.Run(g.name+"/rotate "+strconv.Itoa(deg), func(t *testing.T) {
+				opts := []testpdf.Option{
+					testpdf.WithMediaBox(func(int) string { return g.mediaBox }),
+					testpdf.WithRotate(1, deg),
+					testpdf.WithPaths(1,
+						filledRect(g.red.X0, g.red.Y0, g.red.X1, g.red.Y1, regionRed),
+						filledRect(g.blue.X0, g.blue.Y0, g.blue.X1, g.blue.Y1, regionBlue),
+					),
+				}
+				if g.cropBox != "" {
+					opts = append(opts, testpdf.WithCropBox(func(int) string { return g.cropBox }))
+				}
+				pdf := testpdf.Build(1, opts...)
+
+				images := renderRegionImages(t, newRegionExtractor(t), pdf, RegionRequest{
+					Page: 1,
+					BBox: g.request,
+				})
+				img := images[0]
+				if img == nil {
+					t.Fatal("region image is nil")
+				}
+				if img.MediaType != "image/png" {
+					t.Errorf("MediaType = %q, want image/png", img.MediaType)
+				}
+				if img.Upright {
+					t.Error("Upright = true, want false")
+				}
+
+				wantW, wantH := 140, 100
+				if deg == 90 || deg == 270 {
+					wantW, wantH = wantH, wantW
+				}
+				if absInt(img.PixelWidth-wantW) > 1 || absInt(img.PixelHeight-wantH) > 1 {
+					t.Errorf("PixelWidth x PixelHeight = %dx%d, want %dx%d (±1)", img.PixelWidth, img.PixelHeight, wantW, wantH)
+				}
+
+				decoded := decodeRegion(t, img)
+				b := decoded.Bounds()
+				if b.Dx() != img.PixelWidth || b.Dy() != img.PixelHeight {
+					t.Errorf("decoded size = %dx%d, want %dx%d", b.Dx(), b.Dy(), img.PixelWidth, img.PixelHeight)
+				}
+				if !nearRGB(decoded.At(b.Dx()/2, b.Dy()/2), [3]uint8{255, 0, 0}, 12) {
+					t.Errorf("centre pixel = %v, want red", decoded.At(b.Dx()/2, b.Dy()/2))
+				}
+				for _, p := range []image.Point{{2, 2}, {b.Dx() - 3, 2}, {2, b.Dy() - 3}, {b.Dx() - 3, b.Dy() - 3}} {
+					if !nearRGB(decoded.At(p.X, p.Y), [3]uint8{255, 255, 255}, 12) {
+						t.Errorf("margin pixel %v = %v, want white", p, decoded.At(p.X, p.Y))
+					}
+				}
+				for y := b.Min.Y; y < b.Max.Y; y++ {
+					for x := b.Min.X; x < b.Max.X; x++ {
+						r, g, bl, _ := decoded.At(x, y).RGBA()
+						if bl>>8 > 150 && r>>8 < 100 && g>>8 < 100 {
+							t.Fatalf("pixel (%d,%d) = %v contains the other rectangle", x, y, decoded.At(x, y))
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// renderFullPageRegion returns the PDFium full-page render at regionDPI with
+// transparency composited on white, so tests can use it as ground truth.
+func renderFullPageRegion(t *testing.T, e *PDFium, pdf []byte, pageIndex int) *image.RGBA {
+	t.Helper()
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     bytes.NewReader(pdf),
+		FileReaderSize: int64(len(pdf)),
+	})
+	if err != nil {
+		t.Fatalf("OpenDocument: %v", err)
+	}
+	defer e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+
+	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: pageIndex}}
+	rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: regionDPI})
+	if err != nil {
+		t.Fatalf("RenderPageInDPI: %v", err)
+	}
+	defer rendered.Cleanup()
+	rgba, ok := rendered.Result.RenderedImage.(*image.RGBA)
+	if !ok || rgba == nil {
+		t.Fatal("full-page render is not RGBA")
+	}
+	return compositeOnWhite(rgba, rgba.Bounds())
+}
