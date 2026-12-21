@@ -853,9 +853,11 @@ func calloutFontToleranceDocument() idm.Document {
 	blocks = append(blocks,
 		para(1, "Figure 8.4 Callout font tolerance", rect(110, 280, 280, 286), 5.5),
 		para(1, "First callout label", rect(110, 398, 170, 404), 6.44),
-		para(1, "second wrapped line", rect(110, 408, 170, 414), 5.75),
+		// Continuation lines sit 6 pt above their parents, outside the 2 pt
+		// straddle reach, so only relative callout growth can claim them.
+		para(1, "second wrapped line", rect(110, 410, 170, 416), 5.75),
 		para(1, "Other callout head", rect(220, 398, 280, 404), 5.69),
-		para(1, "larger continuation", rect(220, 408, 280, 414), 6.47),
+		para(1, "larger continuation", rect(220, 410, 280, 416), 6.47),
 	)
 	doc.Blocks = blocks
 	return doc
@@ -870,8 +872,10 @@ func sameLineFragmentDocument() idm.Document {
 	blocks = append(blocks,
 		para(1, "Figure 8.5 Same line fragments", rect(110, 280, 280, 286), 5.5),
 		para(1, "Parent label", rect(252, 350, 290, 356), 6.4),
-		para(1, "layers", rect(295, 350, 330, 356), 6.4),
-		para(1, "layers.", rect(335, 350, 370, 356), 6.4),
+		// Fragments sit 6 pt away: outside the 2 pt straddle reach, inside
+		// 1.5x line height (9 pt) for same-line callout growth.
+		para(1, "layers", rect(296, 350, 330, 356), 6.4),
+		para(1, "layers.", rect(336, 350, 370, 356), 6.4),
 		para(1, "far fragment", rect(385, 350, 420, 356), 6.4),
 	)
 	doc.Blocks = blocks
@@ -889,6 +893,44 @@ func sparseAnnotationsDocument() idm.Document {
 		para(1, "first callout annotation line here", rect(250, 398, 370, 406), 8.0),
 		para(1, "second callout annotation line here", rect(250, 414, 370, 422), 8.0),
 	}
+	return doc
+}
+
+// promotedBoundaryDocument models p213: callout continuation promotes lines
+// that are themselves body boundary lines; a later in-crop neighbour must not
+// be blocked by those now-label lines.
+func promotedBoundaryDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 300, 400), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.6 Promoted boundary labels", rect(110, 280, 280, 286), 5.5),
+		para(1, "Base label line", rect(200, 300, 300, 306), 6.4),
+		para(1, "promoted boundary line one", rect(200, 288, 300, 294), 6.4),
+		para(1, "promoted boundary line two here", rect(200, 280, 300, 286), 6.4),
+		para(1, "in crop neighbour", rect(200, 274, 280, 280), 4.0),
+	)
+	doc.Blocks = blocks
+	return doc
+}
+
+// p235BracesDocument models JSON braces left of the crop beside mono labels.
+func p235BracesDocument() idm.Document {
+	doc := idm.Document{Pages: []idm.Page{testPage(1)}}
+	doc.Graphics = append(doc.Graphics, curvedG(1, rect(100, 300, 500, 520), [3]uint8{100, 150, 200}))
+	blocks := bodyRun(1, 650, 4)
+	blocks = append(blocks,
+		para(1, "Figure 8.7 JSON braces beside code labels", rect(110, 280, 360, 286), 5.5),
+		monoLine(1, `"instruction": "Convert 45 km"`, rect(85, 500, 300, 506), 4.2),
+		monoLine(1, `"output": "45 km"`, rect(85, 440, 230, 446), 4.2),
+		monoLine(1, `"instruction": "Spell word"`, rect(85, 380, 290, 386), 4.2),
+		monoLine(1, `"output": "Occasion"`, rect(85, 350, 240, 356), 4.2),
+		monoLine(1, "{", rect(72, 505, 74.2, 511.2), 6.35),
+		monoLine(1, "}", rect(72, 460, 74.2, 466.2), 6.19),
+		monoLine(1, "{", rect(72, 385, 74.2, 391.2), 6.02),
+		monoLine(1, "}", rect(72, 345, 74.2, 351.2), 6.36),
+	)
+	doc.Blocks = blocks
 	return doc
 }
 
@@ -1318,6 +1360,29 @@ func detectCases() []detectCase {
 				}
 				if r.BBox.X0 > 50 {
 					t.Fatalf("BBox = %v, want to include chained left straddlers", r.BBox)
+				}
+			}),
+		detectingCase("promoted labels do not block in-crop neighbours", promotedBoundaryDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8}) {
+					t.Fatalf("Labels = %v, want [5 6 7 8]", r.Labels)
+				}
+				if r.BBox.Y0 > 274 {
+					t.Fatalf("BBox = %v, want to include the in-crop neighbour", r.BBox)
+				}
+			}),
+		detectingCase("punctuation-only JSON braces join mono labels and expand crop", p235BracesDocument,
+			func(t *testing.T, doc idm.Document, regions []Region) {
+				r := expectOneRegion(t, doc, regions)
+				if !reflect.DeepEqual(r.Caption, []int{4}) {
+					t.Fatalf("Caption = %v, want [4]", r.Caption)
+				}
+				if !reflect.DeepEqual(r.Labels, []int{5, 6, 7, 8, 9, 10, 11, 12}) {
+					t.Fatalf("Labels = %v, want all mono labels and braces [5..12]", r.Labels)
+				}
+				if r.BBox.X0 > 72 {
+					t.Fatalf("BBox = %v, want crop to cover braces at x=72", r.BBox)
 				}
 			}),
 		detectingCase("callout font tolerance is relative in both directions", calloutFontToleranceDocument,
@@ -2044,6 +2109,51 @@ func TestUnionAreaExact(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := unionAreaExact(tt.rects); !rectNear(rect(0, 0, got, 1), rect(0, 0, tt.want, 1), 1e-9) {
 				t.Errorf("unionAreaExact = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPageTextColumnWidthFallback(t *testing.T) {
+	const body = 10.0
+	page1 := testPage(1)
+	page2 := testPage(2)
+	box := page1.Box
+	tests := []struct {
+		name      string
+		pageWidth float64
+		docWidth  float64
+		want      float64
+	}{
+		{
+			name:      "widest candidate below 35% page falls back to document width",
+			pageWidth: 120,
+			docWidth:  400,
+			want:      400,
+		},
+		{
+			name:      "widest candidate between 35% and 99% page is kept",
+			pageWidth: 300,
+			docWidth:  400,
+			want:      300,
+		},
+		{
+			name:      "narrow candidate without wider document line uses page margins",
+			pageWidth: 120,
+			docWidth:  0,
+			want:      box.Width() - 2*pageFallbackMargin,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := idm.Document{Pages: []idm.Page{page1, page2}}
+			doc.Blocks = append(doc.Blocks, para(1, "one two three four five", rect(10, 600, 10+tt.pageWidth, 606), body))
+			if tt.docWidth > 0 {
+				doc.Blocks = append(doc.Blocks, para(2, "one two three four five", rect(10, 600, 10+tt.docWidth, 606), body))
+			}
+			got := pageTextColumnWidth(doc, []int{0}, nil, map[int]bool{}, box, body)
+			if got != tt.want {
+				t.Errorf("pageTextColumnWidth = %v, want %v", got, tt.want)
 			}
 		})
 	}
