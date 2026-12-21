@@ -663,3 +663,159 @@ func TestApplyOutlineHeadingsDoesNotJoinDifferentBaselines(t *testing.T) {
 		t.Errorf("title kind = %q, want heading", got[1].Kind)
 	}
 }
+
+func TestApplyOutlineHeadingsSplitsMergedHeadingFromBody(t *testing.T) {
+	const fs = 7.162
+	p := Paragraph{
+		Kind:     idm.KindParagraph,
+		Text:     "A.1.3 Installing PyTorch PyTorch can be installed just like any other Python library.",
+		Page:     276,
+		Box:      idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223.662},
+		FontSize: fs,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223.662}}
+
+	got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+	if len(got) != 2 {
+		t.Fatalf("got %d paragraphs, want heading + body: %+v", len(got), got)
+	}
+
+	heading := got[0]
+	if heading.Kind != idm.KindHeading || heading.Level != 3 {
+		t.Errorf("heading kind/level = %q/%d, want heading/3", heading.Kind, heading.Level)
+	}
+	if heading.Text != "A.1.3 Installing PyTorch" {
+		t.Errorf("heading text = %q", heading.Text)
+	}
+	wantHeadingBox := idm.Rect{X0: 56.8, Y0: 223.662 - fs*1.2, X1: 464.7, Y1: 223.662}
+	if heading.Box != wantHeadingBox {
+		t.Errorf("heading box = %+v, want %+v", heading.Box, wantHeadingBox)
+	}
+
+	body := got[1]
+	if body.Kind != idm.KindParagraph || body.Level != 0 {
+		t.Errorf("remainder kind/level = %q/%d, want paragraph/0", body.Kind, body.Level)
+	}
+	if body.Text != "PyTorch can be installed just like any other Python library." {
+		t.Errorf("remainder text = %q", body.Text)
+	}
+	wantBodyBox := idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: wantHeadingBox.Y0}
+	if body.Box != wantBodyBox {
+		t.Errorf("remainder box = %+v, want %+v", body.Box, wantBodyBox)
+	}
+	if body.FontSize != fs {
+		t.Errorf("remainder font size = %v, want %v", body.FontSize, fs)
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotSplitTitleMentionMidText(t *testing.T) {
+	p := Paragraph{
+		Kind: idm.KindParagraph,
+		Text: "This paragraph discusses A.1.3 Installing PyTorch in the middle of a sentence.",
+		Page: 276, Box: idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223}, FontSize: 7.2,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+
+	got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+	if len(got) != 1 || got[0].Kind != idm.KindParagraph || got[0].Text != p.Text {
+		t.Errorf("paragraph was split or reclassified: %+v", got)
+	}
+}
+
+func TestApplyOutlineHeadingsDoesNotSplitOutsideHeadingWindow(t *testing.T) {
+	tests := []struct {
+		name string
+		y1   float64
+	}{
+		{name: "below window", y1: 200},
+		{name: "above window", y1: 230},
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Paragraph{
+				Kind: idm.KindParagraph,
+				Text: "A.1.3 Installing PyTorch PyTorch can be installed just like any other Python library.",
+				Page: 276, Box: idm.Rect{X0: 56.8, Y0: tt.y1 - 70, X1: 464.7, Y1: tt.y1}, FontSize: 7.2,
+			}
+			got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+			if len(got) != 1 || got[0].Kind != idm.KindParagraph || got[0].Text != p.Text {
+				t.Errorf("paragraph was split or reclassified outside the window: %+v", got)
+			}
+		})
+	}
+}
+
+func TestApplyOutlineHeadingsSplitPreservesSpans(t *testing.T) {
+	const text = "A.1.3 Installing PyTorch PyTorch can be installed."
+	spans := []idm.Span{
+		{Text: "A.1.3 Installing ", Bold: true},
+		{Text: "PyTorch", Bold: true, Italic: true},
+		{Text: " PyTorch can be ", Href: "https://example.com"},
+		{Text: "installed.", Href: "https://example.com"},
+	}
+	p := Paragraph{
+		Kind: idm.KindParagraph, Text: text, Spans: spans,
+		Page: 276, Box: idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223}, FontSize: 7.2,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+
+	got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+	if len(got) != 2 {
+		t.Fatalf("got %d paragraphs, want heading + body: %+v", len(got), got)
+	}
+	if spanText(got[0].Spans) != got[0].Text {
+		t.Errorf("heading spans concatenate to %q, want %q", spanText(got[0].Spans), got[0].Text)
+	}
+	if len(got[0].Spans) != 2 || got[0].Spans[0] != spans[0] || got[0].Spans[1] != spans[1] {
+		t.Errorf("heading spans = %+v, want the two title runs preserved", got[0].Spans)
+	}
+	if spanText(got[1].Spans) != got[1].Text {
+		t.Errorf("body spans concatenate to %q, want %q", spanText(got[1].Spans), got[1].Text)
+	}
+	if len(got[1].Spans) != 2 || got[1].Spans[0].Href != "https://example.com" || got[1].Spans[1].Href != "https://example.com" {
+		t.Errorf("body spans = %+v, want the link runs preserved", got[1].Spans)
+	}
+	if got[1].Spans[0].Text != "PyTorch can be " {
+		t.Errorf("body first span = %q, want the title's leading space removed", got[1].Spans[0].Text)
+	}
+}
+
+func TestApplyOutlineHeadingsSplitDropsMismatchedSpans(t *testing.T) {
+	p := Paragraph{
+		Kind: idm.KindParagraph, Text: "A.1.3 Installing PyTorch PyTorch can be installed.",
+		Spans: []idm.Span{{Text: "wrong"}},
+		Page:  276, Box: idm.Rect{X0: 56.8, Y0: 150, X1: 464.7, Y1: 223}, FontSize: 7.2,
+	}
+	outline := []idm.OutlineEntry{{Title: "A.1.3 Installing PyTorch", Page: 276, Level: 3, Y: 223}}
+
+	got := ApplyOutlineHeadings([]Paragraph{p}, outline)
+	if len(got) != 2 {
+		t.Fatalf("got %d paragraphs, want heading + body: %+v", len(got), got)
+	}
+	if got[0].Spans != nil || got[1].Spans != nil {
+		t.Errorf("spans = %+v / %+v, want both dropped", got[0].Spans, got[1].Spans)
+	}
+}
+
+func TestTitlePrefixWords(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		title string
+		want  int
+	}{
+		{name: "numbered title", text: "A.1.3 Installing PyTorch PyTorch can be installed.", title: "A.1.3 Installing PyTorch", want: 3},
+		{name: "text has leading number", text: "2.2 Tokenizing text is described here.", title: "Tokenizing text", want: 3},
+		{name: "title has number", text: "Tokenizing text is described here.", title: "2.2 Tokenizing text", want: 2},
+		{name: "mid-text mention", text: "This mentions A.1.3 Installing PyTorch later.", title: "A.1.3 Installing PyTorch", want: 0},
+		{name: "different title", text: "A.1.3 Installing Torch PyTorch can be installed.", title: "A.1.3 Installing PyTorch", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := titlePrefixWords(tt.text, tt.title); got != tt.want {
+				t.Errorf("titlePrefixWords(%q, %q) = %d, want %d", tt.text, tt.title, got, tt.want)
+			}
+		})
+	}
+}
