@@ -46,31 +46,38 @@ type Issue struct {
 // Signals are the measurements the score is computed from. They are reported
 // alongside the score so a number can always be traced to a cause.
 type Signals struct {
-	Pages           int     `json:"pages"`
-	Blocks          int     `json:"blocks"`
-	Headings        int     `json:"headings"`
-	Chapters        int     `json:"chapters"`
-	GenericChapters int     `json:"genericChapters"`
-	BlankPages      int     `json:"blankPages"`
-	Furniture       int     `json:"furnitureRemoved"`
-	LowConfidence   int     `json:"lowConfidenceBlocks"`
-	OCRedPages      int     `json:"ocrPages"`
-	OutlineEntries  int     `json:"outlineEntries"`
-	RecoveredTables int     `json:"recoveredTables"`
-	Footnotes       int     `json:"footnotes"`
-	Tables          int     `json:"tables"`
-	Figures         int     `json:"figures"`
-	FiguresEmbedded int     `json:"figuresEmbedded"`
-	ImagesSkipped   int     `json:"imagesSkipped"`
-	Links           int     `json:"links"`
-	LinkAnnotations int     `json:"linkAnnotations"`
-	ExternalLinks   int     `json:"externalLinks"`
-	LinksSkipped    int     `json:"linksSkipped"`
-	MeanCoverage    float64 `json:"meanCoverage"`
-	CodeAsText      int     `json:"codeAsText"`
-	CodeBlocks      int     `json:"codeBlocks"`
-	SplitWords      int     `json:"splitWords"`
-	HeadingsAsText  int     `json:"headingsAsText"`
+	Pages           int `json:"pages"`
+	Blocks          int `json:"blocks"`
+	Headings        int `json:"headings"`
+	Chapters        int `json:"chapters"`
+	GenericChapters int `json:"genericChapters"`
+	BlankPages      int `json:"blankPages"`
+	Furniture       int `json:"furnitureRemoved"`
+	LowConfidence   int `json:"lowConfidenceBlocks"`
+	OCRedPages      int `json:"ocrPages"`
+	OutlineEntries  int `json:"outlineEntries"`
+	RecoveredTables int `json:"recoveredTables"`
+	Footnotes       int `json:"footnotes"`
+	Tables          int `json:"tables"`
+	Figures         int `json:"figures"`
+	// FigureRegions counts KindFigure blocks that carry something figure
+	// detection produced: a caption (Text), alt text (Alt, the labels drawn
+	// inside) or the Cover flag. Bare pass-through image regions are detection
+	// output too but have none of those fields, so they are not counted.
+	FigureRegions int `json:"figureRegions"`
+	// CaptionedFigures counts FigureRegions whose caption is non-empty.
+	CaptionedFigures int     `json:"captionedFigures"`
+	FiguresEmbedded  int     `json:"figuresEmbedded"`
+	ImagesSkipped    int     `json:"imagesSkipped"`
+	Links            int     `json:"links"`
+	LinkAnnotations  int     `json:"linkAnnotations"`
+	ExternalLinks    int     `json:"externalLinks"`
+	LinksSkipped     int     `json:"linksSkipped"`
+	MeanCoverage     float64 `json:"meanCoverage"`
+	CodeAsText       int     `json:"codeAsText"`
+	CodeBlocks       int     `json:"codeBlocks"`
+	SplitWords       int     `json:"splitWords"`
+	HeadingsAsText   int     `json:"headingsAsText"`
 }
 
 // Report is the verdict for one conversion.
@@ -181,6 +188,14 @@ func Evaluate(doc idm.Document, paras []render.Paragraph, chapters []string) Rep
 			Severity: SeverityInfo,
 			Code:     "TABLES_RECOVERED",
 			Message:  fmt.Sprintf("Recovered %d ruled table%s as real grids.", s.RecoveredTables, plural(s.RecoveredTables)),
+		})
+	}
+
+	if s.FigureRegions > 0 {
+		r.Issues = append(r.Issues, Issue{
+			Severity: SeverityInfo,
+			Code:     "FIGURES_RECOVERED",
+			Message:  fmt.Sprintf("Recovered %d detected figure%s, %d with captions.", s.FigureRegions, plural(s.FigureRegions), s.CaptionedFigures),
 		})
 	}
 
@@ -329,6 +344,23 @@ func gather(doc idm.Document, paras []render.Paragraph, chapters []string) Signa
 	for _, b := range doc.Blocks {
 		if b.Image != nil {
 			s.FiguresEmbedded++
+		}
+	}
+
+	// Detection turns a graphic cluster into a KindFigure with a caption, label
+	// text or the Cover flag. A KindFigure with none of those is an image that
+	// extraction passed through untouched.
+	for _, b := range doc.Body() {
+		if b.Kind != idm.KindFigure {
+			continue
+		}
+		caption := strings.TrimSpace(b.Text)
+		if caption == "" && b.Alt == "" && !b.Cover {
+			continue
+		}
+		s.FigureRegions++
+		if caption != "" {
+			s.CaptionedFigures++
 		}
 	}
 

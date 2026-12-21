@@ -422,6 +422,263 @@ func TestCodeBlocksAreValidated(t *testing.T) {
 	}
 }
 
+func TestValidatePageBox(t *testing.T) {
+	tests := []struct {
+		name string
+		box  Rect
+		want string
+	}{
+		{name: "zero box allowed", box: Rect{}},
+		{name: "valid non-zero box", box: Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}},
+		{name: "origin offset box", box: Rect{X0: 100, Y0: 100, X1: 695, Y1: 942}},
+		{
+			name: "inverted box",
+			box:  Rect{X0: 500, Y0: 0, X1: 100, Y1: 842},
+			want: "pages[0].box",
+		},
+		{
+			name: "not-a-number box",
+			box:  Rect{X0: 0, Y0: 0, X1: math.NaN(), Y1: 842},
+			want: "pages[0].box",
+		},
+		{
+			name: "infinite box",
+			box:  Rect{X0: 0, Y0: 0, X1: 595, Y1: math.Inf(1)},
+			want: "pages[0].box",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := validDocument()
+			doc.Pages[0].Box = tt.box
+
+			err := doc.Validate()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Validate() = %q, want it to name %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func validGraphic() Graphic {
+	return Graphic{
+		Page: 1, Kind: GraphicPath,
+		BBox:     Rect{X0: 10, Y0: 10, X1: 100, Y1: 100},
+		Segments: 2, Filled: true, Fill: [3]uint8{255, 0, 0},
+	}
+}
+
+func TestValidateGraphics(t *testing.T) {
+	tests := []struct {
+		name string
+		mut  func(*Graphic)
+		path string
+	}{
+		{
+			name: "a path passes",
+		},
+		{
+			name: "an image passes",
+			mut: func(g *Graphic) {
+				g.Kind = GraphicImage
+				g.Stroked = false
+				g.PixelWidth = 64
+				g.PixelHeight = 64
+			},
+		},
+		{
+			name: "page zero",
+			mut:  func(g *Graphic) { g.Page = 0 },
+			path: "graphics[0].page",
+		},
+		{
+			name: "page past the end",
+			mut:  func(g *Graphic) { g.Page = 3 },
+			path: "graphics[0].page",
+		},
+		{
+			name: "unknown kind",
+			mut:  func(g *Graphic) { g.Kind = "text" },
+			path: "graphics[0].kind",
+		},
+		{
+			name: "empty kind",
+			mut:  func(g *Graphic) { g.Kind = "" },
+			path: "graphics[0].kind",
+		},
+		{
+			name: "inverted bbox",
+			mut:  func(g *Graphic) { g.BBox = Rect{X0: 10, Y0: 50, X1: 5, Y1: 100} },
+			path: "graphics[0].bbox",
+		},
+		{
+			name: "not-a-number bbox",
+			mut:  func(g *Graphic) { g.BBox.X1 = math.NaN() },
+			path: "graphics[0].bbox",
+		},
+		{
+			name: "infinite bbox",
+			mut:  func(g *Graphic) { g.BBox.Y0 = math.Inf(-1) },
+			path: "graphics[0].bbox",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := validDocument()
+			g := validGraphic()
+			if tt.mut != nil {
+				tt.mut(&g)
+			}
+			doc.Graphics = []Graphic{g}
+
+			err := doc.Validate()
+			if tt.path == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			if !strings.Contains(err.Error(), tt.path) {
+				t.Errorf("Validate() = %q, want it to name %q", err, tt.path)
+			}
+		})
+	}
+}
+
+func figureBlock() Block {
+	return Block{
+		Kind: KindFigure, Page: 2,
+		BBox:       Rect{X0: 72, Y0: 300, X1: 400, Y1: 500},
+		Confidence: 1, Column: 0,
+		Image: &Image{
+			MediaType: "image/png", PixelWidth: 64, PixelHeight: 64, Upright: true,
+		},
+	}
+}
+
+func TestValidateFigureFields(t *testing.T) {
+	tests := []struct {
+		name string
+		mut  func(*Document)
+		path string
+	}{
+		{
+			name: "a figure with alt and image passes",
+			mut:  func(d *Document) { d.Blocks[3].Alt = "A diagram label" },
+		},
+		{
+			name: "a cover figure with an image passes",
+			mut:  func(d *Document) { d.Blocks[3].Cover = true },
+		},
+		{
+			name: "alt on a paragraph",
+			mut:  func(d *Document) { d.Blocks[1].Alt = "not a figure" },
+			path: "blocks[1].alt",
+		},
+		{
+			name: "alt on a heading",
+			mut:  func(d *Document) { d.Blocks[0].Alt = "not a figure" },
+			path: "blocks[0].alt",
+		},
+		{
+			name: "cover on a paragraph",
+			mut:  func(d *Document) { d.Blocks[1].Cover = true },
+			path: "blocks[1].cover",
+		},
+		{
+			name: "cover on a heading",
+			mut:  func(d *Document) { d.Blocks[0].Cover = true },
+			path: "blocks[0].cover",
+		},
+		{
+			name: "cover figure without an image",
+			mut: func(d *Document) {
+				d.Blocks[3].Cover = true
+				d.Blocks[3].Image = nil
+			},
+			path: "blocks[3].cover",
+		},
+		{
+			name: "a caption-less figure with alt text",
+			mut: func(d *Document) {
+				d.Blocks[3].Text = ""
+				d.Blocks[3].Alt = "labels"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := validDocument()
+			doc.Blocks = append(doc.Blocks, figureBlock())
+			tt.mut(&doc)
+
+			err := doc.Validate()
+			if tt.path == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+			if !strings.Contains(err.Error(), tt.path) {
+				t.Errorf("Validate() = %q, want it to name %q", err, tt.path)
+			}
+		})
+	}
+}
+
+func TestFigureFieldsJSONTags(t *testing.T) {
+	doc := validDocument()
+	doc.Pages[0].Box = Rect{X0: 0, Y0: 0, X1: 595, Y1: 842}
+	doc.Graphics = []Graphic{validGraphic()}
+	fig := figureBlock()
+	fig.Alt = "diagram labels"
+	fig.Cover = true
+	doc.Blocks = append(doc.Blocks, fig)
+
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		`"box":{`, `"graphics":[`, `"alt":"diagram labels"`,
+		`"cover":true`, `"upright":true`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("JSON is missing %s:\n%s", want, text)
+		}
+	}
+
+	var got Document
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(doc, got) {
+		t.Errorf("round trip changed the document:\n got %+v\nwant %+v", got, doc)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("round-tripped document failed validation: %v", err)
+	}
+}
+
 func TestKindIsFurniture(t *testing.T) {
 	for _, k := range []Kind{KindHeader, KindFooter} {
 		if !k.IsFurniture() {

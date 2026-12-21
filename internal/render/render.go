@@ -44,16 +44,17 @@ func Render(doc idm.Document, opts Options) (epub.Book, error) {
 	title := titleOf(doc, opts)
 	chapters := buildChapters(paras, title, doc.Outline)
 
-	// A cover is page one's only content: a single figure and no text. Handing
-	// it to the writer as a cover keeps it out of the reading flow and lets a
-	// reader show it as the book's cover, rather than as a one-image chapter
-	// that some readers render as a blank page followed by the first chapter.
-	cover, ok := takeCover(chapters, doc.Pages)
+	// A cover is a figure the figure detector flagged as the cover, or a
+	// page-sized image on one of the first pages. Handing it to the writer as
+	// a cover keeps it out of the reading flow and lets a reader show it as
+	// the book's cover, rather than as a one-image chapter that some readers
+	// render as a blank page followed by the first chapter.
+	cover, ok := takeCover(&chapters, doc.Pages)
 	if !ok {
 		cover = nil
-	} else if len(chapters) > 0 && len(chapters[0].paras) == 0 {
-		// The front-matter chapter held only the cover.
-		chapters = chapters[1:]
+	}
+	if len(chapters) == 0 {
+		return epub.Book{}, ErrNoText
 	}
 
 	book := epub.Book{
@@ -124,24 +125,94 @@ const (
 
 // takeCover removes the cover from the chapters and returns its image.
 //
-// A cover is a page-sized figure on one of the first pages. It may carry text —
-// a cover's own title, read back by OCR because the artwork has no text layer,
-// or a designed title — but only when that text sits on the figure. Text
-// outside the figure means a title page beneath an illustration, which is
-// content the reader should keep. A one-page image document still needs a
-// chapter, so there must be another chapter with content.
-func takeCover(chapters []chapter, pages []idm.Page) (*epub.Cover, bool) {
-	if len(chapters) < 2 || len(chapters[0].paras) == 0 || len(pages) == 0 {
+// A figure marked Cover by figure detection is authoritative on the first
+// pages, even in a book with only one chapter; removing it drops a chapter
+// left with nothing in it. Without that flag, a cover is a page-sized figure
+// on one of the first pages. It may carry text — a cover's own title, read
+// back by OCR because the artwork has no text layer, or a designed title —
+// but only when that text sits on the figure. Text outside the figure means a
+// title page beneath an illustration, which is content the reader should
+// keep. A one-page image document still needs a chapter, so a cover is kept
+// as chapter content when removing it would leave no paragraphs at all.
+func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
+	if len(*chapters) == 0 || len(pages) == 0 {
+		return nil, false
+	}
+	if cover, found := takeFlaggedCover(chapters, len(pages)); found {
+		// A flagged cover that was declined because the page is the book's
+		// only content must not be retried by the geometric fallback, which
+		// would still strip the page and leave the remaining chapters behind.
+		return cover, cover != nil
+	}
+	if len(*chapters) < 2 || len((*chapters)[0].paras) == 0 {
 		return nil, false
 	}
 
-	for _, number := range leadingPages(chapters[0].paras, len(pages), coverScanPages) {
-		if cover, ok := coverOnPage(chapters, pages[number-1], number); ok {
-			chapters[0].paras = withoutPage(chapters[0].paras, number)
+	for _, number := range leadingPages((*chapters)[0].paras, len(pages), coverScanPages) {
+		if cover, ok := coverOnPage(*chapters, pages[number-1], number); ok {
+			(*chapters)[0].paras = withoutPage((*chapters)[0].paras, number)
+			dropEmptyChapters(chapters)
 			return cover, true
 		}
 	}
 	return nil, false
+}
+
+// takeFlaggedCover removes the first Cover-flagged figure on a page in the
+// cover scan range from whichever chapter holds it. The boolean reports
+// whether such a candidate was found: a declined candidate returns a nil
+// cover and true so the geometric fallback does not take it instead.
+func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
+	for _, c := range *chapters {
+		for _, p := range c.paras {
+			if p.Kind != idm.KindFigure || !p.Cover || p.Image == nil || len(p.Image.Data) == 0 {
+				continue
+			}
+			if p.Page < 1 || p.Page > coverScanPages || p.Page > pageCount {
+				continue
+			}
+			if !hasParagraphsOutsidePage(*chapters, p.Page) {
+				return nil, true
+			}
+
+			// Chapters can share a page; the cover page leaves every chapter
+			// together with its anchors and text.
+			for i := range *chapters {
+				(*chapters)[i].paras = withoutPage((*chapters)[i].paras, p.Page)
+			}
+			cover := &epub.Cover{Data: p.Image.Data, MediaType: p.Image.MediaType}
+			dropEmptyChapters(chapters)
+			return cover, true
+		}
+	}
+	return nil, false
+}
+
+// hasParagraphsOutsidePage reports whether the book keeps any paragraph on a
+// page other than one given page. A cover is only taken when reading content
+// remains; a one-page image document keeps its figure in a chapter.
+func hasParagraphsOutsidePage(chapters []chapter, page int) bool {
+	for _, c := range chapters {
+		for _, p := range c.paras {
+			if p.Page != page {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dropEmptyChapters removes chapters whose content is now empty. The caller
+// numbers chapter files afterwards, so page links and navigation follow the
+// remaining chapters.
+func dropEmptyChapters(chapters *[]chapter) {
+	kept := make([]chapter, 0, len(*chapters))
+	for _, c := range *chapters {
+		if len(c.paras) > 0 {
+			kept = append(kept, c)
+		}
+	}
+	*chapters = kept
 }
 
 // leadingPages returns the first n distinct page numbers in reading order.
@@ -915,6 +986,16 @@ func ParagraphText(paras []Paragraph) string {
 			// cell as lost text and the score describes a book nobody gets.
 			text = tableText(p.Table)
 		}
+		if p.Kind == idm.KindFigure && p.Alt != "" {
+			// A figure's labels live in the image and in its alt text, not
+			// in the caption. Measurement must see them for the same reason
+			// table cells are counted: they are text the reader still gets.
+			if strings.TrimSpace(text) == "" {
+				text = p.Alt
+			} else {
+				text = text + " " + p.Alt
+			}
+		}
 		if text == "" {
 			continue
 		}
@@ -1000,7 +1081,7 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 		case p.Kind == idm.KindTable && p.Table != nil:
 			b.WriteString(tableXHTML(p.Table))
 		case p.Kind == idm.KindFigure && p.Image != nil:
-			fmt.Fprintf(&b, "<figure><img src=\"../images/%s\" alt=\"\"/></figure>\n", assets.add(p.Image))
+			b.WriteString(figureXHTML(p, assets, resolve))
 		case p.Kind == idm.KindFigure:
 			continue
 		default:
@@ -1020,6 +1101,19 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 
 // sectionStartsAt reports whether a paragraph is the first one at or after the
 // section's position. Positionless sections start at their page's top.
+// figureXHTML renders one figure with its alternative text and caption. A
+// figure without caption is one image; a caption uses inline spans when they
+// reconstruct its text exactly, like a paragraph's inline styling.
+func figureXHTML(p Paragraph, assets *assets, resolve func(string) (string, bool)) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<figure><img src="../images/%s" alt="%s"/>`, assets.add(p.Image), escape(p.Alt))
+	if p.Text != "" {
+		fmt.Fprintf(&b, `<figcaption>%s</figcaption>`, inlineXHTML(p.Text, p.Spans, nil, resolve))
+	}
+	b.WriteString("</figure>\n")
+	return b.String()
+}
+
 func sectionStartsAt(sec section, p Paragraph) bool {
 	if p.Page > sec.startPage {
 		return true

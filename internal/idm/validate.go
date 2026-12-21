@@ -78,6 +78,11 @@ func (d Document) Validate() error {
 		if !positiveFinite(page.Height) {
 			add(path+".height", "must be positive and finite, got %v", page.Height)
 		}
+		// A zero Box is allowed for hand-built documents that predate page
+		// boxes; a non-zero box must still have finite, ordered corners.
+		if !page.Box.Valid() {
+			add(path+".box", "must have finite, ordered coordinates, got %v", page.Box)
+		}
 
 		switch page.Rotation {
 		case 0, 90, 180, 270:
@@ -92,6 +97,22 @@ func (d Document) Validate() error {
 
 		if !(page.TextCoverage >= 0 && page.TextCoverage <= 1) {
 			add(path+".textCoverage", "must be within [0,1], got %v", page.TextCoverage)
+		}
+	}
+
+	for i, graphic := range d.Graphics {
+		path := fmt.Sprintf("graphics[%d]", i)
+
+		if graphic.Page < 1 || graphic.Page > len(d.Pages) {
+			add(path+".page", "must be within [1,%d], got %d", len(d.Pages), graphic.Page)
+		}
+		switch graphic.Kind {
+		case GraphicPath, GraphicImage:
+		default:
+			add(path+".kind", "unknown graphic kind %q", graphic.Kind)
+		}
+		if !graphic.BBox.Valid() {
+			add(path+".bbox", "must have finite, ordered coordinates, got %v", graphic.BBox)
 		}
 	}
 
@@ -165,6 +186,18 @@ func (d Document) Validate() error {
 
 		if block.Image != nil && block.Image.MediaType == "" {
 			add(path+".image.mediaType", "must be set when image data is present")
+		}
+
+		if block.Alt != "" && block.Kind != KindFigure {
+			add(path+".alt", "only figures carry alt text, got %q for kind %q",
+				block.Alt, block.Kind)
+		}
+		if block.Cover {
+			if block.Kind != KindFigure {
+				add(path+".cover", "only figures can be a cover, got %q", block.Kind)
+			} else if block.Image == nil {
+				add(path+".cover", "a cover figure needs an image")
+			}
 		}
 
 		if block.Kind == KindTable {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/epub"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/extract"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/figures"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ingest"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/layout"
@@ -165,6 +166,19 @@ func (c *Converter) Run(ctx context.Context, src io.ReaderAt, size int64, doc Do
 
 	report(Progress{Stage: "laying out"})
 	document = normalize.Apply(document)
+	regions := figures.Detect(document)
+	reqs, slots := requestsFor(regions)
+	rendered, err := c.extractor.RenderRegions(ctx, src, size, password, reqs)
+	if err != nil {
+		return Result{}, err
+	}
+	images := make([]*idm.Image, len(regions))
+	for k, i := range slots {
+		if k < len(rendered) && i >= 0 && i < len(images) {
+			images[i] = rendered[k]
+		}
+	}
+	document = figures.Apply(document, regions, images)
 	document = layout.Apply(document)
 	document = layout.GroupCode(document)
 	document = c.applyTables(document)
@@ -381,9 +395,10 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 	wordsByPage := make(map[int][]idm.Word, len(doc.Pages))
 
 	for _, b := range doc.Blocks {
-		if b.Kind == idm.KindCode {
-			// Code is verbatim: its words belong to the listing, not to a
-			// table grid, even when a rule happens to run beside it.
+		if b.Kind == idm.KindCode || b.Kind == idm.KindFigure {
+			// Code is verbatim and a figure is already finished content: their
+			// words belong to neither a table grid nor the text flow, even
+			// when a rule happens to run beside or across them.
 			continue
 		}
 		wordsByPage[b.Page] = append(wordsByPage[b.Page], b.Words...)
@@ -414,7 +429,7 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 
 	var blocks []idm.Block
 	for _, b := range doc.Blocks {
-		if b.Kind.IsFurniture() || b.Kind == idm.KindCode {
+		if b.Kind.IsFurniture() || b.Kind == idm.KindCode || b.Kind == idm.KindFigure {
 			blocks = append(blocks, b)
 			continue
 		}
@@ -439,6 +454,27 @@ func (c *Converter) applyTables(doc idm.Document) idm.Document {
 	}
 
 	return doc.WithBlocks(blocks)
+}
+
+// requestsFor turns figure regions into RenderRegions requests. Pass-through
+// regions reuse an extracted image as-is and need no render; slots[k] is the
+// region index that request k fills, so rendered results can be expanded back
+// into one slot per region.
+func requestsFor(regions []figures.Region) ([]extract.RegionRequest, []int) {
+	reqs := make([]extract.RegionRequest, 0, len(regions))
+	slots := make([]int, 0, len(regions))
+	for i, r := range regions {
+		if r.PassThrough >= 0 {
+			continue
+		}
+		reqs = append(reqs, extract.RegionRequest{
+			Page: r.Page,
+			BBox: r.BBox,
+			JPEG: r.Raster || r.Cover,
+		})
+		slots = append(slots, i)
+	}
+	return reqs, slots
 }
 
 // tableAt returns the recovered table containing this block, if any. A table

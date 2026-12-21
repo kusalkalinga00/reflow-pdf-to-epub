@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"strings"
+	"unicode"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -46,6 +47,13 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 		positioned++
 
 		index := findOutlineMatch(items, entry)
+		if index < 0 && entry.Y > 0 {
+			if merged := findMergedHeading(items, entry); merged >= 0 {
+				items = splitMergedHeading(items, merged, entry)
+				matched++
+				continue
+			}
+		}
 		if index < 0 {
 			continue
 		}
@@ -94,6 +102,209 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 		}
 	}
 	return -1
+}
+
+// findMergedHeading looks for a paragraph that begins with the entry's title
+// because grouping merged the heading line into its first body paragraph. The
+// paragraph can only be the heading when its top line sits in the entry's
+// heading window.
+func findMergedHeading(items []workItem, entry idm.OutlineEntry) int {
+	for i := range items {
+		item := &items[i]
+		if item.removed || item.matched {
+			continue
+		}
+		p := item.p
+		if p.Page != entry.Page || !matchableKind(p.Kind) {
+			continue
+		}
+		if !idm.InHeadingWindow(entry, p.Box.Y1) {
+			continue
+		}
+		if _, _, ok := mergedHeadingPrefix(p.Text, entry.Title); !ok {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// mergedHeadingPrefix recognises a paragraph whose title prefix is followed by
+// body text rather than a sentence that happens to open with the title. The
+// remainder must have at least two words and start like a new sentence or
+// block (uppercase, digit, opening quote or bracket), so "Chapter one body."
+// and "A.1.3 Installing PyTorch is a library." are not split.
+func mergedHeadingPrefix(text, title string) (int, string, bool) {
+	n := titlePrefixWords(text, title)
+	if n == 0 {
+		return 0, "", false
+	}
+	_, rest, _, _ := splitLeadingWords(text, n)
+	if len(strings.Fields(rest)) < 2 || !startsNewBlock(rest) {
+		return 0, "", false
+	}
+	return n, rest, true
+}
+
+// startsNewBlock reports whether text opens like the start of a sentence or
+// block: an uppercase letter, a digit, or an opening quote or bracket.
+func startsNewBlock(text string) bool {
+	for _, r := range text {
+		if unicode.IsUpper(r) || unicode.IsDigit(r) {
+			return true
+		}
+		switch r {
+		case '"', '\'', '`', '“', '‘', '«', '‹', '(', '[', '{',
+			'（', '［', '｛', '「', '『', '〈', '《', '【', '〖':
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// titlePrefixWords returns how many leading words of text form the entry's
+// title under the same normalisation idm.TitleMatches uses, or zero when the
+// text does not start with that title. The normalised title's word count is
+// the prefix; a leading section number present on only one side is the one
+// word allowance, because TitleMatches strips it either way.
+func titlePrefixWords(text, title string) int {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return 0
+	}
+	titleWords := len(strings.Fields(idm.NormalizeTitle(title)))
+	if titleWords == 0 {
+		return 0
+	}
+	candidates := []int{titleWords}
+	if idm.IsSectionNumber(fields[0]) {
+		candidates = append(candidates, titleWords+1)
+	}
+	if cue := strings.Fields(idm.NormalizeTitle(title)); len(cue) > 1 && idm.IsSectionNumber(cue[0]) {
+		candidates = append(candidates, titleWords-1)
+	}
+	for _, n := range candidates {
+		if n <= 0 || n >= len(fields) {
+			continue
+		}
+		if idm.TitleMatches(strings.Join(fields[:n], " "), title) {
+			return n
+		}
+	}
+	return 0
+}
+
+// splitMergedHeading turns the title prefix of a merged paragraph into a
+// heading at the entry's level and leaves the rest as a paragraph below it.
+// The top line of the old box belongs to the heading; the remainder keeps the
+// rest of the box's height.
+func splitMergedHeading(items []workItem, index int, entry idm.OutlineEntry) []workItem {
+	p := items[index].p
+	n := titlePrefixWords(p.Text, entry.Title)
+	headText, restText, headEnd, restStart := splitLeadingWords(p.Text, n)
+	headSpans, restSpans := splitParagraphSpans(p, headText, restText, headEnd, restStart)
+
+	lineHeight := p.FontSize * 1.2
+	heading := p
+	heading.Kind = idm.KindHeading
+	heading.Level = clampLevel(entry.Level)
+	heading.Text = headText
+	heading.Box = idm.Rect{
+		X0: p.Box.X0, Y0: p.Box.Y1 - lineHeight,
+		X1: p.Box.X1, Y1: p.Box.Y1,
+	}
+	heading.Spans = headSpans
+
+	rest := p
+	rest.Kind = idm.KindParagraph
+	rest.Level = 0
+	rest.Text = restText
+	rest.Box = idm.Rect{
+		X0: p.Box.X0, Y0: p.Box.Y0,
+		X1: p.Box.X1, Y1: p.Box.Y1 - lineHeight,
+	}
+	rest.Spans = restSpans
+
+	out := make([]workItem, 0, len(items)+1)
+	out = append(out, items[:index]...)
+	out = append(out,
+		workItem{p: heading, matched: true},
+		workItem{p: rest},
+	)
+	out = append(out, items[index+1:]...)
+	return out
+}
+
+// splitLeadingWords splits text after its first n whitespace-separated words
+// and returns the head, trimmed remainder and the byte offsets of the boundary
+// in text. Offsets always fall on rune boundaries.
+func splitLeadingWords(text string, n int) (head, rest string, headEnd, restStart int) {
+	count := 0
+	inWord := false
+	headEnd, restStart = -1, -1
+	for i, r := range text {
+		space := unicode.IsSpace(r)
+		if !space && !inWord {
+			if count == n && restStart < 0 {
+				restStart = i
+			}
+			count++
+			inWord = true
+		} else if space && inWord {
+			inWord = false
+			if count == n && headEnd < 0 {
+				headEnd = i
+			}
+		}
+	}
+	if headEnd < 0 {
+		headEnd = len(text)
+	}
+	if restStart < 0 {
+		restStart = len(text)
+	}
+	return strings.TrimSpace(text[:headEnd]), strings.TrimSpace(text[restStart:]), headEnd, restStart
+}
+
+// splitParagraphSpans cuts the inline styling at the heading boundary. Spans
+// that no longer concatenate to their paragraph text are dropped rather than
+// describing the wrong text.
+func splitParagraphSpans(p Paragraph, head, rest string, headEnd, restStart int) ([]idm.Span, []idm.Span) {
+	if len(p.Spans) == 0 {
+		return nil, nil
+	}
+	if spanText(p.Spans) != p.Text {
+		return nil, nil
+	}
+	headSpans := sliceSpans(p.Spans, 0, headEnd)
+	restSpans := sliceSpans(p.Spans, restStart, len(p.Text))
+	if spanText(headSpans) != head || spanText(restSpans) != rest {
+		return nil, nil
+	}
+	return headSpans, restSpans
+}
+
+// sliceSpans returns the runs covering the byte range [start, end) of the
+// concatenated span text, splitting a run at either boundary when needed.
+func sliceSpans(spans []idm.Span, start, end int) []idm.Span {
+	if start < 0 || end < start {
+		return nil
+	}
+	var out []idm.Span
+	offset := 0
+	for _, span := range spans {
+		spanStart, spanEnd := offset, offset+len(span.Text)
+		offset = spanEnd
+		lo, hi := max(start, spanStart), min(end, spanEnd)
+		if lo >= hi {
+			continue
+		}
+		part := span
+		part.Text = span.Text[lo-spanStart : hi-spanStart]
+		out = append(out, part)
+	}
+	return out
 }
 
 // matchableKind reports whether a paragraph may be reclassified from the
