@@ -1,6 +1,247 @@
 package figures
 
-import "github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+import (
+	"math"
+	"sort"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
+)
+
+// Detector thresholds. The measurements behind them come from llm.pdf (370
+// pages, body font 6.733 pt) and the private corpus (Invoice 2, CV, slides).
+const (
+	// Captions on llm.pdf measure 5.3-6.47 pt against body 6.733 pt; the two
+	// largest captions sit at 0.96x body (pages 80/81), so 0.97 admits them
+	// while still rejecting body-size prose mentions of "Figure 3.7 shows".
+	captionMaxFontRatio = 0.97
+	// A caption sits below its figure: the cluster bottom is normally 7-49 pt
+	// above the caption top (median 25, p90 49 on llm.pdf); 3x body = 20 pt
+	// covers the tight pairs without reaching a neighbouring figure.
+	captionAboveGapBodies = 3.0
+	// Right-side captions (p34/p280) start 13-20 pt right of the figure; allow
+	// the cluster edge to reach 4 pt past the caption's left edge.
+	captionRightEdgeSlack = 4.0
+	// Right-side captions vertically overlap their figure; allow 2x body of
+	// vertical separation for a caption set just above or below the band.
+	captionSideGapBodies = 2.0
+	captionColumnX0Tol   = 4.0
+	captionColumnOverlap = 0.5
+	captionFontTol       = 0.6
+	// Line pitch on llm.pdf is ~1.2x font size; 2.2x admits larger leading
+	// while stopping before the next paragraph.
+	captionLineGapFactor = 2.2
+
+	// Graphics closer than max(6, body) pt merge into one cluster; p25 labels
+	// and p27 callout arrows sit within this distance of the figure body.
+	clusterMinPad = 6.0
+	// Ignore sub-4 pt² specks (bullets, stray glyphs); thin rules are kept as
+	// connectors even when their bbox area is small.
+	minGraphicArea = 4.0
+	// A RuleLike path joins a cluster only when within 4 pt of a drawn
+	// element; table rules and underlines stay out of figure clusters.
+	ruleConnectorGap = 4.0
+	// Frame/background paths covering >= 90% of the page are not artwork;
+	// mirrors the extraction drop rule in M2-C5.
+	framePageAreaFraction = 0.9
+
+	// Region padding keeps italic labels from clipping at the crop edge:
+	// max(2, 0.5x body) = 3.37 pt on llm.pdf.
+	regionPadMin        = 2.0
+	regionPadBodyFactor = 0.5
+	// A text line belongs to a figure when at least 60% of its word centres
+	// fall inside the padded region.
+	labelWordCenterFraction = 0.6
+
+	// Uncaptioned clusters must be big enough to be a figure (Figure 1.7 is
+	// ~3,300 pt²; logos and bullets are < 300 pt²) and small enough that a
+	// whole-slide cluster stays text (D5: > 0.6 page is rejected).
+	uncaptionedMinArea        = 600.0
+	uncaptionedMaxPageFrac    = 0.6
+	uncaptionedMinImageArea   = 100.0
+	uncaptionedMinPathCount   = 3
+	uncaptionedMaxMonoLines   = 4
+	uncaptionedMaxBodyLines   = 4
+	uncaptionedBodyMinWords   = 5
+	uncaptionedBodyFontFactor = 0.9
+	// Tables carry >= 3 RuleLike rows/columns spanning half the cluster.
+	tableRuleMinCount = 3
+	tableRuleMinSpan  = 0.5
+	// Rectangular boxes with <= 8 axis-aligned segments are sidebars, listing
+	// bars and code frames (explore: 1-2 rects, 4-8 segments, no curves).
+	rectMaxSegments = 8
+	// Chapter opener titles measure 28 pt vs 6.733 pt body (> 4x).
+	chapterTitleFontFactor = 1.25
+
+	// Raster regions (screenshots/photos) need image graphics covering at
+	// least 40% of the region; Figure 1.2's three tiles exceed this, p25's
+	// vector diagram does not.
+	rasterImageAreaFraction = 0.4
+
+	// Cover scan (D3): pages 1..3, graphics union >= 60% of the page box,
+	// text coverage < 10% and < 400 non-figure runes. llm p1 is 1.00 / 0.026 /
+	// 48 chars; Invoice p1 is 0.01 / 0.077 / 586, Invoice p2 0.00 / 0.021 /
+	// 205, CV p1 0.229 / 1959, Devops p1 0.124 / 111, Harry p1 raw image 0.87.
+	coverScanPages       = 3
+	coverMinGraphicFrac  = 0.60
+	coverMaxTextCoverage = 0.10
+	coverMaxRunes        = 400
+	coverRawImageMinFrac = 0.5
+)
+
+// pageBox returns the page's unrotated user-space box, falling back to
+// [0,0,Width,Height] for hand-built documents with a zero Box.
+func pageBox(p idm.Page) idm.Rect {
+	if !p.Box.IsZero() {
+		return p.Box
+	}
+	return idm.Rect{X0: 0, Y0: 0, X1: p.Width, Y1: p.Height}
+}
+
+// expandRect grows r by d on every side.
+func expandRect(r idm.Rect, d float64) idm.Rect {
+	return idm.Rect{X0: r.X0 - d, Y0: r.Y0 - d, X1: r.X1 + d, Y1: r.Y1 + d}
+}
+
+// intersectRect returns the overlap of a and b. ok is false when they are
+// disjoint; zero-area contacts are reported as ok so zero-thickness rules
+// still survive clipping.
+func intersectRect(a, b idm.Rect) (idm.Rect, bool) {
+	r := idm.Rect{
+		X0: math.Max(a.X0, b.X0),
+		Y0: math.Max(a.Y0, b.Y0),
+		X1: math.Min(a.X1, b.X1),
+		Y1: math.Min(a.Y1, b.Y1),
+	}
+	if r.X1 < r.X0 || r.Y1 < r.Y0 {
+		return idm.Rect{}, false
+	}
+	return r, true
+}
+
+// unionRect returns the smallest rect containing both a and b.
+func unionRect(a, b idm.Rect) idm.Rect {
+	return idm.Rect{
+		X0: math.Min(a.X0, b.X0),
+		Y0: math.Min(a.Y0, b.Y0),
+		X1: math.Max(a.X1, b.X1),
+		Y1: math.Max(a.Y1, b.Y1),
+	}
+}
+
+// gapX is the horizontal distance between a and b, or 0 when they overlap.
+func gapX(a, b idm.Rect) float64 {
+	if a.X1 < b.X0 {
+		return b.X0 - a.X1
+	}
+	if b.X1 < a.X0 {
+		return a.X0 - b.X1
+	}
+	return 0
+}
+
+// gapY is the vertical distance between a and b, or 0 when they overlap.
+func gapY(a, b idm.Rect) float64 {
+	if a.Y1 < b.Y0 {
+		return b.Y0 - a.Y1
+	}
+	if b.Y1 < a.Y0 {
+		return a.Y0 - b.Y1
+	}
+	return 0
+}
+
+// overlapX is the width of the shared horizontal band, or 0 when disjoint.
+func overlapX(a, b idm.Rect) float64 {
+	x := math.Min(a.X1, b.X1) - math.Max(a.X0, b.X0)
+	if x <= 0 {
+		return 0
+	}
+	return x
+}
+
+// rectCenter returns the centre point of r.
+func rectCenter(r idm.Rect) (x, y float64) {
+	return (r.X0 + r.X1) / 2, (r.Y0 + r.Y1) / 2
+}
+
+// pointInRect reports whether (x,y) lies inside or on the edge of r.
+func pointInRect(r idm.Rect, x, y float64) bool {
+	return x >= r.X0 && x <= r.X1 && y >= r.Y0 && y <= r.Y1
+}
+
+// unionAreaExact returns the area covered by the union of rects, counting
+// overlaps once (not a bbox union and not a sum). Rects are expected to be
+// clipped to the page box; degenerate rects contribute nothing.
+func unionAreaExact(rects []idm.Rect) float64 {
+	if len(rects) == 0 {
+		return 0
+	}
+	xs := make([]float64, 0, 2*len(rects))
+	for _, r := range rects {
+		if r.X1 <= r.X0 || r.Y1 <= r.Y0 {
+			continue
+		}
+		xs = append(xs, r.X0, r.X1)
+	}
+	if len(xs) < 2 {
+		return 0
+	}
+	sort.Float64s(xs)
+	xs = uniqueFloats(xs)
+
+	total := 0.0
+	intervals := make([][2]float64, 0, len(rects))
+	for i := 0; i+1 < len(xs); i++ {
+		x0, x1 := xs[i], xs[i+1]
+		if x1 <= x0 {
+			continue
+		}
+		intervals = intervals[:0]
+		for _, r := range rects {
+			if r.X0 <= x0 && r.X1 >= x1 && r.Y1 > r.Y0 {
+				intervals = append(intervals, [2]float64{r.Y0, r.Y1})
+			}
+		}
+		if len(intervals) == 0 {
+			continue
+		}
+		sort.Slice(intervals, func(a, b int) bool {
+			if intervals[a][0] != intervals[b][0] {
+				return intervals[a][0] < intervals[b][0]
+			}
+			return intervals[a][1] < intervals[b][1]
+		})
+		covered := 0.0
+		curStart, curEnd := intervals[0][0], intervals[0][1]
+		for _, iv := range intervals[1:] {
+			if iv[0] > curEnd {
+				covered += curEnd - curStart
+				curStart, curEnd = iv[0], iv[1]
+				continue
+			}
+			if iv[1] > curEnd {
+				curEnd = iv[1]
+			}
+		}
+		covered += curEnd - curStart
+		total += (x1 - x0) * covered
+	}
+	return total
+}
+
+// uniqueFloats removes adjacent duplicates from a sorted slice.
+func uniqueFloats(xs []float64) []float64 {
+	if len(xs) == 0 {
+		return xs
+	}
+	out := xs[:1]
+	for _, x := range xs[1:] {
+		if x != out[len(out)-1] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
 
 // Detect finds figure regions in a document.
 //
