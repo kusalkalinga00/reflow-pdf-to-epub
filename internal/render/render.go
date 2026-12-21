@@ -48,12 +48,12 @@ func Render(doc idm.Document, opts Options) (epub.Book, error) {
 	// it to the writer as a cover keeps it out of the reading flow and lets a
 	// reader show it as the book's cover, rather than as a one-image chapter
 	// that some readers render as a blank page followed by the first chapter.
-	cover, ok := takeCover(chapters, doc.Pages)
+	cover, ok := takeCover(&chapters, doc.Pages)
 	if !ok {
 		cover = nil
-	} else if len(chapters) > 0 && len(chapters[0].paras) == 0 {
-		// The front-matter chapter held only the cover.
-		chapters = chapters[1:]
+	}
+	if len(chapters) == 0 {
+		return epub.Book{}, ErrNoText
 	}
 
 	book := epub.Book{
@@ -124,24 +124,72 @@ const (
 
 // takeCover removes the cover from the chapters and returns its image.
 //
-// A cover is a page-sized figure on one of the first pages. It may carry text —
-// a cover's own title, read back by OCR because the artwork has no text layer,
-// or a designed title — but only when that text sits on the figure. Text
-// outside the figure means a title page beneath an illustration, which is
-// content the reader should keep. A one-page image document still needs a
-// chapter, so there must be another chapter with content.
-func takeCover(chapters []chapter, pages []idm.Page) (*epub.Cover, bool) {
-	if len(chapters) < 2 || len(chapters[0].paras) == 0 || len(pages) == 0 {
+// A figure marked Cover by figure detection is authoritative on the first
+// pages, even in a book with only one chapter; removing it drops a chapter
+// left with nothing in it. Without that flag, a cover is a page-sized figure
+// on one of the first pages. It may carry text — a cover's own title, read
+// back by OCR because the artwork has no text layer, or a designed title —
+// but only when that text sits on the figure. Text outside the figure means a
+// title page beneath an illustration, which is content the reader should
+// keep. A one-page image document still needs a chapter, so there must be
+// another chapter with content.
+func takeCover(chapters *[]chapter, pages []idm.Page) (*epub.Cover, bool) {
+	if len(*chapters) == 0 || len(pages) == 0 {
+		return nil, false
+	}
+	if cover, ok := takeFlaggedCover(chapters, len(pages)); ok {
+		return cover, true
+	}
+	if len(*chapters) < 2 || len((*chapters)[0].paras) == 0 {
 		return nil, false
 	}
 
-	for _, number := range leadingPages(chapters[0].paras, len(pages), coverScanPages) {
-		if cover, ok := coverOnPage(chapters, pages[number-1], number); ok {
-			chapters[0].paras = withoutPage(chapters[0].paras, number)
+	for _, number := range leadingPages((*chapters)[0].paras, len(pages), coverScanPages) {
+		if cover, ok := coverOnPage(*chapters, pages[number-1], number); ok {
+			(*chapters)[0].paras = withoutPage((*chapters)[0].paras, number)
+			dropEmptyChapters(chapters)
 			return cover, true
 		}
 	}
 	return nil, false
+}
+
+// takeFlaggedCover removes the first Cover-flagged figure on a page in the
+// cover scan range from whichever chapter holds it.
+func takeFlaggedCover(chapters *[]chapter, pageCount int) (*epub.Cover, bool) {
+	for ci := range *chapters {
+		paras := (*chapters)[ci].paras
+		for pi, p := range paras {
+			if p.Kind != idm.KindFigure || !p.Cover || p.Image == nil || len(p.Image.Data) == 0 {
+				continue
+			}
+			if p.Page < 1 || p.Page > coverScanPages || p.Page > pageCount {
+				continue
+			}
+
+			kept := make([]Paragraph, 0, len(paras)-1)
+			kept = append(kept, paras[:pi]...)
+			kept = append(kept, paras[pi+1:]...)
+			(*chapters)[ci].paras = kept
+			cover := &epub.Cover{Data: p.Image.Data, MediaType: p.Image.MediaType}
+			dropEmptyChapters(chapters)
+			return cover, true
+		}
+	}
+	return nil, false
+}
+
+// dropEmptyChapters removes chapters whose content is now empty. The caller
+// numbers chapter files afterwards, so page links and navigation follow the
+// remaining chapters.
+func dropEmptyChapters(chapters *[]chapter) {
+	kept := make([]chapter, 0, len(*chapters))
+	for _, c := range *chapters {
+		if len(c.paras) > 0 {
+			kept = append(kept, c)
+		}
+	}
+	*chapters = kept
 }
 
 // leadingPages returns the first n distinct page numbers in reading order.
