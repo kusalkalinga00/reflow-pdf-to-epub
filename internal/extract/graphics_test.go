@@ -441,16 +441,35 @@ func nestedFormPDF(levels int) []byte {
 	if levels < 1 {
 		levels = 1
 	}
+	matrices := make([][6]float64, levels)
+	matrices[0] = [6]float64{1, 0, 0, 1, 0, 0}
+	for i := 1; i < levels; i++ {
+		matrices[i] = [6]float64{1, 0, 0, 1, 10, 0}
+	}
+	return nestedFormPDFWithMatrices(matrices, [4]float64{0, 0, 4, 4})
+}
+
+// nestedFormPDFWithMatrices builds a one-page PDF whose single path with
+// bounds childBounds sits inside len(matrices) nested Form XObjects.
+// matrices[0] places the outermost form in page space; matrices[i] places
+// form i inside form i-1.
+func nestedFormPDFWithMatrices(matrices [][6]float64, childBounds [4]float64) []byte {
+	if len(matrices) == 0 {
+		matrices = [][6]float64{{1, 0, 0, 1, 0, 0}}
+	}
+	levels := len(matrices)
 	contents := make([]string, levels)
 	for i := 0; i < levels; i++ {
 		if i == levels-1 {
-			contents[i] = "q 1 0 0 1 0 0 cm\n0 0 4 4 re f\nQ\n"
+			contents[i] = fmt.Sprintf("q 1 0 0 1 0 0 cm\n%g %g %g %g re f\nQ\n",
+				childBounds[0], childBounds[1],
+				childBounds[2]-childBounds[0], childBounds[3]-childBounds[1])
 		} else {
-			contents[i] = fmt.Sprintf("q 1 0 0 1 10 0 cm /F%d Do Q\n", i+1)
+			contents[i] = fmt.Sprintf("q %s cm /F%d Do Q\n", matrixString(matrices[i+1]), i+1)
 		}
 	}
 
-	pageContent := "q 1 0 0 1 0 0 cm /F0 Do Q\n"
+	pageContent := fmt.Sprintf("q %s cm /F0 Do Q\n", matrixString(matrices[0]))
 	objects := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -482,6 +501,10 @@ func nestedFormPDF(levels int) []byte {
 	}
 	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefAt)
 	return buf.Bytes()
+}
+
+func matrixString(m [6]float64) string {
+	return fmt.Sprintf("%g %g %g %g %g %g", m[0], m[1], m[2], m[3], m[4], m[5])
 }
 
 func TestPageGraphicsNestedFormDepthCap(t *testing.T) {
@@ -529,6 +552,29 @@ func TestPageGraphicsNestedFormDepthCap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPageGraphicsNestedFormNonCommutingMatrices(t *testing.T) {
+	// The outer form scales by 2 and the inner form translates by 10 in the
+	// outer form's space. Applying inner then outer maps the child rect
+	// [0,0,5,5] to [20,0,30,10]; reversing the composition gives [10,0,20,10].
+	pdf := nestedFormPDFWithMatrices(
+		[][6]float64{
+			{2, 0, 0, 2, 0, 0},
+			{1, 0, 0, 1, 10, 0},
+		},
+		[4]float64{0, 0, 5, 5},
+	)
+
+	doc := extractGraphicsDoc(t, pdf)
+	gs := graphicsOnPage(doc, 1)
+	if len(gs) != 1 {
+		t.Fatalf("graphics = %d, want 1: %+v", len(gs), gs)
+	}
+	if !gs[0].InForm {
+		t.Error("nested path is not marked InForm")
+	}
+	approxBox(t, "non-commuting nested bbox", gs[0].BBox, idm.Rect{X0: 20, Y0: 0, X1: 30, Y1: 10}, 0.1)
 }
 
 func TestPageGraphicsNonZeroOriginMediaBox(t *testing.T) {
