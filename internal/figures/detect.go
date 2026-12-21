@@ -731,12 +731,16 @@ func wordCenterFraction(b idm.Block, region idm.Rect) float64 {
 	return float64(inside) / float64(len(b.Words))
 }
 
-// labelFractions returns the text blocks whose word centres are at least 60%
-// inside region, with that fraction for deterministic ownership resolution.
-func labelFractions(doc idm.Document, region idm.Rect, pageBlocks []int, usedCaption map[int]bool) map[int]float64 {
+// labelFractions returns the text blocks captured by a cluster union: either
+// at least 60% of word centres fall inside the cluster union bbox expanded by
+// max(6, body), or the line bbox itself is within that expansion (callouts
+// just past arrow tips, p27/p25). Captions and image blocks are never labels.
+func labelFractions(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, body float64) map[int]float64 {
 	out := make(map[int]float64)
+	pad := math.Max(clusterMinPad, body)
+	capture := expandRect(clusterBox, pad)
 	for _, idx := range pageBlocks {
-		if usedCaption[idx] {
+		if neverLabel[idx] {
 			continue
 		}
 		b := doc.Blocks[idx]
@@ -746,12 +750,37 @@ func labelFractions(doc idm.Document, region idm.Rect, pageBlocks []int, usedCap
 		if strings.TrimSpace(b.Text) == "" && len(b.Words) == 0 {
 			continue
 		}
-		f := wordCenterFraction(b, region)
-		if f >= labelWordCenterFraction-1e-9 {
+		f := wordCenterFraction(b, capture)
+		near := gapX(b.BBox, clusterBox) <= pad && gapY(b.BBox, clusterBox) <= pad
+		if f >= labelWordCenterFraction-1e-9 || near {
 			out[idx] = f
 		}
 	}
 	return out
+}
+
+// regionParts holds the label set and final padded bbox for a cluster union.
+type regionParts struct {
+	clusterBox idm.Rect
+	bbox       idm.Rect
+	labels     map[int]float64
+}
+
+// computeRegionParts captures labels around clusterBox and derives the final
+// region bbox: union(cluster bbox, label bboxes) + pad max(2, 0.5x body),
+// clamped to the page box.
+func computeRegionParts(doc idm.Document, clusterBox idm.Rect, pageBlocks []int, neverLabel map[int]bool, pageBox idm.Rect, body float64) (regionParts, bool) {
+	labels := labelFractions(doc, clusterBox, pageBlocks, neverLabel, body)
+	content := clusterBox
+	for idx := range labels {
+		content = unionRect(content, doc.Blocks[idx].BBox)
+	}
+	pad := math.Max(regionPadMin, regionPadBodyFactor*body)
+	bbox, ok := intersectRect(expandRect(content, pad), pageBox)
+	if !ok || bbox.Area() <= 0 {
+		return regionParts{}, false
+	}
+	return regionParts{clusterBox: clusterBox, bbox: bbox, labels: labels}, true
 }
 
 // imageBlockScores returns the image blocks whose centre lies inside region,
@@ -1124,12 +1153,12 @@ func Detect(doc idm.Document) []Region {
 		var cands []*regionCandidate
 		for ci := range clusters {
 			c := &clusters[ci]
-			pad := math.Max(regionPadMin, regionPadBodyFactor*body)
-			bbox, ok := intersectRect(expandRect(c.bbox, pad), box)
-			if !ok || bbox.Area() <= 0 {
+			parts, ok := computeRegionParts(doc, c.bbox, pageBlocks, usedCaption, box, body)
+			if !ok {
 				continue
 			}
-			labels := labelFractions(doc, bbox, pageBlocks, usedCaption)
+			bbox := parts.bbox
+			labels := parts.labels
 			caption := anchors[ci]
 			if len(caption) == 0 && !acceptUncaptioned(c, box, labels, doc, body) {
 				continue

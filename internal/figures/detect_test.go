@@ -589,7 +589,9 @@ func detectCases() []detectCase {
 				if len(r.Images) != 0 {
 					t.Fatalf("Images = %v, want none", r.Images)
 				}
-				wantBox := rect(100-3.365, 201-3.365, 300+3.365, 340+3.365)
+				// Labels at x 78..118 and 282..322 expand the cluster bbox
+				// [100,201,300,340] before the 0.5x body pad.
+				wantBox := rect(78-3.365, 201-3.365, 322+3.365, 340+3.365)
 				if !rectNear(r.BBox, wantBox, 1e-9) {
 					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
@@ -616,6 +618,10 @@ func detectCases() []detectCase {
 				}
 				if !reflect.DeepEqual(r.Caption, []int{7, 8}) {
 					t.Fatalf("Caption = %v, want [7 8]", r.Caption)
+				}
+				wantBox := rect(90-3.365, 350-3.365, 440+3.365, 611.4+3.365)
+				if !rectNear(r.BBox, wantBox, 1e-9) {
+					t.Fatalf("BBox = %v, want %v", r.BBox, wantBox)
 				}
 			}),
 		detectingCase("p34/p280-like right-side caption", rightCaptionDocument,
