@@ -112,8 +112,14 @@ func withCropBox(t *testing.T, pdf []byte, cropBox string) []byte {
 	if mediaEnd < 0 {
 		t.Fatal("fixture media box is malformed")
 	}
-	insertAt := mediaAt + mediaEnd + 1
-	insertion := []byte(" /CropBox " + cropBox)
+	return insertPatchingXref(t, pdf, mediaAt+mediaEnd+1, " /CropBox "+cropBox)
+}
+
+// insertPatchingXref inserts text at a byte offset of a testpdf document and
+// shifts the xref table and startxref past it.
+func insertPatchingXref(t *testing.T, pdf []byte, insertAt int, text string) []byte {
+	t.Helper()
+	insertion := []byte(text)
 
 	oldXref := bytes.LastIndex(pdf, []byte("\nxref\n"))
 	if oldXref < 0 {
@@ -158,6 +164,37 @@ func withCropBox(t *testing.T, pdf []byte, cropBox string) []byte {
 		copy(line[:10], fmt.Sprintf("%010d", offset))
 	}
 	return append(out[:newXref], bytes.Join(lines, []byte("\n"))...)
+}
+
+// TestExtractPageBoxInheritsMediaBoxFromPageTree pins the common producer
+// layout: MediaBox on the page tree, not on each page. The per-page getter
+// fails there, and an empty box would hide every graphic on the page.
+func TestExtractPageBoxInheritsMediaBoxFromPageTree(t *testing.T) {
+	e, err := NewPDFium(Options{})
+	if err != nil {
+		t.Fatalf("NewPDFium: %v", err)
+	}
+	defer e.Close()
+
+	pdf := testpdf.Build(1, testpdf.WithMediaBox(func(int) string { return "[100 100 695 942]" }))
+	pageAt := bytes.Index(pdf, []byte("/Type /Page "))
+	mediaAt := pageAt + bytes.Index(pdf[pageAt:], []byte("/MediaBox ["))
+	mediaEnd := mediaAt + bytes.IndexByte(pdf[mediaAt:], ']') + 1
+	entry := string(pdf[mediaAt:mediaEnd])
+	// Blank the page's own entry in place (offsets unchanged), then give the
+	// page tree the box.
+	copy(pdf[mediaAt:mediaEnd], bytes.Repeat([]byte(" "), mediaEnd-mediaAt))
+	pagesAt := bytes.Index(pdf, []byte("/Type /Pages")) + len("/Type /Pages")
+	pdf = insertPatchingXref(t, pdf, pagesAt, " "+entry)
+
+	doc, err := e.Extract(context.Background(), bytes.NewReader(pdf), int64(len(pdf)))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	want := idm.Rect{X0: 100, Y0: 100, X1: 695, Y1: 942}
+	if got := doc.Pages[0].Box; got != want {
+		t.Errorf("Page.Box = %+v, want %+v", got, want)
+	}
 }
 
 func TestIntersectBoxes(t *testing.T) {

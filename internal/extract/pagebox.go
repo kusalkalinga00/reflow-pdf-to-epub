@@ -18,6 +18,20 @@ import (
 // rather than normalising it to zero. Rotation is deliberately not applied:
 // callers that render a page map the unrotated box themselves.
 func (e *PDFium) pageBox(page requests.Page) idm.Rect {
+	// FPDF_GetPageBoundingBox is CropBox ∩ MediaBox with inheritance resolved:
+	// most producers put MediaBox on the page tree, not on each page, and the
+	// per-page getters below fail for those pages. It needs the experimental
+	// build; the plain build falls through to the explicit entries.
+	if bbox, err := e.instance.FPDF_GetPageBoundingBox(&requests.FPDF_GetPageBoundingBox{Page: page}); err == nil {
+		box := idm.Rect{
+			X0: float64(bbox.Rect.Left), Y0: float64(bbox.Rect.Bottom),
+			X1: float64(bbox.Rect.Right), Y1: float64(bbox.Rect.Top),
+		}
+		if box.Valid() && box.Area() > 0 {
+			return box
+		}
+	}
+
 	mediaResp, err := e.instance.FPDFPage_GetMediaBox(&requests.FPDFPage_GetMediaBox{Page: page})
 	if err != nil {
 		return idm.Rect{}
