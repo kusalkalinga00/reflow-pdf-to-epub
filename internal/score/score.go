@@ -60,9 +60,10 @@ type Signals struct {
 	Footnotes       int `json:"footnotes"`
 	Tables          int `json:"tables"`
 	Figures         int `json:"figures"`
-	// FigureRegions counts KindFigure blocks produced by figure detection:
-	// figures that carry a caption (Text), label text (Alt) or the Cover flag.
-	// A bare KindFigure with an image is a raw extracted image, not a region.
+	// FigureRegions counts KindFigure blocks that carry something figure
+	// detection produced: a caption (Text), alt text (Alt, the labels drawn
+	// inside) or the Cover flag. Bare pass-through image regions are detection
+	// output too but have none of those fields, so they are not counted.
 	FigureRegions int `json:"figureRegions"`
 	// CaptionedFigures counts FigureRegions whose caption is non-empty.
 	CaptionedFigures int     `json:"captionedFigures"`
@@ -194,7 +195,7 @@ func Evaluate(doc idm.Document, paras []render.Paragraph, chapters []string) Rep
 		r.Issues = append(r.Issues, Issue{
 			Severity: SeverityInfo,
 			Code:     "FIGURES_RECOVERED",
-			Message:  fmt.Sprintf("%d figure%s recovered, %d with captions.", s.FigureRegions, plural(s.FigureRegions), s.CaptionedFigures),
+			Message:  fmt.Sprintf("%d figure%s with a caption, alt text or cover flag recovered, %d with captions.", s.FigureRegions, plural(s.FigureRegions), s.CaptionedFigures),
 		})
 	}
 
