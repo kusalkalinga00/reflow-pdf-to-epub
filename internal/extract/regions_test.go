@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/klippa-app/go-pdfium/requests"
+	"golang.org/x/image/draw"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
@@ -946,6 +947,406 @@ func TestRenderRegionsDPICapScales(t *testing.T) {
 	}
 	if absInt(img.PixelHeight-2133) > 1 {
 		t.Errorf("288 DPI capped height = %d, want 2133 (±1)", img.PixelHeight)
+	}
+}
+
+// openRegionPage opens pdf and returns its first page, registering cleanup.
+func openRegionPage(t *testing.T, e *PDFium, pdf []byte) requests.Page {
+	t.Helper()
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     bytes.NewReader(pdf),
+		FileReaderSize: int64(len(pdf)),
+	})
+	if err != nil {
+		t.Fatalf("OpenDocument: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	})
+	return requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: 0}}
+}
+
+func pageOversizedForPDF(t *testing.T, e *PDFium, pdf []byte) bool {
+	t.Helper()
+	page := openRegionPage(t, e, pdf)
+	return e.pageOversized(page, e.pageBox(page))
+}
+
+// renderRegionDirect renders one page region through PDFium without going
+// through RenderRegions, for ground truth comparisons.
+func renderRegionDirect(t *testing.T, e *PDFium, pdf []byte, dpi int, bbox idm.Rect) *image.RGBA {
+	t.Helper()
+	page := openRegionPage(t, e, pdf)
+	rotation, err := e.instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: page})
+	if err != nil {
+		t.Fatalf("FPDFPage_GetRotation: %v", err)
+	}
+	box := e.pageBox(page)
+	rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: dpi})
+	if err != nil {
+		t.Fatalf("RenderPageInDPI(%d): %v", dpi, err)
+	}
+	defer rendered.Cleanup()
+	img, ok := rendered.Result.RenderedImage.(*image.RGBA)
+	if !ok || img == nil {
+		t.Fatal("render is not RGBA")
+	}
+	crop := cropRegionAtDPI(img, box, rotation.PageRotation, bbox, dpi)
+	if crop == nil {
+		t.Fatalf("crop at %d DPI is nil", dpi)
+	}
+	return crop
+}
+
+// TestPageOversizedThreshold checks the 4x page-size detection threshold just
+// below and above it on all four sides, with a non-zero-origin page box and a
+// rotated page, plus an oversized form XObject.
+func TestPageOversizedThreshold(t *testing.T) {
+	const media = "[0 0 200 200]"
+	sides := []struct {
+		name string
+		path testpdf.Path
+		want bool
+	}{
+		{"left below", filledRect(-790, 50, -780, 150, regionRed), false},
+		{"left above", filledRect(-810, 50, -800, 150, regionRed), true},
+		{"right below", filledRect(980, 50, 990, 150, regionRed), false},
+		{"right above", filledRect(1000, 50, 1010, 150, regionRed), true},
+		{"bottom below", filledRect(50, -790, 150, -780, regionRed), false},
+		{"bottom above", filledRect(50, -810, 150, -800, regionRed), true},
+		{"top below", filledRect(50, 980, 150, 990, regionRed), false},
+		{"top above", filledRect(50, 1000, 150, 1010, regionRed), true},
+	}
+	for _, tt := range sides {
+		t.Run(tt.name, func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return media }),
+				testpdf.WithPaths(1, tt.path),
+			)
+			if got := pageOversizedForPDF(t, newRegionExtractor(t), pdf); got != tt.want {
+				t.Errorf("pageOversized = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("non-zero origin below", func(t *testing.T) {
+		// Box is 100..300 square; right 1050 is 750 beyond the box, below the
+		// 800 threshold, but would exceed it if the origin were assumed 0.
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[100 100 300 300]" }),
+			testpdf.WithPaths(1, filledRect(1040, 150, 1050, 250, regionRed)),
+		)
+		if pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = true for object 750 beyond box")
+		}
+	})
+	t.Run("non-zero origin above", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[100 100 300 300]" }),
+			testpdf.WithPaths(1, filledRect(1100, 150, 1110, 250, regionRed)),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for object 810 beyond box")
+		}
+	})
+
+	t.Run("rotated below", func(t *testing.T) {
+		// Unrotated 200x300 page rotated 90: height limit is 4*300 = 1200.
+		// Top 1200 is 900 beyond the box and must not trip the 800 width limit
+		// that the rotated 300x200 dimensions would give.
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[0 0 200 300]" }),
+			testpdf.WithRotate(1, 90),
+			testpdf.WithPaths(1, filledRect(50, 1190, 150, 1200, regionRed)),
+		)
+		if pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = true using rotated dimensions")
+		}
+	})
+	t.Run("rotated above", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[0 0 200 300]" }),
+			testpdf.WithRotate(1, 90),
+			testpdf.WithPaths(1, filledRect(-810, 50, -800, 150, regionRed)),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for object 810 beyond rotated page width")
+		}
+	})
+
+	t.Run("oversized form path", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return media }),
+			oversizedFormPath(),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for oversized form XObject path")
+		}
+	})
+}
+
+// oversizedFormPath draws an invisible white path inside a form XObject whose
+// placement matrix makes it extend 900pt past the page's left and bottom.
+func oversizedFormPath() testpdf.Option {
+	return testpdf.WithFormPaths(1, [6]float64{500, 0, 0, 500, -900, -900},
+		filledRect(0, 0, 1, 1, [3]float64{1, 1, 1}))
+}
+
+// TestRenderRegionsOversizedFormPathKeepsPixelSize checks that a page made
+// oversized by a form XObject path produces the same pixel dimensions as the
+// same page without the form.
+func TestRenderRegionsOversizedFormPathKeepsPixelSize(t *testing.T) {
+	base := []testpdf.Option{
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+	}
+	ordinary := testpdf.Build(1, base...)
+	oversized := testpdf.Build(1, append(base, oversizedFormPath())...)
+	e := newRegionExtractor(t)
+	if pageOversizedForPDF(t, e, ordinary) {
+		t.Fatal("ordinary fixture unexpectedly oversized")
+	}
+	if !pageOversizedForPDF(t, e, oversized) {
+		t.Fatal("oversized fixture not detected")
+	}
+
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	for _, dpi := range []int{144, 288} {
+		req := RegionRequest{Page: 1, BBox: bbox, DPI: dpi}
+		ord := renderRegionImages(t, e, ordinary, req)[0]
+		over := renderRegionImages(t, e, oversized, req)[0]
+		if ord == nil || over == nil {
+			t.Fatalf("%d DPI: nil image (ordinary %v, oversized %v)", dpi, ord, over)
+		}
+		if ord.PixelWidth != over.PixelWidth || ord.PixelHeight != over.PixelHeight {
+			t.Errorf("%d DPI: oversized size = %dx%d, ordinary = %dx%d",
+				dpi, over.PixelWidth, over.PixelHeight, ord.PixelWidth, ord.PixelHeight)
+		}
+	}
+}
+
+func meanAbsDiffRGBA(a, b *image.RGBA) float64 {
+	ab, bb := a.Bounds(), b.Bounds()
+	if ab.Dx() != bb.Dx() || ab.Dy() != bb.Dy() {
+		return math.Inf(1)
+	}
+	var sum float64
+	var n int
+	for y := 0; y < ab.Dy(); y++ {
+		for x := 0; x < ab.Dx(); x++ {
+			ao := a.PixOffset(ab.Min.X+x, ab.Min.Y+y)
+			bo := b.PixOffset(bb.Min.X+x, bb.Min.Y+y)
+			for c := 0; c < 3; c++ {
+				sum += math.Abs(float64(a.Pix[ao+c]) - float64(b.Pix[bo+c]))
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+// TestRenderRegionsOversizedMatches120DPIUpscale renders a page with an
+// oversized form path at 144 and 288 DPI and checks both match a 120 DPI
+// render upscaled to the requested pixel size, differing from a direct
+// high-DPI render. With detection switched off the direct render is used and
+// this test fails.
+func TestRenderRegionsOversizedMatches120DPIUpscale(t *testing.T) {
+	triangle := testpdf.Path{
+		Ops: []testpdf.PathOp{
+			{Op: "m", Args: []float64{20, 20}},
+			{Op: "l", Args: []float64{180, 20}},
+			{Op: "l", Args: []float64{20, 180}},
+			{Op: "h"},
+		},
+		Fill:    true,
+		FillRGB: regionRed,
+	}
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1, triangle),
+		oversizedFormPath(),
+	)
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	e := newRegionExtractor(t)
+
+	for _, dpi := range []int{144, 288} {
+		t.Run(strconv.Itoa(dpi)+" DPI", func(t *testing.T) {
+			got := renderRegionImages(t, e, pdf, RegionRequest{Page: 1, BBox: bbox, DPI: dpi})[0]
+			if got == nil {
+				t.Fatal("oversized region image is nil")
+			}
+			decoded := decodeRegion(t, got)
+			gotRGBA, ok := decoded.(*image.RGBA)
+			if !ok {
+				gotRGBA = image.NewRGBA(decoded.Bounds())
+				draw.Draw(gotRGBA, gotRGBA.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+			}
+
+			// Reference: 120 DPI render cropped and upscaled to got's size.
+			ref := renderRegionDirect(t, e, pdf, regionOversizedDPI, bbox)
+			scaled := image.NewRGBA(image.Rect(0, 0, got.PixelWidth, got.PixelHeight))
+			draw.CatmullRom.Scale(scaled, scaled.Bounds(), ref, ref.Bounds(), draw.Src, nil)
+			refDiff := meanAbsDiffRGBA(gotRGBA, scaled)
+
+			// Direct render at the requested DPI, as code without the cap does.
+			direct := renderRegionDirect(t, e, pdf, dpi, bbox)
+			directRGBA := image.NewRGBA(image.Rect(0, 0, got.PixelWidth, got.PixelHeight))
+			if direct.Bounds().Dx() == got.PixelWidth && direct.Bounds().Dy() == got.PixelHeight {
+				copy(directRGBA.Pix, direct.Pix)
+			} else {
+				draw.CatmullRom.Scale(directRGBA, directRGBA.Bounds(), direct, direct.Bounds(), draw.Src, nil)
+			}
+			directDiff := meanAbsDiffRGBA(gotRGBA, directRGBA)
+
+			t.Logf("%d DPI: size %dx%d, diff vs 120-upscaled %.4f, diff vs direct render %.4f",
+				dpi, got.PixelWidth, got.PixelHeight, refDiff, directDiff)
+			if refDiff > 0.01 {
+				t.Errorf("output differs from 120 DPI upscaled reference by %.3f", refDiff)
+			}
+			if directDiff < 0.05 {
+				t.Errorf("output is indistinguishable from direct %d DPI render (diff %.3f); fixture cannot detect the cap", dpi, directDiff)
+			}
+		})
+	}
+}
+
+// TestRenderRegionsOversizedMixedDPIContent requests 144 and 288 DPI on one
+// oversized page and checks both sizes and marker colours land in the right
+// corners.
+func TestRenderRegionsOversizedMixedDPIContent(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(20, 20, 60, 60, regionRed),
+			filledRect(140, 140, 180, 180, regionBlue),
+		),
+		oversizedFormPath(),
+	)
+	bbox := idm.Rect{X0: 0, Y0: 0, X1: 200, Y1: 200}
+	reqs := []RegionRequest{
+		{Page: 1, BBox: bbox, DPI: 144},
+		{Page: 1, BBox: bbox, DPI: 288},
+	}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf, reqs...)
+	for i, want := range []struct {
+		w, h int
+	}{{400, 400}, {800, 800}} {
+		img := images[i]
+		if img == nil {
+			t.Fatalf("images[%d] is nil", i)
+		}
+		if img.PixelWidth != want.w || img.PixelHeight != want.h {
+			t.Errorf("images[%d] size = %dx%d, want %dx%d", i, img.PixelWidth, img.PixelHeight, want.w, want.h)
+		}
+		decoded := decodeRegion(t, img)
+		// User y 140..180 is displayed y 20..60 (top); user y 20..60 is
+		// displayed y 140..180 (bottom). x stays.
+		scale := float64(want.w) / 200
+		check := func(x, y float64, wantCol [3]uint8) {
+			px, py := int(x*scale), int(y*scale)
+			if !nearRGB(decoded.At(px, py), wantCol, 25) {
+				t.Errorf("images[%d] at (%d,%d) = %v, want %v", i, px, py, decoded.At(px, py), wantCol)
+			}
+		}
+		// Blue at user x 140..180, y 140..180 -> displayed y 20..60.
+		check(160, 40, [3]uint8{0, 0, 255})
+		// Red at user x 20..60, y 20..60 -> displayed y 140..180.
+		check(40, 160, [3]uint8{255, 0, 0})
+		// Empty centre stays white.
+		check(100, 100, [3]uint8{255, 255, 255})
+	}
+}
+
+// TestRenderRegionsOrdinaryPageBytesUnchanged checks an ordinary page renders
+// and encodes byte-for-byte like a direct PDFium crop at the requested DPI.
+func TestRenderRegionsOrdinaryPageBytesUnchanged(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+	)
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	e := newRegionExtractor(t)
+	for _, dpi := range []int{144, 288} {
+		for _, jpeg := range []bool{false, true} {
+			req := RegionRequest{Page: 1, BBox: bbox, DPI: dpi, JPEG: jpeg}
+			got := renderRegionImages(t, e, pdf, req)[0]
+			if got == nil {
+				t.Fatalf("%d DPI jpeg=%v: nil image", dpi, jpeg)
+			}
+			crop := renderRegionDirect(t, e, pdf, dpi, bbox)
+			crop = downscaleToMax(crop, maxSideForDPI(dpi))
+			want, ok := encodeRegion(crop, jpeg)
+			if !ok {
+				t.Fatal("encodeRegion failed")
+			}
+			if !bytes.Equal(got.Data, want.Data) {
+				t.Errorf("%d DPI jpeg=%v: image bytes differ from direct render (%d vs %d bytes)",
+					dpi, jpeg, len(got.Data), len(want.Data))
+			}
+		}
+	}
+}
+
+// TestRenderRegionsOversizedCapMatchesRequestedSize checks the long-side cap
+// still yields the exact dimensions a requested high DPI would, even though
+// the oversized page is only rendered at 120 DPI.
+func TestRenderRegionsOversizedCapMatchesRequestedSize(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 900 600]" }),
+		testpdf.WithPaths(1, filledRect(0, 0, 900, 600, regionRed)),
+		testpdf.WithFormPaths(1, [6]float64{3000, 0, 0, 3000, -5000, -5000},
+			filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+	)
+	bbox := idm.Rect{X0: 0, Y0: 0, X1: 900, Y1: 600}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf,
+		RegionRequest{Page: 1, BBox: bbox, DPI: 288},
+	)
+	img := images[0]
+	if img == nil {
+		t.Fatal("288 DPI region image is nil")
+	}
+	if img.PixelWidth != 3200 || img.PixelHeight != 2133 {
+		t.Errorf("288 DPI capped size = %dx%d, want 3200x2133", img.PixelWidth, img.PixelHeight)
+	}
+}
+
+// TestRenderRegionsOversizedLowDPIUnchanged checks that requests at or below
+// 120 DPI on an oversized page are rendered directly at that DPI, matching a
+// direct PDFium crop byte for byte.
+func TestRenderRegionsOversizedLowDPIUnchanged(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+		oversizedFormPath(),
+	)
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	e := newRegionExtractor(t)
+	for _, dpi := range []int{72, 120} {
+		got := renderRegionImages(t, e, pdf, RegionRequest{Page: 1, BBox: bbox, DPI: dpi})[0]
+		if got == nil {
+			t.Fatalf("%d DPI: nil image", dpi)
+		}
+		crop := renderRegionDirect(t, e, pdf, dpi, bbox)
+		crop = downscaleToMax(crop, maxSideForDPI(dpi))
+		want, ok := encodeRegion(crop, false)
+		if !ok {
+			t.Fatal("encodeRegion failed")
+		}
+		if !bytes.Equal(got.Data, want.Data) {
+			t.Errorf("%d DPI: image bytes differ from direct render", dpi)
+		}
 	}
 }
 
