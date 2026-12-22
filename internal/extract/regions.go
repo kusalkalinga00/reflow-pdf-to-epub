@@ -14,6 +14,7 @@ import (
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
+	"golang.org/x/image/draw"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -25,6 +26,17 @@ const (
 	// regionMaxSide caps the long side of a rendered region. Whole-slide
 	// clusters and full-page covers can be far larger than a figure needs.
 	regionMaxSide = 1600
+	// regionOversizedFactor marks a page as oversized when a top-level page
+	// object extends beyond the page box by more than this many page widths
+	// or heights on either side. PDFium allocates render work in proportion to
+	// object extent and can silently drop clipped shapes: page 311 of a
+	// technical book with matplotlib paths about 39 times the page height used
+	// about 735 MB at 144 DPI and omitted shaded bands, while 120 DPI used
+	// about 325 MB and drew them.
+	regionOversizedFactor = 4
+	// regionOversizedDPI caps the render resolution of an oversized page. The
+	// crop is upscaled to the requested DPI's pixel size afterwards.
+	regionOversizedDPI = 120
 )
 
 // RegionRequest asks RenderRegions to render one page region as an image.
@@ -48,6 +60,12 @@ type RegionRequest struct {
 // DPIs) after cropping. Straight-alpha RGBA is composited on white before JPEG
 // (and PNG) encoding; images carry MediaType image/png or image/jpeg,
 // PixelWidth/PixelHeight set and Upright false.
+//
+// Oversized pages, where a top-level page object extends more than 4 page
+// widths or heights beyond the page box, are rendered at no more than 120 DPI
+// (once per page even for higher requested DPIs) and the crop is upscaled to
+// the requested DPI's exact pixel size. This bounds PDFium's memory and avoids
+// its dropped clipped shapes on such pages; pixel dimensions are unchanged.
 //
 // A bad page, degenerate bounding box or render failure produces a nil entry
 // at that position; the error is non-nil only when the document cannot be
@@ -125,9 +143,14 @@ func (e *PDFium) renderRegionPage(doc references.FPDF_DOCUMENT, pageNum int, ind
 		return
 	}
 
+	oversized := e.pageOversized(page, box)
+
 	byDPI := make(map[int][]int)
 	for _, idx := range indexes {
 		dpi := normalizeDPI(reqs[idx].DPI)
+		if oversized && dpi > regionOversizedDPI {
+			dpi = regionOversizedDPI
+		}
 		byDPI[dpi] = append(byDPI[dpi], idx)
 	}
 	dpis := make([]int, 0, len(byDPI))
@@ -156,13 +179,84 @@ func (e *PDFium) renderRegionPage(doc references.FPDF_DOCUMENT, pageNum int, ind
 			if crop == nil {
 				continue
 			}
-			crop = downscaleToMax(crop, maxSide)
+			requestedDPI := normalizeDPI(reqs[idx].DPI)
+			if requestedDPI != dpi {
+				w, h, ok := e.regionTargetSize(page, box, rotation.PageRotation, reqs[idx].BBox, requestedDPI)
+				if !ok {
+					continue
+				}
+				crop = upscaleRegion(crop, w, h)
+			} else {
+				crop = downscaleToMax(crop, maxSide)
+			}
 			if encoded, ok := encodeRegion(crop, reqs[idx].JPEG); ok {
 				out[idx] = encoded
 			}
 		}
 		rendered.Cleanup()
 	}
+}
+
+// pageOversized reports whether a top-level page object extends beyond box by
+// more than regionOversizedFactor page widths or heights on either side.
+// Objects whose bounds cannot be read or are not finite are skipped.
+func (e *PDFium) pageOversized(page requests.Page, box idm.Rect) bool {
+	counted, err := e.instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
+	if err != nil {
+		return false
+	}
+	limitX := box.Width() * regionOversizedFactor
+	limitY := box.Height() * regionOversizedFactor
+	for i := 0; i < counted.Count; i++ {
+		obj, err := e.instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: i})
+		if err != nil {
+			continue
+		}
+		bounds, err := e.instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: obj.PageObject})
+		if err != nil {
+			continue
+		}
+		left, bottom := float64(bounds.Left), float64(bounds.Bottom)
+		right, top := float64(bounds.Right), float64(bounds.Top)
+		if !finite(left) || !finite(bottom) || !finite(right) || !finite(top) {
+			continue
+		}
+		if left < box.X0-limitX || right > box.X1+limitX ||
+			bottom < box.Y0-limitY || top > box.Y1+limitY {
+			return true
+		}
+	}
+	return false
+}
+
+func finite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// regionTargetSize returns the final pixel size the region would have if the
+// page were rendered at requestedDPI, cropped and capped exactly as usual.
+func (e *PDFium) regionTargetSize(page requests.Page, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, requestedDPI int) (int, int, bool) {
+	size, err := e.instance.GetPageSizeInPixels(&requests.GetPageSizeInPixels{Page: page, DPI: requestedDPI})
+	if err != nil {
+		return 0, 0, false
+	}
+	r, ok := regionPixelRect(image.Rect(0, 0, size.Width, size.Height), box, rotation, bbox, requestedDPI)
+	if !ok {
+		return 0, 0, false
+	}
+	w, h := fitMaxSide(r.Dx(), r.Dy(), maxSideForDPI(requestedDPI))
+	return w, h, true
+}
+
+// upscaleRegion resizes src to exactly dw x dh, used to restore the requested
+// pixel size after an oversized page was rendered at a lower DPI.
+func upscaleRegion(src *image.RGBA, dw, dh int) *image.RGBA {
+	if src.Bounds().Dx() == dw && src.Bounds().Dy() == dh {
+		return src
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	return dst
 }
 
 // normalizeDPI maps an unset request DPI to regionDPI.
@@ -193,8 +287,18 @@ func cropRegion(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION
 
 // cropRegionAtDPI is cropRegion for a bitmap rendered at dpi.
 func cropRegionAtDPI(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, dpi int) *image.RGBA {
-	if !bbox.Valid() || bbox.Width() <= 0 || bbox.Height() <= 0 {
+	r, ok := regionPixelRect(img.Bounds(), box, rotation, bbox, dpi)
+	if !ok {
 		return nil
+	}
+	return compositeOnWhite(img, r)
+}
+
+// regionPixelRect maps a user-space bbox to the pixel rectangle it occupies in
+// a bitmap rendered at dpi with the given bounds.
+func regionPixelRect(bounds image.Rectangle, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, dpi int) (image.Rectangle, bool) {
+	if !bbox.Valid() || bbox.Width() <= 0 || bbox.Height() <= 0 {
+		return image.Rectangle{}, false
 	}
 
 	// Transform all four corners: the rotation mapping is axis-aligned, but
@@ -213,16 +317,15 @@ func cropRegionAtDPI(img *image.RGBA, box idm.Rect, rotation enums.FPDF_PAGE_ROT
 	}
 
 	scale := float64(normalizeDPI(dpi)) / 72
-	bounds := img.Bounds()
 	px0 := clampInt(int(math.Floor(minX*scale)), bounds.Min.X, bounds.Max.X)
 	py0 := clampInt(int(math.Floor(minY*scale)), bounds.Min.Y, bounds.Max.Y)
 	px1 := clampInt(int(math.Ceil(maxX*scale)), bounds.Min.X, bounds.Max.X)
 	py1 := clampInt(int(math.Ceil(maxY*scale)), bounds.Min.Y, bounds.Max.Y)
 	if px1 <= px0 || py1 <= py0 {
-		return nil
+		return image.Rectangle{}, false
 	}
 
-	return compositeOnWhite(img, image.Rect(px0, py0, px1, py1))
+	return image.Rect(px0, py0, px1, py1), true
 }
 
 // displayedPoint maps a user-space point to pre-scale displayed coordinates
@@ -282,15 +385,24 @@ func overWhite(c, a uint8) uint8 {
 // most maxSide. Smaller images are returned unchanged.
 func downscaleToMax(img *image.RGBA, maxSide int) *image.RGBA {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	if w <= maxSide && h <= maxSide {
+	nw, nh := fitMaxSide(w, h, maxSide)
+	if nw == w && nh == h {
 		return img
+	}
+	return resizeArea(img, nw, nh)
+}
+
+// fitMaxSide returns the dimensions downscaleToMax produces for w x h.
+func fitMaxSide(w, h, maxSide int) (int, int) {
+	if w <= maxSide && h <= maxSide {
+		return w, h
 	}
 	if w >= h {
 		nh := int(math.Round(float64(h) * float64(maxSide) / float64(w)))
-		return resizeArea(img, maxSide, max(1, nh))
+		return maxSide, max(1, nh)
 	}
 	nw := int(math.Round(float64(w) * float64(maxSide) / float64(h)))
-	return resizeArea(img, max(1, nw), maxSide)
+	return max(1, nw), maxSide
 }
 
 // resizeArea averages the source area each destination pixel covers. It is
