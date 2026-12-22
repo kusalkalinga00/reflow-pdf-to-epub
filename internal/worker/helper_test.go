@@ -67,6 +67,18 @@ func TestHelperProcess(t *testing.T) {
 		}
 		os.Exit(envInt("REFLOW_WORKER_EXIT", 0))
 
+	case "raw-linger":
+		consumeRequest()
+		writeRawFile()
+		os.Stdout.Close()
+		hang()
+
+	case "raw-stderr-grandchild":
+		consumeRequest()
+		spawnGrandchildWithStderr()
+		writeRawFile()
+		os.Exit(envInt("REFLOW_WORKER_EXIT", 0))
+
 	case "error-hang":
 		consumeRequest()
 		spawnGrandchild()
@@ -132,6 +144,35 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	os.Exit(2)
+}
+
+func writeRawFile() {
+	file := os.Getenv("REFLOW_WORKER_RAW_FILE")
+	if file == "" {
+		return
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "raw:", err)
+		os.Exit(2)
+	}
+	if _, err := os.Stdout.Write(data); err != nil {
+		os.Exit(2)
+	}
+}
+
+func spawnGrandchildWithStderr() {
+	file := os.Getenv("REFLOW_WORKER_GRANDCHILD_PIDFILE")
+	if file == "" {
+		return
+	}
+	cmd := exec.Command("sleep", "300")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "grandchild:", err)
+		return
+	}
+	_ = os.WriteFile(file, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 }
 
 func helperMode() string {

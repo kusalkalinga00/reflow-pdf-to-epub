@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 )
@@ -28,6 +29,16 @@ type Options struct {
 }
 
 var errStoppedUnexpectedly = errors.New("the converter stopped unexpectedly")
+
+// Grace periods are variables so tests can shorten them.
+var (
+	// successExitGrace bounds how long the child may stay alive after EOF on
+	// a successful frame stream.
+	successExitGrace = 5 * time.Second
+	// stderrDrainGrace bounds the last read of child stderr after the child
+	// has been reaped, in case a leftover grandchild holds it open.
+	stderrDrainGrace = 250 * time.Millisecond
+)
 
 // killGroup is a variable so tests can observe group signals.
 var killGroup = func(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
@@ -199,22 +210,10 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 		case outcome.errFrame != nil:
 			failure = outcome.errFrame
 		case outcome.eof:
-			done := make(chan error, 1)
-			go func() { done <- j.waitProc() }()
-			select {
-			case err := <-done:
-				if err != nil {
-					failure = errStoppedUnexpectedly
-					abnormal = true
-				} else {
-					result = fromWire(*outcome.result)
-					result.EPUB = outcome.epub
-					clean = true
-				}
-			case <-jobCtx.Done():
-				j.kill()
-				<-done
-				failure = jobContextError(ctx, jobCtx)
+			clean, failure, abnormal = j.waitAfterEOF(ctx, jobCtx)
+			if clean {
+				result = fromWire(*outcome.result)
+				result.EPUB = outcome.epub
 			}
 		default:
 			failure = errStoppedUnexpectedly
@@ -398,6 +397,40 @@ func (j *job) closeStop() {
 	j.stopOnce.Do(func() { close(j.stop) })
 }
 
+// waitAfterEOF waits for the child to exit after a successful frame stream,
+// bounded so a child that closes stdout and lingers cannot hang the job.
+func (j *job) waitAfterEOF(ctx, jobCtx context.Context) (clean bool, failure error, abnormal bool) {
+	done := make(chan error, 1)
+	go func() { done <- j.waitProc() }()
+	timer := time.NewTimer(successExitGrace)
+	defer timer.Stop()
+
+	handle := func(err error) (bool, error, bool) {
+		if err != nil {
+			return false, errStoppedUnexpectedly, true
+		}
+		return true, nil, false
+	}
+
+	select {
+	case err := <-done:
+		return handle(err)
+	case <-jobCtx.Done():
+		j.kill()
+		<-done
+		return false, jobContextError(ctx, jobCtx), false
+	case <-timer.C:
+		select {
+		case err := <-done:
+			return handle(err)
+		default:
+			j.kill()
+			<-done
+			return false, errStoppedUnexpectedly, true
+		}
+	}
+}
+
 // finish kills the group when the job did not end cleanly, reaps the child,
 // and waits for every goroutine of the job to return.
 func (j *job) finish(clean bool) {
@@ -410,6 +443,9 @@ func (j *job) finish(clean bool) {
 	}
 	j.waitProc()
 	j.stdin.Close()
+	// Once the child is reaped a leftover grandchild can still hold stderr
+	// open; a short read deadline lets the drain goroutine finish anyway.
+	_ = j.stderr.SetReadDeadline(time.Now().Add(stderrDrainGrace))
 	<-j.readerDone
 	<-j.stderrDone
 	<-j.writerDone

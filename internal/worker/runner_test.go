@@ -1263,3 +1263,86 @@ func TestJobKillAfterWaitDoesNotSignal(t *testing.T) {
 		t.Errorf("kill signalled a reaped PID: %v", signals)
 	}
 }
+
+func minimalSuccessStream(t *testing.T) []byte {
+	t.Helper()
+	resultData, err := json.Marshal(resultWire{Pages: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stream []byte
+	stream = append(stream, frameBytes(frameResult, resultData)...)
+	stream = append(stream, frameBytes(frameEPUB, []byte("EPUB"))...)
+	return stream
+}
+
+func TestRunnerSuccessPathIsBoundedAfterEOF(t *testing.T) {
+	oldGrace := successExitGrace
+	successExitGrace = 40 * time.Millisecond
+	defer func() { successExitGrace = oldGrace }()
+
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	pidFile := filepath.Join(dir, "child.pid")
+	if err := os.WriteFile(raw, minimalSuccessStream(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REFLOW_WORKER_RAW_FILE", raw)
+	t.Setenv("REFLOW_WORKER_EXIT", "0")
+	t.Setenv("REFLOW_WORKER_PIDFILE", pidFile)
+
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "raw-linger")
+	pdf := simplePDF()
+
+	start := time.Now()
+	_, err := runner.Run(context.Background(), bytes.NewReader(pdf), int64(len(pdf)), convert.DocOptions{Name: "book.pdf"})
+	if err == nil || err.Error() != errStoppedUnexpectedly.Error() {
+		t.Fatalf("error = %v, want %q", err, errStoppedUnexpectedly.Error())
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Run took %v, want the bounded grace to fire quickly", elapsed)
+	}
+	child := waitInts(t, pidFile, 1)[0]
+	waitGone(t, child)
+}
+
+func TestRunnerStderrDrainDoesNotHangOnLeftoverGrandchild(t *testing.T) {
+	oldGrace := stderrDrainGrace
+	stderrDrainGrace = 40 * time.Millisecond
+	defer func() { stderrDrainGrace = oldGrace }()
+
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	grandchildPID := filepath.Join(dir, "grandchild.pid")
+	if err := os.WriteFile(raw, minimalSuccessStream(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REFLOW_WORKER_RAW_FILE", raw)
+	t.Setenv("REFLOW_WORKER_EXIT", "0")
+	t.Setenv("REFLOW_WORKER_GRANDCHILD_PIDFILE", grandchildPID)
+
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "raw-stderr-grandchild")
+	pdf := simplePDF()
+
+	start := time.Now()
+	res, err := runner.Run(context.Background(), bytes.NewReader(pdf), int64(len(pdf)), convert.DocOptions{Name: "book.pdf"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if string(res.EPUB) != "EPUB" {
+		t.Errorf("EPUB = %q, want EPUB", res.EPUB)
+	}
+	grandchild := waitInts(t, grandchildPID, 1)[0]
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Run took %v, want stderr drain to stop at its deadline", elapsed)
+	}
+	if !processAlive(grandchild) {
+		t.Fatal("grandchild should still be alive holding stderr")
+	}
+	if err := syscall.Kill(grandchild, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill grandchild: %v", err)
+	}
+	waitGone(t, grandchild)
+}
