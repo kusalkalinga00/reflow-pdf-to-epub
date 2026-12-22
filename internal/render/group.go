@@ -33,8 +33,9 @@ type Paragraph struct {
 	Page     int
 	Box      idm.Rect
 	FontSize float64
-	// EmSize is the font's rendered em size in points, copied from the source
-	// block. Zero means unknown; body-size estimates fall back to FontSize.
+	// EmSize is the font's rendered em size in points, taken from the source
+	// blocks. Zero means unknown; it is never compared with FontSize, which
+	// measures ink height.
 	EmSize float64
 	// Image is set for figures.
 	Image *idm.Image
