@@ -39,6 +39,12 @@ func Synthetic() []Case {
 		tocPage(),
 		indexPage(),
 		displayEquation(),
+		boxedListWrapped(),
+		bodyListNested(),
+		boxedDiagramColumns(),
+		boxedDiagramChain(),
+		panelListing(),
+		proseMarkers(),
 	}
 	// The original text-only cases must stay figure-free. An unset expectation
 	// means zero in the built-in corpus; a loaded real book leaves it nil.
@@ -66,6 +72,12 @@ func Synthetic() []Case {
 		}
 		if cases[i].WantSubscripts == nil {
 			cases[i].WantSubscripts = count(0)
+		}
+		if cases[i].WantListItems == nil {
+			cases[i].WantListItems = count(0)
+		}
+		if cases[i].WantNestedListItems == nil {
+			cases[i].WantNestedListItems = count(0)
 		}
 	}
 	return cases
@@ -602,6 +614,257 @@ func displayEquation() Case {
 		},
 		WantFigures:   figureCount(1),
 		WantEquations: count(1),
+	}
+}
+
+// boxedListWrapped is a pale summary box whose two bullet items each wrap
+// onto a continuation line. The box must render as a summary aside holding a
+// two-item bulleted list, not one merged paragraph. 0x95 is the WinAnsi bullet
+// glyph.
+func boxedListWrapped() Case {
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			line("A synthetic prose line runs across the top of the page column for this fixture.", 12, 72, 740),
+			line("Another synthetic prose line keeps the character-weighted body size stable at twelve points.", 12, 72, 726),
+			line("More ordinary prose sits above the summary box and establishes the column.", 12, 72, 712),
+			line("This chapter covers", 14, 105, 535),
+			line("\x95 First invented item that", 12, 105, 510),
+			line("wraps onto a second invented line.", 12, 117, 496),
+			line("\x95 Second invented item that", 12, 105, 482),
+			line("wraps onto its own continuation line.", 12, 117, 468),
+			line("A closing prose line below the box returns to the main body column.", 12, 72, 420),
+		),
+		testpdf.WithPaths(1,
+			coloredRect(90, 440, 540, 560, 0.97, 0.96, 0.91),
+		),
+	)
+
+	return Case{
+		Name: "boxed-list-wrapped",
+		PDF:  pdf,
+		WantText: "A synthetic prose line runs across the top of the page column for this fixture. " +
+			"Another synthetic prose line keeps the character-weighted body size stable at twelve points. " +
+			"More ordinary prose sits above the summary box and establishes the column. " +
+			"This chapter covers " +
+			"• First invented item that wraps onto a second invented line. " +
+			"• Second invented item that wraps onto its own continuation line. " +
+			"A closing prose line below the box returns to the main body column.",
+		WantOrder: []string{
+			"This chapter covers",
+			"First invented item that wraps onto a second invented line.",
+			"Second invented item that wraps onto its own continuation line.",
+			"A closing prose line below the box",
+		},
+		WantAsides:    count(1),
+		WantListItems: count(2),
+	}
+}
+
+// bodyListNested is a body bullet list whose two top-level items each wrap and
+// carry a nested dash item, followed by ordinary prose. The markers must become
+// a list with nested lists, and the prose after it must stay its own paragraph.
+func bodyListNested() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("A synthetic prose line runs across the top of the page column for this fixture.", 12, 72, 740),
+		line("Another synthetic prose line keeps the character-weighted body size stable at twelve points.", 12, 72, 726),
+		line("More ordinary prose sits above the invented list and establishes the column.", 12, 72, 712),
+		line("\x95 First invented item that", 12, 72, 690),
+		line("wraps onto a second invented line.", 12, 84, 676),
+		line("- Nested invented note one.", 12, 84, 662),
+		line("\x95 Second invented item.", 12, 72, 648),
+		line("- Nested invented note two.", 12, 84, 634),
+		line("A closing prose line below the list returns to the main body column.", 12, 72, 606),
+	}))
+
+	return Case{
+		Name: "body-list-nested",
+		PDF:  pdf,
+		WantText: "A synthetic prose line runs across the top of the page column for this fixture. " +
+			"Another synthetic prose line keeps the character-weighted body size stable at twelve points. " +
+			"More ordinary prose sits above the invented list and establishes the column. " +
+			"• First invented item that wraps onto a second invented line. " +
+			"- Nested invented note one. " +
+			"• Second invented item. " +
+			"- Nested invented note two. " +
+			"A closing prose line below the list returns to the main body column.",
+		WantOrder: []string{
+			"First invented item that wraps onto a second invented line.",
+			"Nested invented note one.",
+			"Second invented item.",
+			"Nested invented note two.",
+			"A closing prose line below the list",
+		},
+		WantListItems:       count(2),
+		WantNestedListItems: count(2),
+	}
+}
+
+// boxedDiagramColumns draws six two-line monospaced labels in a grid two
+// columns wide and three rows tall. A grid taller than it is wide reads column
+// by column, top-down within each column.
+func boxedDiagramColumns() Case {
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			line("Boxed diagram with a tall grid.", 12, 40, 790),
+			monoLine("Moon one", 10, 132, 690),
+			monoLine("Moon two", 10, 132, 674),
+			monoLine("River one", 10, 352, 690),
+			monoLine("River two", 10, 352, 674),
+			monoLine("Star one", 10, 132, 550),
+			monoLine("Star two", 10, 132, 534),
+			monoLine("Stone one", 10, 352, 550),
+			monoLine("Stone two", 10, 352, 534),
+			monoLine("Cloud one", 10, 132, 410),
+			monoLine("Cloud two", 10, 132, 394),
+			monoLine("Flame one", 10, 352, 410),
+			monoLine("Flame two", 10, 352, 394),
+		),
+		testpdf.WithPaths(1,
+			coloredRect(120, 640, 280, 710, 0.93, 0.95, 0.99),
+			coloredRect(340, 640, 500, 710, 0.93, 0.95, 0.99),
+			coloredRect(120, 500, 280, 570, 0.93, 0.95, 0.99),
+			coloredRect(340, 500, 500, 570, 0.93, 0.95, 0.99),
+			coloredRect(120, 360, 280, 430, 0.93, 0.95, 0.99),
+			coloredRect(340, 360, 500, 430, 0.93, 0.95, 0.99),
+		),
+	)
+
+	return Case{
+		Name: "boxed-diagram-columns",
+		PDF:  pdf,
+		WantText: "Boxed diagram with a tall grid. " +
+			"Moon one\nMoon two " +
+			"Star one\nStar two " +
+			"Cloud one\nCloud two " +
+			"River one\nRiver two " +
+			"Stone one\nStone two " +
+			"Flame one\nFlame two",
+		WantOrder: []string{
+			"Moon one\nMoon two",
+			"Star one\nStar two",
+			"Cloud one\nCloud two",
+			"River one\nRiver two",
+			"Stone one\nStone two",
+			"Flame one\nFlame two",
+		},
+	}
+}
+
+// boxedDiagramChain draws six monospaced labels in two rows of three boxes
+// joined by thin connector shafts. The connectors run along the top row, down
+// the right end and back left along the bottom row, against that row's reading
+// order, so the chain order is followed instead of grid order.
+func boxedDiagramChain() Case {
+	connector := func(x0, y0, x1, y1 float64) testpdf.Path {
+		return coloredRect(x0, y0, x1, y1, 0.2, 0.2, 0.2)
+	}
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			line("Boxed diagram with a chain.", 12, 40, 790),
+			monoLine("Top one", 10, 85, 625),
+			monoLine("Top two", 10, 255, 625),
+			monoLine("Top three", 10, 425, 625),
+			monoLine("Bottom one", 10, 75, 425),
+			monoLine("Bottom two", 10, 245, 425),
+			monoLine("Bottom three", 10, 420, 425),
+		),
+		testpdf.WithPaths(1,
+			coloredRect(60, 600, 170, 660, 0.93, 0.95, 0.99),
+			coloredRect(230, 600, 340, 660, 0.93, 0.95, 0.99),
+			coloredRect(400, 600, 510, 660, 0.93, 0.95, 0.99),
+			coloredRect(60, 400, 170, 460, 0.93, 0.95, 0.99),
+			coloredRect(230, 400, 340, 460, 0.93, 0.95, 0.99),
+			coloredRect(400, 400, 510, 460, 0.93, 0.95, 0.99),
+			connector(170, 629.5, 230, 630.5),
+			connector(340, 629.5, 400, 630.5),
+			connector(454.5, 460, 455.5, 600),
+			connector(340, 429.5, 400, 430.5),
+			connector(170, 429.5, 230, 430.5),
+		),
+	)
+
+	return Case{
+		Name: "boxed-diagram-chain",
+		PDF:  pdf,
+		WantText: "Boxed diagram with a chain. " +
+			"Top one Top two Top three Bottom three Bottom two Bottom one",
+		WantOrder: []string{
+			"Top one",
+			"Top two",
+			"Top three",
+			"Bottom three",
+			"Bottom two",
+			"Bottom one",
+		},
+	}
+}
+
+// panelListing draws a real Courier listing inside one small filled panel on a
+// page of short prose, followed by a body bullet item. One panel holding one
+// listing is not a diagram: its lines must stay one code block with their
+// recovered indentation.
+func panelListing() Case {
+	pdf := testpdf.Build(1,
+		testpdf.WithLines(
+			line("A short page caption above the panel listing.", 12, 72, 790),
+			line("A second prose line keeps the body size at twelve points.", 12, 72, 776),
+			monoLine("def listing():", 10, 73, 644),
+			monoLine("return 1", 10, 91, 628),
+			line("\x95 Keep the panel listing in one block.", 12, 72, 560),
+		),
+		testpdf.WithPaths(1,
+			coloredRect(60, 600, 170, 660, 0.93, 0.95, 0.99),
+		),
+	)
+
+	return Case{
+		Name: "panel-listing",
+		PDF:  pdf,
+		WantText: "A short page caption above the panel listing. " +
+			"A second prose line keeps the body size at twelve points. " +
+			"def listing():\n   return 1 " +
+			"• Keep the panel listing in one block.",
+		WantOrder: []string{
+			"A short page caption",
+			"def listing():\n   return 1",
+			"Keep the panel listing in one block.",
+		},
+		WantListItems: count(1),
+	}
+}
+
+// proseMarkers has prose paragraphs led by a dash, prose with mid-line bullet
+// glyphs and a real bullet item at the end. Only the bullet line opens a list
+// item; the dash and mid-line glyphs stay ordinary text.
+func proseMarkers() Case {
+	pdf := testpdf.Build(1, testpdf.WithPages([]testpdf.Line{
+		line("Prose often opens with a plain hyphen that is not a bullet.", 12, 72, 760),
+		line("A second line keeps the paragraph together on the page.", 12, 72, 746),
+		line("- A dash-led sentence in running prose stays ordinary text.", 12, 72, 716),
+		line("It continues as ordinary prose on the following line.", 12, 72, 702),
+		line("A sentence with a \x95 glyph in the middle stays prose.", 12, 72, 668),
+		line("Another line holds two \x95 glyphs inside the text.", 12, 72, 654),
+		line("\x95 A real invented item closes the page.", 12, 72, 618),
+	}))
+
+	return Case{
+		Name: "prose-markers",
+		PDF:  pdf,
+		WantText: "Prose often opens with a plain hyphen that is not a bullet. " +
+			"A second line keeps the paragraph together on the page. " +
+			"- A dash-led sentence in running prose stays ordinary text. " +
+			"It continues as ordinary prose on the following line. " +
+			"A sentence with a • glyph in the middle stays prose. " +
+			"Another line holds two • glyphs inside the text. " +
+			"• A real invented item closes the page.",
+		WantOrder: []string{
+			"Prose often opens",
+			"- A dash-led sentence in running prose stays ordinary text.",
+			"A sentence with a • glyph in the middle stays prose.",
+			"Another line holds two • glyphs inside the text.",
+			"A real invented item closes the page.",
+		},
+		WantListItems: count(1),
 	}
 }
 
