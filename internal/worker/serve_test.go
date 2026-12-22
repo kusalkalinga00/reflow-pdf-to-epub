@@ -300,3 +300,104 @@ func TestServeStreamsProgressResultAndEPUB(t *testing.T) {
 		t.Errorf("EPUB does not start with PK: %q", epub[:min(4, len(epub))])
 	}
 }
+
+func TestServeChecksFrameCapsBeforeWritingResult(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func()
+		undo func()
+		want string
+	}{
+		{
+			name: "result cap",
+			set:  func() { serveResultLimit = 1 },
+			undo: func() { serveResultLimit = maxResultBytes },
+			want: "result frame",
+		},
+		{
+			name: "EPUB cap",
+			set:  func() { serveEPUBLimit = 16 },
+			undo: func() { serveEPUBLimit = maxEPUBBytes },
+			want: "EPUB frame",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.set()
+			defer tc.undo()
+
+			pdf := testpdf.Build(1)
+			req := request{Version: 1, Name: "book.pdf", Size: int64(len(pdf))}
+
+			inR, inW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inR.Close()
+			outR, outW, err := os.Pipe()
+			if err != nil {
+				inW.Close()
+				t.Fatal(err)
+			}
+			defer outR.Close()
+			if _, err := inW.Write(requestInput(t, req, pdf)); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				err := Serve(context.Background(), inR, outW, io.Discard)
+				outW.Close()
+				done <- err
+			}()
+
+			sawResult, sawError := false, false
+			for {
+				typ, payload, err := readFrame(outR)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("readFrame: %v", err)
+				}
+				switch typ {
+				case frameProgress:
+				case frameResult:
+					sawResult = true
+				case frameEPUB:
+					t.Fatal("EPUB frame was written despite an over-cap payload")
+				case frameError:
+					sawError = true
+					if sawResult {
+						t.Error("error frame arrived after the result frame")
+					}
+					var ew errorWire
+					if err := json.Unmarshal(payload, &ew); err != nil {
+						t.Fatalf("error frame is not JSON: %v", err)
+					}
+					if ew.Kind != kindOther {
+						t.Errorf("kind = %q, want other", ew.Kind)
+					}
+					if !strings.Contains(ew.Message, tc.want) {
+						t.Errorf("message = %q, want it to mention %q", ew.Message, tc.want)
+					}
+				}
+			}
+			inW.Close()
+			if !sawError {
+				t.Fatal("no error frame")
+			}
+			if sawResult {
+				t.Error("result frame was written before checking the EPUB cap")
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("Serve succeeded with an over-cap payload")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Serve did not return")
+			}
+		})
+	}
+}

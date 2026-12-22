@@ -14,6 +14,13 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
+// Limits are variables so tests can exercise over-cap answers without
+// allocating the production-sized frames.
+var (
+	serveResultLimit uint64 = maxResultBytes
+	serveEPUBLimit   uint64 = maxEPUBBytes
+)
+
 // Serve handles one request on the child side: read the header and PDF from
 // in, convert once, write progress/result/EPUB or error frames to out, and
 // keep diagnostics on logw. It always closes the converter it creates.
@@ -124,14 +131,16 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, logw io.Writer) err
 	if err != nil {
 		return fail(err)
 	}
-	if uint64(len(payload)) > maxResultBytes {
-		return fail(fmt.Errorf("result frame is %d bytes, limit is %d", len(payload), maxResultBytes))
+	// Check both payloads before writing either frame: once the result frame
+	// is out, an over-cap EPUB could only be reported as a protocol error.
+	if uint64(len(payload)) > serveResultLimit {
+		return fail(fmt.Errorf("result frame is %d bytes, limit is %d", len(payload), serveResultLimit))
+	}
+	if uint64(len(result.EPUB)) > serveEPUBLimit {
+		return fail(fmt.Errorf("EPUB frame is %d bytes, limit is %d", len(result.EPUB), serveEPUBLimit))
 	}
 	if err := fw.write(frameResult, payload); err != nil {
 		return err
-	}
-	if uint64(len(result.EPUB)) > maxEPUBBytes {
-		return fail(fmt.Errorf("EPUB frame is %d bytes, limit is %d", len(result.EPUB), maxEPUBBytes))
 	}
 	return fw.write(frameEPUB, result.EPUB)
 }
