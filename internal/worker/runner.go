@@ -28,7 +28,7 @@ type Options struct {
 	Logf func(format string, args ...any)
 }
 
-var errStoppedUnexpectedly = errors.New("the converter stopped unexpectedly")
+var errStoppedUnexpectedly = convert.ErrStopped
 
 // Grace periods are variables so tests can shorten them.
 var (
@@ -211,7 +211,7 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 	defer func() {
 		j.finish(clean)
 		if abnormal {
-			r.logTail(j)
+			r.logTail(j, failure)
 		}
 	}()
 
@@ -303,16 +303,17 @@ func jobContextError(ctx, jobCtx context.Context) error {
 	return jobCtx.Err()
 }
 
-func (r *Runner) logTail(j *job) {
-	tail := j.tail.String()
-	if tail == "" {
-		return
+// logTail reports an abnormal death. A killed child writes nothing, so the
+// failure and exit status are logged even when stderr is empty.
+func (r *Runner) logTail(j *job, failure error) {
+	logf := r.opts.Logf
+	if logf == nil {
+		logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) }
 	}
-	if r.opts.Logf != nil {
-		r.opts.Logf("converter stderr:\n%s\n", tail)
-		return
+	logf("worker: %v (exit: %v)\n", failure, j.waitErr)
+	if tail := j.tail.String(); tail != "" {
+		logf("converter stderr:\n%s\n", tail)
 	}
-	fmt.Fprintf(os.Stderr, "converter stderr:\n%s\n", tail)
 }
 
 type writerFailure struct {

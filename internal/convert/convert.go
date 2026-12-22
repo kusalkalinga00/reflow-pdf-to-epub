@@ -39,6 +39,9 @@ import (
 // rejected it. It is never handed to the caller.
 var ErrInvalidOutput = errors.New("the generated EPUB failed validation")
 
+// ErrStopped means the process doing the conversion died without an answer.
+var ErrStopped = errors.New("the converter stopped unexpectedly")
+
 // Options configures a Converter.
 type Options struct {
 	// Password unlocks a document the user can already open.
@@ -373,6 +376,8 @@ func Explain(err error) string {
 		return "This file is not a readable PDF."
 	case errors.Is(err, ErrInvalidOutput):
 		return "The book was built but failed EPUB validation, so it was not written. " + err.Error()
+	case errors.Is(err, ErrStopped):
+		return "The converter stopped unexpectedly. Try converting the file again."
 	default:
 		return err.Error()
 	}

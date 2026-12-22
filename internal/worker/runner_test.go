@@ -1473,3 +1473,34 @@ func TestRunnerCloseWaitsForActiveRunToUnwind(t *testing.T) {
 	}
 	checkNoLeak(t, baseline)
 }
+
+func TestRunnerLogsKilledChildWithEmptyStderr(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Setenv("REFLOW_WORKER_PIDFILE", pidFile)
+	logs := make(chan string, 4)
+	runner, modeFile := modeRunner(t, 1, Options{
+		Logf: func(format string, args ...any) { logs <- fmt.Sprintf(format, args...) },
+	})
+	setMode(t, modeFile, "hang")
+	pdf := simplePDF()
+
+	runCh := goRun(runner, context.Background(), bytes.NewReader(pdf), int64(len(pdf)), convert.DocOptions{Name: "book.pdf"})
+	if err := syscall.Kill(waitInts(t, pidFile, 1)[0], syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	res := waitRun(t, runCh)
+	if !errors.Is(res.err, convert.ErrStopped) {
+		t.Fatalf("error = %v, want convert.ErrStopped", res.err)
+	}
+	if got := convert.Explain(res.err); got != "The converter stopped unexpectedly. Try converting the file again." {
+		t.Errorf("Explain = %q", got)
+	}
+	select {
+	case line := <-logs:
+		if !strings.Contains(line, "signal: killed") {
+			t.Errorf("log = %q, want the exit status", line)
+		}
+	default:
+		t.Error("a killed child left no trace in the log")
+	}
+}
