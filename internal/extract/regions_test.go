@@ -1297,6 +1297,75 @@ func TestRenderRegionsOversizedOffPageSliver(t *testing.T) {
 	if img.PixelWidth != 1 || img.PixelHeight != 345 {
 		t.Errorf("sliver size = %dx%d, want 1x345", img.PixelWidth, img.PixelHeight)
 	}
+	if c := decodeRegion(t, img).At(0, 170); !nearRGB(c, [3]uint8{0, 0, 0}, 20) {
+		t.Errorf("sliver pixel = %v, want the black page edge", c)
+	}
+}
+
+// TestRenderRegionsOversizedBordersMatchLargerBox cuts the same area with a
+// small and a taller box on one pixel grid. The shared pixels must be equal up
+// to the border of the small one, so scaling has to read past the box edge, and
+// further when the side cap shrinks the image.
+func TestRenderRegionsOversizedBordersMatchLargerBox(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width         float64
+		wantW, offset int // offset: rows of the taller image above the small one
+	}{
+		{"enlarged", 480, 960, 120},
+		{"shrunk by the cap", 4800, 1600, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stripes []testpdf.Path
+			for y := 50.0; y < 350; y += 7.3 {
+				stripes = append(stripes, testpdf.Path{
+					Ops: []testpdf.PathOp{
+						{Op: "m", Args: []float64{0, y}},
+						{Op: "l", Args: []float64{tc.width, y + 20}},
+						{Op: "l", Args: []float64{tc.width, y + 23}},
+						{Op: "l", Args: []float64{0, y + 3}},
+						{Op: "h"},
+					},
+					Fill: true,
+				})
+			}
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return "[0 0 " + strconv.FormatFloat(tc.width, 'f', 0, 64) + " 400]" }),
+				testpdf.WithPaths(1, stripes...),
+				testpdf.WithFormPaths(1, [6]float64{60000, 0, 0, 60000, -70000, -70000},
+					filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+			)
+			images := renderRegionImages(t, newRegionExtractor(t), pdf,
+				RegionRequest{Page: 1, BBox: idm.Rect{X0: 0, Y0: 140, X1: tc.width, Y1: 260}, DPI: 144},
+				RegionRequest{Page: 1, BBox: idm.Rect{X0: 0, Y0: 80, X1: tc.width, Y1: 320}, DPI: 144},
+			)
+			if images[0] == nil || images[1] == nil {
+				t.Fatal("region image is nil")
+			}
+			small, tall := decodeRegion(t, images[0]), decodeRegion(t, images[1])
+			w, h := small.Bounds().Dx(), small.Bounds().Dy()
+			if w != tc.wantW || tall.Bounds().Dx() != w || tall.Bounds().Dy() != h+2*tc.offset {
+				t.Fatalf("sizes = %v and %v", small.Bounds(), tall.Bounds())
+			}
+			worst, row := 0, 0
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					a, _, _, _ := small.At(x, y).RGBA()
+					b, _, _, _ := tall.At(x, y+tc.offset).RGBA()
+					d := int(a>>8) - int(b>>8)
+					if d < 0 {
+						d = -d
+					}
+					if d > worst {
+						worst, row = d, y
+					}
+				}
+			}
+			if worst > 1 {
+				t.Errorf("row %d of %d differs by %d levels from the taller box", row, h, worst)
+			}
+		})
+	}
 }
 
 // TestRenderRegionsOversizedMixedDPIContent requests 144 and 288 DPI on one
