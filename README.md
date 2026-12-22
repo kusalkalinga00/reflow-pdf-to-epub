@@ -634,8 +634,20 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
   formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
   exist only in a scan or bitmap are not recovered as text.
-- **Bullets inside a summary box stay in one paragraph.** A "This chapter covers" box keeps its
-  bullets as one paragraph with `•` separators rather than separate list items.
+- **A bullet separated from its text by an icon stays on its own.** List items start only when a
+  line opens with a bullet glyph followed directly by its text; when an icon sits between the
+  bullet and the words, the bullet stays as its own paragraph rather than becoming a list item
+  with the text.
+- **An arrow chain is read from its first box on the page whatever way the arrows point.** Connectors
+  between boxed monospaced labels are followed only when they form one simple chain over every box,
+  and the chain starts from the endpoint that comes first in grid order; arrowhead direction is not
+  read, and diagonal connectors are not followed. Labels are regrouped only when they sit in small
+  drawn boxes on a page without running prose; unboxed or staggered monospaced diagrams still keep
+  the order their text appears in the PDF.
+- **An indented paragraph right after a wrapped list item with no extra space stays in the item.**
+  The list-exit rule needs either a clear vertical gap or a one-line item followed by lines
+  returning to the column margin; a wrapped item followed at normal leading by an indented
+  paragraph is read as part of that item.
 - **Footnote detection is geometric and needs a reference.** A note is a short, small-type
   paragraph in the bottom third of a page that starts with a bare marker (a number, `*`, `†`, `‡`,
   `§`) and closes a sentence, and the page's text must cite that marker (a raised marker or `[3]`).
@@ -650,9 +662,6 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   in the image and its `alt` text, capped at 250 runes, not in the reading flow. Only `Figure N`
   captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
   artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
-- **Monospaced diagrams follow source order.** A diagram whose labels are set in a monospaced
-  face and not detected as a figure becomes a code block; when its labels are staggered, they
-  keep the order their text appears in the PDF, which may not match the drawing's columns.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
   so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
   OCR can read still reflow as T2.
