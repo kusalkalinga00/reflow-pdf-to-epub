@@ -32,6 +32,9 @@ type Paragraph struct {
 	Page     int
 	Box      idm.Rect
 	FontSize float64
+	// EmSize is the font's rendered em size in points, copied from the source
+	// block. Zero means unknown; body-size estimates fall back to FontSize.
+	EmSize float64
 	// Image is set for figures.
 	Image *idm.Image
 	// Alt is the text drawn inside a figure, used as its alternative text.
@@ -213,6 +216,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 				Page:        b.Page,
 				Box:         b.BBox,
 				FontSize:    b.FontSize,
+				EmSize:      b.EmSize,
 				Aside:       b.Aside,
 				Annotations: b.Annotations,
 			})
@@ -231,7 +235,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			open = nil
 			out = append(out, Paragraph{
 				Kind: idm.KindEquation, Text: b.Text, Alt: b.Alt,
-				Page: b.Page, Box: b.BBox, FontSize: b.FontSize,
+				Page: b.Page, Box: b.BBox, FontSize: b.FontSize, EmSize: b.EmSize,
 				Image: b.Image, Spans: b.Spans, Aside: b.Aside,
 			})
 			continue
@@ -256,7 +260,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			}
 			out = append(out, Paragraph{
 				Kind: b.Kind, Text: b.Text, Page: b.Page, Box: b.BBox,
-				FontSize: b.FontSize, Spans: b.Spans, Aside: b.Aside,
+				FontSize: b.FontSize, EmSize: b.EmSize, Spans: b.Spans, Aside: b.Aside,
 				TOC: b.TOC, Index: b.Index,
 			})
 			continue
@@ -291,6 +295,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 				Page:         b.Page,
 				Box:          b.BBox,
 				FontSize:     b.FontSize,
+				EmSize:       b.EmSize,
 				Spans:        b.Spans,
 				Aside:        b.Aside,
 				ListItem:     item,
@@ -334,6 +339,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			Page:         b.Page,
 			Box:          b.BBox,
 			FontSize:     b.FontSize,
+			EmSize:       b.EmSize,
 			Spans:        b.Spans,
 			Aside:        b.Aside,
 			column:       b.Column,
@@ -773,6 +779,9 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 	if next.FontSize > prev.FontSize {
 		prev.FontSize = next.FontSize
 	}
+	if next.EmSize > prev.EmSize {
+		prev.EmSize = next.EmSize
+	}
 	return prev
 }
 
@@ -875,6 +884,7 @@ func classifyHeadings(paras []Paragraph) {
 	if body <= 0 {
 		return
 	}
+	useEm := hasEmSize(paras)
 
 	for i := range paras {
 		p := &paras[i]
@@ -890,7 +900,11 @@ func classifyHeadings(paras []Paragraph) {
 		if isTitleAside(p.Aside) {
 			continue
 		}
-		if p.FontSize < 1.2*body {
+		size := p.FontSize
+		if useEm {
+			size = p.EmSize
+		}
+		if size <= 0 || size < 1.2*body {
 			continue
 		}
 		if len([]rune(p.Text)) > 120 {
@@ -899,14 +913,56 @@ func classifyHeadings(paras []Paragraph) {
 
 		p.Kind = idm.KindHeading
 		switch {
-		case p.FontSize >= 1.8*body:
+		case size >= 1.8*body:
 			p.Level = 1
-		case p.FontSize >= 1.4*body:
+		case size >= 1.4*body:
 			p.Level = 2
 		default:
 			p.Level = 3
 		}
 	}
+}
+
+// hasEmSize reports whether any paragraph carries a trusted rendered em size.
+// Ink-height FontSize varies with brackets, fractions and operators, so when a
+// document has em sizes those are the only comparable measure for heading
+// promotion: a paragraph without one is left alone, because its FontSize is
+// ink height rather than an em size and cannot be compared with an em body
+// size. Documents with no em size at all (synthetic charts and older
+// producers) keep the plain FontSize fallback.
+func hasEmSize(paras []Paragraph) bool {
+	for _, p := range paras {
+		if bodySizeKind(p.Kind) && p.EmSize > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// bodySizeKind reports whether paragraphs of kind k take part in the body-size
+// estimate and in deciding which size measure the document provides. Code,
+// figures, equations, tables and printed contents/index rows are separate
+// roles, not prose: their smaller type or missing em sizes must not move the
+// body size.
+func bodySizeKind(k idm.Kind) bool {
+	switch k {
+	case idm.KindCode, idm.KindFigure, idm.KindEquation, idm.KindTable,
+		idm.KindTOCEntry, idm.KindIndexEntry:
+		return false
+	}
+	return true
+}
+
+// paragraphSize returns the paragraph's rendered em size, falling back to the
+// ink-height FontSize when the source did not record one. This is used for
+// the character-weighted body-size estimate, where a single missing em size
+// (for example a block rewritten by the TOC stage) must not drop the
+// paragraph from the estimate.
+func paragraphSize(p Paragraph) float64 {
+	if p.EmSize > 0 {
+		return p.EmSize
+	}
+	return p.FontSize
 }
 
 // pageBodySizes estimates each page's body text size the same way bodySize
@@ -968,11 +1024,15 @@ func bodySize(paras []Paragraph) float64 {
 	total := 0
 
 	for _, p := range paras {
-		if p.Kind == idm.KindCode || p.FontSize <= 0 {
+		if !bodySizeKind(p.Kind) {
+			continue
+		}
+		size := paragraphSize(p)
+		if size <= 0 {
 			continue
 		}
 		n := len([]rune(p.Text))
-		chars[p.FontSize] += n
+		chars[size] += n
 		total += n
 	}
 	if total == 0 {

@@ -633,3 +633,102 @@ func TestGroupParagraphsKeepsFullIndentUnderShortCentredLine(t *testing.T) {
 		t.Fatalf("indented paragraph merged as a centred line: %v", texts(paras))
 	}
 }
+
+func emLine(text string, page int, y0, fontSize, emSize float64) idm.Block {
+	return idm.Block{
+		Kind: idm.KindParagraph, Text: text, Page: page,
+		BBox:     idm.Rect{X0: 72, Y0: y0, X1: 300, Y1: y0 + fontSize},
+		FontSize: fontSize, EmSize: emSize,
+	}
+}
+
+func TestGroupParagraphsTallInkAtBodyEmIsNotHeading(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Tall bracket line", 1, 700, 16, 10),
+		emLine("Body text that sets the document size in prose.", 1, 650, 7, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind == idm.KindHeading {
+		t.Errorf("tall-ink line at body em was classified as a heading: %+v", paras[0])
+	}
+}
+
+func TestGroupParagraphsShortAndNonLatinHeadingsAtLargerEm(t *testing.T) {
+	for _, text := range []string{"1", "A", "IV", "C++", "第1章 序論"} {
+		t.Run(text, func(t *testing.T) {
+			paras := GroupParagraphs([]idm.Block{
+				emLine(text, 1, 700, 14, 20),
+				emLine("Body prose that sets the document body size well below the title.", 1, 640, 7, 10),
+			})
+			if len(paras) != 2 {
+				t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+			}
+			if paras[0].Kind != idm.KindHeading {
+				t.Errorf("%q at em 20 vs body em 10 is not a heading: kind=%q", text, paras[0].Kind)
+			}
+		})
+	}
+}
+
+func TestGroupParagraphsFallsBackToFontSizeWhenEmSizeMissing(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Chapter One", 1, 700, 20, 0),
+		line("Body text sets the body size at ten points.", 1, 640, 650, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind != idm.KindHeading || paras[0].Level != 1 {
+		t.Errorf("missing EmSize did not fall back to FontSize: kind=%q level=%d", paras[0].Kind, paras[0].Level)
+	}
+}
+
+func TestGroupParagraphsUntrustedEmIsNotHeadingWhenDocumentHasEm(t *testing.T) {
+	// A paragraph whose source line has no trusted em size must not use its
+	// ink height against the document's em body size: a bracket-heavy body em
+	// 10 line has ink 16 and would otherwise look like a heading.
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Body prose with a trusted em size sets the document body.", 1, 700, 7, 10),
+		emLine("∑ tall ink line without trusted em", 1, 650, 16, 0),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[1].Kind == idm.KindHeading {
+		t.Errorf("paragraph without trusted em was promoted to heading: %+v", paras[1])
+	}
+}
+
+func TestBodySizeWithMixedEmSizes(t *testing.T) {
+	paras := []Paragraph{
+		{Text: "A long body paragraph set at em ten.", FontSize: 7, EmSize: 10},
+		{Text: "Another body paragraph set at em ten.", FontSize: 7, EmSize: 10},
+		{Text: "Tall ink fragment with no trusted em.", FontSize: 18, EmSize: 0},
+	}
+	if got := bodySize(paras); got != 10 {
+		t.Errorf("bodySize mixed em = %v, want 10 (em sizes win over ink heights and missing em)", got)
+	}
+	// Without any trusted em, the FontSize fallback still applies.
+	fallback := []Paragraph{
+		{Text: "A long body paragraph at ten points.", FontSize: 10},
+		{Text: "Chapter One", FontSize: 20},
+	}
+	if got := bodySize(fallback); got != 10 {
+		t.Errorf("bodySize fallback = %v, want 10", got)
+	}
+}
+
+func TestGroupParagraphsCarriesEmSizeOntoMergedParagraph(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("The first line of the paragraph", 1, 700, 7, 10),
+		emLine("and the second line of it.", 1, 688, 7, 10),
+	})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if paras[0].EmSize != 10 {
+		t.Errorf("merged paragraph EmSize = %v, want 10", paras[0].EmSize)
+	}
+}
