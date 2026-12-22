@@ -29,6 +29,9 @@ type Options struct {
 
 var errStoppedUnexpectedly = errors.New("the converter stopped unexpectedly")
 
+// killGroup is a variable so tests can observe group signals.
+var killGroup = func(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
+
 // Runner starts at most n child conversions at once and returns one result
 // per call. Each child owns one converter for exactly one request.
 type Runner struct {
@@ -94,7 +97,7 @@ func (r *Runner) Close() error {
 
 	for _, j := range jobs {
 		j.kill()
-		j.reap()
+		j.waitProc()
 	}
 	close(r.closeDone)
 	return nil
@@ -196,13 +199,11 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 		case outcome.errFrame != nil:
 			failure = outcome.errFrame
 		case outcome.eof:
+			done := make(chan error, 1)
+			go func() { done <- j.waitProc() }()
 			select {
-			case <-j.waitCh:
-			case <-jobCtx.Done():
-				failure = jobContextError(ctx, jobCtx)
-			}
-			if failure == nil {
-				if j.waitErr != nil {
+			case err := <-done:
+				if err != nil {
 					failure = errStoppedUnexpectedly
 					abnormal = true
 				} else {
@@ -210,6 +211,10 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 					result.EPUB = outcome.epub
 					clean = true
 				}
+			case <-jobCtx.Done():
+				j.kill()
+				<-done
+				failure = jobContextError(ctx, jobCtx)
 			}
 		default:
 			failure = errStoppedUnexpectedly
@@ -218,8 +223,9 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 	}
 
 	if clean {
+		// A cancellation seen after a successful Wait returns ctx.Err without
+		// signalling the reaped child.
 		if err := jobContextError(ctx, jobCtx); err != nil {
-			clean = false
 			return convert.Result{}, err
 		}
 		return result, nil
@@ -282,7 +288,10 @@ type job struct {
 	stderr      *os.File
 	stop        chan struct{}
 	stopOnce    sync.Once
-	killOnce    sync.Once
+	procMu      sync.Mutex
+	reaped      bool
+	killed      bool
+	waitOnce    sync.Once
 	waitCh      chan struct{}
 	waitErr     error
 	readerDone  chan struct{}
@@ -351,25 +360,36 @@ func newJob(r *Runner, header []byte, src io.ReaderAt, size int64) (*job, error)
 		tail:        &tailBuffer{max: stderrTailBytes},
 	}
 
-	go func() {
-		j.waitErr = cmd.Wait()
-		close(j.waitCh)
-	}()
 	go j.drainStderr()
 	go j.readOutput()
 	go j.writeInput(header, src, size)
 	return j, nil
 }
 
+// kill signals the child's process group unless Wait has already reaped the
+// child, in which case the PID may belong to someone else.
 func (j *job) kill() {
-	j.killOnce.Do(func() {
-		if j.pid > 0 {
-			_ = syscall.Kill(-j.pid, syscall.SIGKILL)
-		}
-	})
+	j.procMu.Lock()
+	defer j.procMu.Unlock()
+	if j.reaped || j.killed {
+		return
+	}
+	j.killed = true
+	if j.pid > 0 {
+		_ = killGroup(j.pid)
+	}
 }
 
-func (j *job) reap() error {
+// waitProc calls Wait at most once and records that the child was reaped.
+func (j *job) waitProc() error {
+	j.waitOnce.Do(func() {
+		err := j.cmd.Wait()
+		j.procMu.Lock()
+		j.reaped = true
+		j.procMu.Unlock()
+		j.waitErr = err
+		close(j.waitCh)
+	})
 	<-j.waitCh
 	return j.waitErr
 }
@@ -388,7 +408,7 @@ func (j *job) finish(clean bool) {
 	if !clean {
 		j.stdin.Close()
 	}
-	j.reap()
+	j.waitProc()
 	j.stdin.Close()
 	<-j.readerDone
 	<-j.stderrDone

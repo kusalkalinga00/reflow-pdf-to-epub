@@ -62,6 +62,9 @@ func TestHelperProcess(t *testing.T) {
 				os.Exit(2)
 			}
 		}
+		if marker := os.Getenv("REFLOW_WORKER_EXIT_MARKER"); marker != "" {
+			_ = os.WriteFile(marker, []byte("exited"), 0o600)
+		}
 		os.Exit(envInt("REFLOW_WORKER_EXIT", 0))
 
 	case "error-hang":

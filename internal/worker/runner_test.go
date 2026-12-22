@@ -1182,3 +1182,84 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	}
 	return entries
 }
+
+type markerContext struct {
+	marker string
+}
+
+func (c markerContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c markerContext) Done() <-chan struct{}       { return nil }
+func (c markerContext) Value(any) any               { return nil }
+func (c markerContext) Err() error {
+	if _, err := os.Stat(c.marker); err == nil {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestRunnerCancelAfterChildExitDoesNotSignal(t *testing.T) {
+	var signals []int
+	old := killGroup
+	killGroup = func(pid int) error {
+		signals = append(signals, pid)
+		return syscall.ESRCH
+	}
+	defer func() { killGroup = old }()
+
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	marker := filepath.Join(dir, "exited")
+	resultData, err := json.Marshal(resultWire{Pages: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stream []byte
+	stream = append(stream, frameBytes(frameResult, resultData)...)
+	stream = append(stream, frameBytes(frameEPUB, []byte("EPUB"))...)
+	if err := os.WriteFile(raw, stream, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REFLOW_WORKER_RAW_FILE", raw)
+	t.Setenv("REFLOW_WORKER_EXIT", "0")
+	t.Setenv("REFLOW_WORKER_EXIT_MARKER", marker)
+
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "raw")
+	pdf := simplePDF()
+	_, err = runner.Run(markerContext{marker: marker}, bytes.NewReader(pdf), int64(len(pdf)), convert.DocOptions{Name: "book.pdf"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled after child exit", err)
+	}
+	if len(signals) != 0 {
+		t.Errorf("Run signalled after the child exited: %v", signals)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if len(signals) != 0 {
+		t.Errorf("Close signalled a reaped child: %v", signals)
+	}
+}
+
+func TestJobKillAfterWaitDoesNotSignal(t *testing.T) {
+	var signals []int
+	old := killGroup
+	killGroup = func(pid int) error {
+		signals = append(signals, pid)
+		return syscall.ESRCH
+	}
+	defer func() { killGroup = old }()
+
+	cmd := exec.Command("sleep", "0")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	j := &job{cmd: cmd, pid: cmd.Process.Pid, waitCh: make(chan struct{})}
+	if err := j.waitProc(); err != nil {
+		t.Fatalf("waitProc: %v", err)
+	}
+	j.kill()
+	if len(signals) != 0 {
+		t.Errorf("kill signalled a reaped PID: %v", signals)
+	}
+}
