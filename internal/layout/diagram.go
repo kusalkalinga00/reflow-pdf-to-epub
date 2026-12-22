@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -72,6 +73,23 @@ const (
 	// scaled-form stroke artifacts stop 3.74-3.85 pt short at the arrowhead,
 	// so 2 pt accepts every real link and rejects those artifacts.
 	diagramConnectorReach = 2.0
+	// diagramConnectorCornerMargin keeps connector ends off label box
+	// corners: an end must touch the interior of a side, at least this far
+	// (pt) from either corner. Real Devops shafts land on side interiors
+	// (tens of points from corners); thin grid border segments meet boxes at
+	// corners and are ignored.
+	diagramConnectorCornerMargin = 2.0
+	// diagramBoxNearAreaFraction is the area tolerance within which two boxes
+	// holding a label count as near-equal. Shadow copies have the same area
+	// as the real box; the box whose centre best matches the label's lines is
+	// preferred.
+	diagramBoxNearAreaFraction = 0.02
+	// diagramLabelMaxPitchFactor bounds the vertical baseline pitch between a
+	// multi-line label's own lines relative to its line size. Devops labels
+	// peak at 1.80x em size (p78); the 2.5x limit leaves room for them while
+	// rejecting code panels with blank-line gaps, whose missing line would
+	// otherwise be dropped.
+	diagramLabelMaxPitchFactor = 2.5
 	// diagramRowOverlapFraction is the vertical overlap, as a fraction of the
 	// shorter box, above which two label boxes share a grid row.
 	diagramRowOverlapFraction = 0.15
@@ -85,7 +103,8 @@ const (
 
 // diagramLabel is one label cluster: the lines enclosed by one drawn box.
 type diagramLabel struct {
-	box   idm.Rect // the enclosing drawn box, used for grid placement
+	box   idm.Rect   // the enclosing drawn box, used for grid placement
+	match []idm.Rect // near-coincident boxes holding the same lines (shadows)
 	lines []idm.Block
 	col   int
 }
@@ -157,19 +176,32 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 	boxed := 0
 	for _, idx := range span {
 		b := blocks[idx]
-		best := -1
-		bestArea := math.Inf(1)
-		for i, r := range boxes {
+		minArea := math.Inf(1)
+		for _, r := range boxes {
 			if !rectContainsRect(r, b.BBox, diagramBoxPad) {
 				continue
 			}
-			if a := r.Area(); a < bestArea {
-				best, bestArea = i, a
+			if a := r.Area(); a < minArea {
+				minArea = a
 			}
 		}
-		if best < 0 {
+		if math.IsInf(minArea, 1) {
 			unboxed = append(unboxed, idx)
 			continue
+		}
+		// Among near-equal boxes (for example a shadow copy listed before
+		// the real box), prefer the one whose centre best matches the line.
+		areaLimit := minArea * (1 + diagramBoxNearAreaFraction)
+		best := -1
+		bestDist := math.Inf(1)
+		for i, r := range boxes {
+			if !rectContainsRect(r, b.BBox, diagramBoxPad) || r.Area() > areaLimit {
+				continue
+			}
+			d := diagramBoxCentreDistSq(r, b.BBox)
+			if d < bestDist || (d == bestDist && (best < 0 || diagramRectLess(r, boxes[best]))) {
+				best, bestDist = i, d
+			}
 		}
 		boxed++
 		r := boxes[best]
@@ -183,6 +215,9 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 	}
 	if float64(boxed) < diagramMinBoxedFraction*float64(len(span)) || len(labels) < 2 {
 		return nil, false
+	}
+	for _, l := range labels {
+		diagramRefineLabelBox(boxes, l)
 	}
 	for _, l := range labels {
 		if !diagramLabelOrderedLines(l) {
@@ -215,17 +250,41 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 
 // diagramLabelOrderedLines reports whether the lines of a label sit like
 // diagram typography in their box: centred on the box, or sharing a left
-// edge. A listing panel whose indented code lines are neither would otherwise
-// be split into labels and lose its indentation, so the span stays on the
-// ordinary listing path.
+// edge, with no line carrying leading whitespace in its text and no vertical
+// gap clearly wider than the label's own line pitch. A listing panel whose
+// indented code lines, leading spaces or blank-line gaps are neither centred
+// nor plain labels would lose that formatting if split into labels, so the
+// span stays on the ordinary listing path.
 func diagramLabelOrderedLines(l *diagramLabel) bool {
 	if len(l.lines) < 2 {
 		return true
 	}
+	sorted := append([]idm.Block(nil), l.lines...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].BBox.Y0 != sorted[j].BBox.Y0 {
+			return sorted[i].BBox.Y0 > sorted[j].BBox.Y0
+		}
+		return sorted[i].BBox.X0 < sorted[j].BBox.X0
+	})
+	for _, b := range sorted {
+		if diagramLineHasLeadingSpace(b) {
+			return false
+		}
+	}
+	for i := 1; i < len(sorted); i++ {
+		pitch := sorted[i-1].BBox.Y0 - sorted[i].BBox.Y0
+		if pitch <= 0 {
+			continue
+		}
+		size := math.Max(diagramLabelLineSize(sorted[i-1]), diagramLabelLineSize(sorted[i]))
+		if size > 0 && pitch > diagramLabelMaxPitchFactor*size {
+			return false
+		}
+	}
 	boxCentre := (l.box.X0 + l.box.X1) / 2
 	minX0, maxX0 := math.Inf(1), math.Inf(-1)
 	centred := true
-	for _, b := range l.lines {
+	for _, b := range sorted {
 		lineCentre := (b.BBox.X0 + b.BBox.X1) / 2
 		if math.Abs(lineCentre-boxCentre) > diagramLabelCentreTolerance {
 			centred = false
@@ -234,6 +293,96 @@ func diagramLabelOrderedLines(l *diagramLabel) bool {
 		maxX0 = math.Max(maxX0, b.BBox.X0)
 	}
 	return centred || maxX0-minX0 <= diagramLabelLeftTolerance
+}
+
+func diagramLineHasLeadingSpace(b idm.Block) bool {
+	if b.Text == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(b.Text)
+	return unicode.IsSpace(r)
+}
+
+// diagramLabelLineSize is the line size used for a label's own line pitch:
+// the largest of its trusted em size, ink font size and box height.
+func diagramLabelLineSize(b idm.Block) float64 {
+	size := b.BBox.Height()
+	if b.EmSize > size {
+		size = b.EmSize
+	}
+	if b.FontSize > size {
+		size = b.FontSize
+	}
+	return size
+}
+
+// diagramRefineLabelBox updates a grouped label to the best box holding all
+// of its lines: the smallest area, with near-equal areas broken by the box
+// whose centre is closest to the union of the label's lines. That keeps a
+// shadow copy listed before the real box from becoming the label's box.
+func diagramRefineLabelBox(boxes []idm.Rect, l *diagramLabel) {
+	if len(l.lines) == 0 {
+		return
+	}
+	union := l.lines[0].BBox
+	for _, b := range l.lines[1:] {
+		union = unionRect(union, b.BBox)
+	}
+	minArea := math.Inf(1)
+	for _, r := range boxes {
+		if !diagramBoxHoldsLines(r, l.lines) {
+			continue
+		}
+		if a := r.Area(); a < minArea {
+			minArea = a
+		}
+	}
+	if math.IsInf(minArea, 1) {
+		return
+	}
+	limit := minArea * (1 + diagramBoxNearAreaFraction)
+	best := l.box
+	bestDist := diagramBoxCentreDistSq(best, union)
+	l.match = l.match[:0]
+	for _, r := range boxes {
+		if !diagramBoxHoldsLines(r, l.lines) || r.Area() > limit {
+			continue
+		}
+		l.match = append(l.match, r)
+		d := diagramBoxCentreDistSq(r, union)
+		if d < bestDist || (d == bestDist && diagramRectLess(r, best)) {
+			best, bestDist = r, d
+		}
+	}
+	l.box = best
+}
+
+func diagramBoxHoldsLines(r idm.Rect, lines []idm.Block) bool {
+	for _, b := range lines {
+		if !rectContainsRect(r, b.BBox, diagramBoxPad) {
+			return false
+		}
+	}
+	return true
+}
+
+func diagramBoxCentreDistSq(r, inner idm.Rect) float64 {
+	dx := (r.X0+r.X1)/2 - (inner.X0+inner.X1)/2
+	dy := (r.Y0+r.Y1)/2 - (inner.Y0+inner.Y1)/2
+	return dx*dx + dy*dy
+}
+
+func diagramRectLess(a, b idm.Rect) bool {
+	if a.X0 != b.X0 {
+		return a.X0 < b.X0
+	}
+	if a.Y0 != b.Y0 {
+		return a.Y0 < b.Y0
+	}
+	if a.X1 != b.X1 {
+		return a.X1 < b.X1
+	}
+	return a.Y1 < b.Y1
 }
 
 // pageHasLongProse reports whether a page carries running prose, judged by
@@ -479,7 +628,8 @@ type diagramPoint struct {
 // order; the returned slice is the chain read from the endpoint that comes
 // first in grid order. ok is false when the connectors do not form one
 // simple, connected chain without branches or cycles, in which case the
-// caller keeps the grid order.
+// caller keeps the grid order. Arrowhead direction is not read: the chain is
+// always read from the grid-first end, whatever way the arrowheads point.
 func diagramChainOrder(grid []*diagramLabel, graphics []idm.Graphic, page int) ([]*diagramLabel, bool) {
 	n := len(grid)
 	if n < 2 {
@@ -501,6 +651,22 @@ func diagramChainOrder(grid []*diagramLabel, graphics []idm.Graphic, page int) (
 		}
 		ib, okB := diagramEndLabel(grid, b)
 		if !okB || ia == ib {
+			continue
+		}
+		// A shaft passing through the interior of another label box is not
+		// a connector between its own endpoints: a header rule or long arrow
+		// crossing a box in between would otherwise link across the row.
+		throughOther := false
+		for k, l := range grid {
+			if k == ia || k == ib {
+				continue
+			}
+			if g.BBox.Intersects(l.box) {
+				throughOther = true
+				break
+			}
+		}
+		if throughOther {
 			continue
 		}
 		if ia > ib {
@@ -540,27 +706,51 @@ func diagramConnectorEnds(r idm.Rect) (diagramPoint, diagramPoint, bool) {
 	return diagramPoint{midX, r.Y0}, diagramPoint{midX, r.Y1}, true
 }
 
-// diagramEndLabel returns the label whose box comes within connector reach
-// of p. Ties keep the earlier grid label.
+// diagramEndLabel returns the label whose box side interior comes within
+// connector reach of p, with corners excluded. Ties keep the earlier grid
+// label.
 func diagramEndLabel(grid []*diagramLabel, p diagramPoint) (int, bool) {
 	best := -1
 	bestDist := math.Inf(1)
 	for i, l := range grid {
-		d := rectPointDistance(l.box, p)
-		if d < bestDist {
-			best, bestDist = i, d
+		boxes := l.match
+		if len(boxes) == 0 {
+			boxes = []idm.Rect{l.box}
+		}
+		for _, r := range boxes {
+			d, ok := diagramSideAttachment(r, p)
+			if !ok || d > diagramConnectorReach {
+				continue
+			}
+			if d < bestDist {
+				best, bestDist = i, d
+			}
 		}
 	}
-	if best < 0 || bestDist > diagramConnectorReach {
+	if best < 0 {
 		return 0, false
 	}
 	return best, true
 }
 
-func rectPointDistance(r idm.Rect, p diagramPoint) float64 {
-	dx := math.Max(math.Max(r.X0-p.x, 0), p.x-r.X1)
-	dy := math.Max(math.Max(r.Y0-p.y, 0), p.y-r.Y1)
-	return math.Hypot(dx, dy)
+// diagramSideAttachment returns the distance from p to the nearest side of r
+// whose interior excludes the corners by diagramConnectorCornerMargin. A
+// point near a corner or beyond the side's span does not attach.
+func diagramSideAttachment(r idm.Rect, p diagramPoint) (float64, bool) {
+	margin := diagramConnectorCornerMargin
+	best := math.Inf(1)
+	if r.Height() > 2*margin && p.y >= r.Y0+margin && p.y <= r.Y1-margin {
+		best = math.Min(best, math.Abs(p.x-r.X0))
+		best = math.Min(best, math.Abs(p.x-r.X1))
+	}
+	if r.Width() > 2*margin && p.x >= r.X0+margin && p.x <= r.X1-margin {
+		best = math.Min(best, math.Abs(p.y-r.Y0))
+		best = math.Min(best, math.Abs(p.y-r.Y1))
+	}
+	if math.IsInf(best, 1) {
+		return 0, false
+	}
+	return best, true
 }
 
 // diagramSimpleChain reports whether adj is one simple path over every label:
