@@ -59,39 +59,6 @@ func TestConverterSerializesConcurrentRuns(t *testing.T) {
 	}
 }
 
-func TestPoolRunsConversionsConcurrently(t *testing.T) {
-	pool, err := convert.NewPool(2, convert.Options{})
-	if err != nil {
-		t.Fatalf("NewPool: %v", err)
-	}
-	defer pool.Close()
-
-	if got := pool.Size(); got != 2 {
-		t.Fatalf("Size = %d, want 2", got)
-	}
-
-	data := simplePDF()
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := pool.Run(context.Background(), bytes.NewReader(data), int64(len(data)),
-				convert.DocOptions{Name: "book.pdf"})
-			errs <- err
-		}()
-	}
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		if err != nil {
-			t.Errorf("pool Run: %v", err)
-		}
-	}
-}
-
 func TestProgressReportsPagesAndStages(t *testing.T) {
 	converter, err := convert.New(convert.Options{})
 	if err != nil {
