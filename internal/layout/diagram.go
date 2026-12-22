@@ -33,13 +33,45 @@ const (
 	// page may carry for its mono blocks to be considered diagram labels.
 	// At layout time prose arrives as one block per visual line, so the test
 	// sums consecutive same-size lines rather than inspecting single blocks.
-	// Measured over all books: Devops diagram pages peak at 231 runes
-	// (p77 bullets); the nearest book page with boxed mono labels, llm p146,
-	// reaches 321. 280 sits in that gap.
+	// Measured over all six books: Devops diagram pages peak at 231 runes
+	// (p77 bullets); book pages with boxed mono labels reach 321 (llm/LLM299
+	// p146), 352 (p132), 498 (p178) and 1446 (p244). The nearest rejected
+	// page is 321, leaving a 90-rune gap around 280. A scale-free candidate,
+	// counting near-full-width prose lines of one size, did not separate
+	// cleanly (Devops p118 has 2 lines at >=60% page width while llm p132
+	// and p146 have 3, and at >=50% width both sides reach 3). Runs break at
+	// any non-qualifying block (inline monospaced snippets, figures), which
+	// can undercount prose, so this is only a coarse safety net. No page in
+	// the six books is decided by this guard today: the box, coverage and
+	// cluster guards reject every non-Devops page first (llm p146 already
+	// fails the 80% boxed rule); it stays for future books.
 	diagramMaxProseRunes = 280
 	// diagramProseSizeTolerance is the size difference (pt) within which two
 	// consecutive body lines count as the same text size.
 	diagramProseSizeTolerance = 0.5
+	// diagramLabelCentreTolerance (pt) and diagramLabelLeftTolerance (pt) are
+	// how far a multi-line label's lines may drift from being centred in
+	// their box, or from sharing a left edge, before the label looks like an
+	// indented code panel instead of diagram typography. Devops multi-line
+	// labels are centred within 1.39 pt (p211/p225) or share x0 within
+	// 0.84 pt (p78; p174 is exact).
+	diagramLabelCentreTolerance = 2.0
+	diagramLabelLeftTolerance   = 1.5
+	// diagramConnectorMaxThickness is the largest short side (pt) of a thin
+	// drawn path that can be a connector between label boxes. Devops
+	// connector shafts are 0.00-0.94 pt thick; separate arrowheads are at
+	// least 4.51 pt thick, and stroke-bounds artifacts from scaled form
+	// objects are 1.5 pt or more and their ends fall short of the boxes.
+	diagramConnectorMaxThickness = 3.0
+	// diagramConnectorMinLength is the smallest length (pt) of a connector
+	// shaft. Arrowheads and dots are shorter; Devops shafts are at least
+	// 28 pt long.
+	diagramConnectorMinLength = 8.0
+	// diagramConnectorReach is how close (pt) each connector end must come to
+	// a label box. Clean Devops shafts touch their boxes within 0.01 pt;
+	// scaled-form stroke artifacts stop 3.74-3.85 pt short at the arrowhead,
+	// so 2 pt accepts every real link and rejects those artifacts.
+	diagramConnectorReach = 2.0
 	// diagramRowOverlapFraction is the vertical overlap, as a fraction of the
 	// shorter box, above which two label boxes share a grid row.
 	diagramRowOverlapFraction = 0.15
@@ -87,9 +119,6 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 		return nil, false
 	}
 	boxes := labelBoxes(doc.Graphics, page, pageArea)
-	if len(boxes) == 0 {
-		return nil, false
-	}
 
 	var labels []*diagramLabel
 	byBox := make(map[idm.Rect]*diagramLabel)
@@ -124,6 +153,11 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 	if float64(boxed) < diagramMinBoxedFraction*float64(len(span)) || len(labels) < 2 {
 		return nil, false
 	}
+	for _, l := range labels {
+		if !diagramLabelOrderedLines(l) {
+			return nil, false
+		}
+	}
 	// A few lines may sit just outside their label boxes (up to the unboxed
 	// share allowed above). Keep each as its own single-line label so no
 	// source line is dropped and it still joins the grid in reading order.
@@ -136,11 +170,39 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 	}
 
 	ordered := orderDiagramLabels(labels)
+	if len(unboxed) == 0 {
+		if chain, ok := diagramChainOrder(ordered, doc.Graphics, page); ok {
+			ordered = chain
+		}
+	}
 	out := make([]idm.Block, 0, len(ordered))
 	for _, l := range ordered {
 		out = append(out, makeDiagramLabelBlock(l))
 	}
 	return out, true
+}
+
+// diagramLabelOrderedLines reports whether the lines of a label sit like
+// diagram typography in their box: centred on the box, or sharing a left
+// edge. A listing panel whose indented code lines are neither would otherwise
+// be split into labels and lose its indentation, so the span stays on the
+// ordinary listing path.
+func diagramLabelOrderedLines(l *diagramLabel) bool {
+	if len(l.lines) < 2 {
+		return true
+	}
+	boxCentre := (l.box.X0 + l.box.X1) / 2
+	minX0, maxX0 := math.Inf(1), math.Inf(-1)
+	centred := true
+	for _, b := range l.lines {
+		lineCentre := (b.BBox.X0 + b.BBox.X1) / 2
+		if math.Abs(lineCentre-boxCentre) > diagramLabelCentreTolerance {
+			centred = false
+		}
+		minX0 = math.Min(minX0, b.BBox.X0)
+		maxX0 = math.Max(maxX0, b.BBox.X0)
+	}
+	return centred || maxX0-minX0 <= diagramLabelLeftTolerance
 }
 
 // pageHasLongProse reports whether a page carries running prose, judged by
@@ -374,6 +436,150 @@ func diagramRowLeft(row []*diagramLabel) float64 {
 		}
 	}
 	return left
+}
+
+// diagramPoint is one connector end in PDF user space.
+type diagramPoint struct {
+	x, y float64
+}
+
+// diagramChainOrder follows connectors between label boxes when they join
+// every label into one simple chain. grid is the labels in grid reading
+// order; the returned slice is the chain read from the endpoint that comes
+// first in grid order. ok is false when the connectors do not form one
+// simple, connected chain without branches or cycles, in which case the
+// caller keeps the grid order.
+func diagramChainOrder(grid []*diagramLabel, graphics []idm.Graphic, page int) ([]*diagramLabel, bool) {
+	n := len(grid)
+	if n < 2 {
+		return nil, false
+	}
+	adj := make([][]int, n)
+	seen := make(map[[2]int]struct{})
+	for _, g := range graphics {
+		if g.Page != page || g.Kind != idm.GraphicPath {
+			continue
+		}
+		a, b, thin := diagramConnectorEnds(g.BBox)
+		if !thin {
+			continue
+		}
+		ia, okA := diagramEndLabel(grid, a)
+		if !okA {
+			continue
+		}
+		ib, okB := diagramEndLabel(grid, b)
+		if !okB || ia == ib {
+			continue
+		}
+		if ia > ib {
+			ia, ib = ib, ia
+		}
+		link := [2]int{ia, ib}
+		if _, dup := seen[link]; dup {
+			continue
+		}
+		seen[link] = struct{}{}
+		adj[ia] = append(adj[ia], ib)
+		adj[ib] = append(adj[ib], ia)
+	}
+	return diagramSimpleChain(grid, adj)
+}
+
+// diagramConnectorEnds returns the two ends of a thin drawn path, or false
+// when the path is too thick or too short to be a connector shaft. Only the
+// path's bounding box is available here, so a shaft must be axis-aligned:
+// its ends are the midpoints of the short sides.
+func diagramConnectorEnds(r idm.Rect) (diagramPoint, diagramPoint, bool) {
+	if !r.Valid() {
+		return diagramPoint{}, diagramPoint{}, false
+	}
+	w, h := r.Width(), r.Height()
+	if math.Min(w, h) > diagramConnectorMaxThickness {
+		return diagramPoint{}, diagramPoint{}, false
+	}
+	if math.Max(w, h) < diagramConnectorMinLength {
+		return diagramPoint{}, diagramPoint{}, false
+	}
+	if w >= h {
+		midY := (r.Y0 + r.Y1) / 2
+		return diagramPoint{r.X0, midY}, diagramPoint{r.X1, midY}, true
+	}
+	midX := (r.X0 + r.X1) / 2
+	return diagramPoint{midX, r.Y0}, diagramPoint{midX, r.Y1}, true
+}
+
+// diagramEndLabel returns the label whose box comes within connector reach
+// of p. Ties keep the earlier grid label.
+func diagramEndLabel(grid []*diagramLabel, p diagramPoint) (int, bool) {
+	best := -1
+	bestDist := math.Inf(1)
+	for i, l := range grid {
+		d := rectPointDistance(l.box, p)
+		if d < bestDist {
+			best, bestDist = i, d
+		}
+	}
+	if best < 0 || bestDist > diagramConnectorReach {
+		return 0, false
+	}
+	return best, true
+}
+
+func rectPointDistance(r idm.Rect, p diagramPoint) float64 {
+	dx := math.Max(math.Max(r.X0-p.x, 0), p.x-r.X1)
+	dy := math.Max(math.Max(r.Y0-p.y, 0), p.y-r.Y1)
+	return math.Hypot(dx, dy)
+}
+
+// diagramSimpleChain reports whether adj is one simple path over every label:
+// n-1 links, two degree-1 ends, every other label degree 2, and a walk from
+// the earlier end in grid order visiting all n labels. grid indices are grid
+// reading positions, so the numerically smaller endpoint is the one that
+// comes first in grid order.
+func diagramSimpleChain(grid []*diagramLabel, adj [][]int) ([]*diagramLabel, bool) {
+	n := len(adj)
+	links := 0
+	ends := make([]int, 0, 2)
+	for i, nb := range adj {
+		links += len(nb)
+		switch len(nb) {
+		case 0:
+			return nil, false
+		case 1:
+			ends = append(ends, i)
+		case 2:
+		default:
+			return nil, false
+		}
+	}
+	if links != 2*(n-1) || len(ends) != 2 {
+		return nil, false
+	}
+	start := ends[0]
+	if ends[1] < start {
+		start = ends[1]
+	}
+	order := make([]*diagramLabel, 0, n)
+	prev, cur := -1, start
+	for {
+		order = append(order, grid[cur])
+		next := -1
+		for _, nb := range adj[cur] {
+			if nb != prev {
+				next = nb
+				break
+			}
+		}
+		if next < 0 {
+			break
+		}
+		prev, cur = cur, next
+	}
+	if len(order) != n {
+		return nil, false
+	}
+	return order, true
 }
 
 // makeDiagramLabelBlock joins one label's lines top-down into a KindCode block.
