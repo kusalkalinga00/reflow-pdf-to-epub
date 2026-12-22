@@ -133,13 +133,15 @@ func TestGroupCodeDiagramKeepsUnboxedLineAtThreshold(t *testing.T) {
 func TestGroupCodeDiagramKeepsListingInDrawnPanel(t *testing.T) {
 	// A real indented listing sits in one small drawn panel on a page of
 	// short prose. One panel encloses one label, not a diagram, so today's
-	// listing path must keep the code block and its indentation.
+	// listing path must keep the code block and its indentation. The lines
+	// share x0 (the indentation is in their text), so only the cluster-count
+	// guard keeps them out of the diagram path.
 	blocks := []idm.Block{
 		block("Short page caption.", 1, 72, 730, 260, 742),
 		monoLine("def f():", 1, 72, 680, 6),
-		monoLine("return 1", 1, 96, 670, 6),
-		monoLine("if ok:", 1, 96, 660, 6),
-		monoLine("pass", 1, 120, 650, 6),
+		monoLine("    return 1", 1, 72, 670, 6),
+		monoLine("    if ok:", 1, 72, 660, 6),
+		monoLine("        pass", 1, 72, 650, 6),
 	}
 	boxes := []idm.Graphic{diagramBox(1, 60, 635, 360, 695)}
 	out := GroupCode(diagramDoc(1, blocks, boxes))
