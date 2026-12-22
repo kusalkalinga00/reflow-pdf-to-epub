@@ -1132,7 +1132,7 @@ func TestGroupParagraphsInItemGapBeatsSparsePageMedian(t *testing.T) {
 func TestGroupParagraphsFixedPitchExitsWithoutPagePitch(t *testing.T) {
 	paras := GroupParagraphs([]idm.Block{
 		bodyLine("• Invented item closes its sentence.", 1, 600, 72, 180, 10),
-		bodyLine("Invented one-line paragraph after a clear gap.", 1, 568, 84, 300, 10),
+		bodyLine("Invented one-line paragraph after a clear gap.", 1, 580, 84, 300, 10),
 	})
 	if len(paras) != 2 {
 		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
