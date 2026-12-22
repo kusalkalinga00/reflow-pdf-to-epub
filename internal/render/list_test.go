@@ -516,3 +516,52 @@ func TestGroupParagraphsBulletsOutsideBodyAsideUnchanged(t *testing.T) {
 		t.Errorf("non-body aside bullet = %+v, want plain prose", paras)
 	}
 }
+
+func TestListNoteReferenceStaysOnMarkerAfterBulletStripped(t *testing.T) {
+	t.Run("with spans", func(t *testing.T) {
+		item := Paragraph{
+			Kind: idm.KindParagraph, Page: 1,
+			Text: "• Invented item note1 continues here.",
+			Spans: []idm.Span{
+				{Text: "• Invented item note"},
+				{Text: "1", Super: true},
+				{Text: " continues here."},
+			},
+			Box:      idm.Rect{X0: 72, Y0: 500, X1: 300, Y1: 510},
+			FontSize: 10, ListItem: &ListItem{BulletX: 72},
+		}
+		note := Paragraph{
+			Kind: idm.KindFootnote, Page: 1,
+			Text: "1 Invented note text for the item.",
+			Box:  idm.Rect{X0: 72, Y0: 400, X1: 300, Y1: 410}, FontSize: 8,
+		}
+		paras := []Paragraph{item, note}
+		refs := chapterRefs(paras, chapterNotes(paras))
+		if refs.inline[0] == nil {
+			t.Fatal("chapterRefs did not locate the reference inside the list item")
+		}
+		body, _ := structureRenderChapter(paras)
+		want := `<li>Invented item note<a class="noteref" epub:type="noteref" role="doc-noteref" id="ref-fn-1" href="#fn-1"><sup>1</sup></a> continues here.</li>`
+		if !strings.Contains(body, want) {
+			t.Errorf("note reference did not stay on its marker after bullet stripping:\n%s", body)
+		}
+	})
+
+	t.Run("without spans", func(t *testing.T) {
+		item := Paragraph{
+			Kind: idm.KindParagraph, Page: 1,
+			Text:     "• Invented item note1 continues here.",
+			Box:      idm.Rect{X0: 72, Y0: 500, X1: 300, Y1: 510},
+			FontSize: 10, ListItem: &ListItem{BulletX: 72},
+		}
+		refs := map[int]*noteref{0: {marker: "1", noteID: "fn-1", refID: "ref-fn-1"}}
+		got := listXHTML([]Paragraph{item}, refs, 0, func(h string) (string, bool) { return h, true })
+		want := "<ul class=\"bullets\">\n<li>Invented item note1 continues here.</li>\n</ul>\n"
+		if got != want {
+			t.Errorf("listXHTML without spans =\n%s\nwant:\n%s", got, want)
+		}
+		if strings.Contains(got, "noteref") {
+			t.Errorf("without spans a reference attached to the wrong place:\n%s", got)
+		}
+	})
+}
