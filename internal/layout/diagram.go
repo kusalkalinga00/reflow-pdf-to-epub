@@ -90,12 +90,43 @@ type diagramLabel struct {
 	col   int
 }
 
+// diagramScan caches page-level lookups shared by every mono span in one
+// GroupCode pass, so a page's prose and graphics are not rescanned once per
+// span.
+type diagramScan struct {
+	blocks         []idm.Block
+	graphicsByPage map[int][]idm.Graphic
+	proseByPage    map[int]bool
+}
+
+func newDiagramScan(doc idm.Document) *diagramScan {
+	s := &diagramScan{
+		blocks:         doc.Blocks,
+		graphicsByPage: make(map[int][]idm.Graphic),
+		proseByPage:    make(map[int]bool),
+	}
+	for _, g := range doc.Graphics {
+		s.graphicsByPage[g.Page] = append(s.graphicsByPage[g.Page], g)
+	}
+	return s
+}
+
+func (s *diagramScan) pageHasLongProse(page int) bool {
+	if v, ok := s.proseByPage[page]; ok {
+		return v
+	}
+	v := pageHasLongProse(s.blocks, page)
+	s.proseByPage[page] = v
+	return v
+}
+
 // groupDiagramLabels tries to read a same-page mono span as a diagram whose
 // labels sit in drawn boxes. It returns one KindCode block per label, with
 // each label's own lines kept together and labels ordered in grid reading
 // order. ok is false when the span is not a diagram, so the caller falls back
 // to the ordinary listing path unchanged.
-func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan codeAnnotationPlan) ([]idm.Block, bool) {
+func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan codeAnnotationPlan) ([]idm.Block, bool) {
+	blocks := scan.blocks
 	if len(span) < 2 {
 		return nil, false
 	}
@@ -110,7 +141,7 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 			return nil, false
 		}
 	}
-	if pageHasLongProse(blocks, page) {
+	if scan.pageHasLongProse(page) {
 		return nil, false
 	}
 
@@ -118,7 +149,7 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 	if pageArea <= 0 {
 		return nil, false
 	}
-	boxes := labelBoxes(doc.Graphics, page, pageArea)
+	boxes := labelBoxes(scan.graphicsByPage[page], page, pageArea)
 
 	var labels []*diagramLabel
 	byBox := make(map[idm.Rect]*diagramLabel)
@@ -171,7 +202,7 @@ func groupDiagramLabels(doc idm.Document, blocks []idm.Block, span []int, plan c
 
 	ordered := orderDiagramLabels(labels)
 	if len(unboxed) == 0 {
-		if chain, ok := diagramChainOrder(ordered, doc.Graphics, page); ok {
+		if chain, ok := diagramChainOrder(ordered, scan.graphicsByPage[page], page); ok {
 			ordered = chain
 		}
 	}

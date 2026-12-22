@@ -36,6 +36,7 @@ const (
 func GroupCode(doc idm.Document) idm.Document {
 	blocks := doc.Blocks
 	plan := detectCodeAnnotations(doc)
+	scan := newDiagramScan(doc)
 
 	kept := make([]int, 0, len(blocks))
 	for i := range blocks {
@@ -65,7 +66,7 @@ func GroupCode(doc idm.Document) idm.Document {
 			spanEnd++
 		}
 		if spanEnd > pos+1 {
-			if diagram, ok := groupDiagramLabels(doc, blocks, kept[pos:spanEnd], plan); ok {
+			if diagram, ok := groupDiagramLabels(doc, scan, kept[pos:spanEnd], plan); ok {
 				out = append(out, diagram...)
 				pos = spanEnd
 				continue
