@@ -993,3 +993,15 @@ func TestCoverImageBecomesACoverDocument(t *testing.T) {
 		t.Error("the landmarks do not point at the cover")
 	}
 }
+
+func TestDefaultStylesheetStylesBulletListsInsideAsides(t *testing.T) {
+	for _, want := range []string{
+		"ul.bullets {",
+		"padding-left: 1.4em;",
+		"aside ul.bullets {",
+	} {
+		if !strings.Contains(DefaultStylesheet, want) {
+			t.Errorf("DefaultStylesheet missing %q:\n%s", want, DefaultStylesheet)
+		}
+	}
+}
