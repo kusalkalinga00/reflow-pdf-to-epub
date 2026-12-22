@@ -91,7 +91,7 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.Page != entry.Page || !matchableKind(p) {
+		if p.ListItem != nil || p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.TitleMatches(p.Text, entry.Title) {
@@ -137,7 +137,7 @@ func findMergedHeading(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.Page != entry.Page || !matchableKind(p) {
+		if p.ListItem != nil || p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.InHeadingWindow(entry, p.Box.Y1) {
@@ -334,7 +334,7 @@ func sliceSpans(spans []idm.Span, start, end int) []idm.Span {
 // contents/index entries are deliberately excluded, as are title-role aside
 // lines.
 func matchableKind(p Paragraph) bool {
-	if isTitleAside(p.Aside) {
+	if isTitleAside(p.Aside) || p.ListItem != nil {
 		return false
 	}
 	switch p.Kind {
