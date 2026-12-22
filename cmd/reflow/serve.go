@@ -76,12 +76,7 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 	// PDFium is not safe to instantiate twice in one process, so each
 	// conversion runs in its own worker process. -jobs bounds how many
 	// workers may run at once, and the same number of request slots.
-	var logMu sync.Mutex
-	logf := func(format string, args ...any) {
-		logMu.Lock()
-		defer logMu.Unlock()
-		fmt.Fprintf(stderr, format, args...)
-	}
+	logf := lockedLogf(stderr)
 	runner, err := worker.NewRunner(*concurrency, worker.Options{
 		OCR:      recognizer != nil,
 		Validate: validator != nil,
@@ -162,6 +157,17 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 
 	fmt.Fprintln(stdout, "stopped")
 	return exitOK
+}
+
+// lockedLogf serializes worker diagnostics: several conversions can fail at
+// the same time and write to the same stderr.
+func lockedLogf(w io.Writer) func(format string, args ...any) {
+	var mu sync.Mutex
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintf(w, format, args...)
+	}
 }
 
 // envOr is a flag default taken from the environment.
