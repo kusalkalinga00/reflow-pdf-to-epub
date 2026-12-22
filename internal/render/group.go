@@ -75,6 +75,109 @@ type Paragraph struct {
 	// ascenderlessTail marks a last merge that used the ascenderless prose
 	// fallback; the next stacked-line merge keeps its original size guard.
 	ascenderlessTail bool
+	// minListGap is the smallest line gap already accepted inside a list
+	// item. The list-exit guard uses it before any page-wide pitch.
+	minListGap float64
+	// columnLeft and columnRight are the page's text column bounds. The
+	// list-exit guard uses them to tell a wrapped item continuation from an
+	// ordinary indented paragraph after the list.
+	columnLeft  float64
+	columnRight float64
+}
+
+// openList tracks the depth-0 item a nested dash line can attach to. It stays
+// open across wrapped lines and nested items, and closes when prose or another
+// block interrupts the list or the page changes.
+type openList struct {
+	bulletX  float64
+	fontSize float64
+	page     int
+	aside    string
+}
+
+// columnKey identifies one local text column: page, source column and aside.
+type columnKey struct {
+	page   int
+	column int
+	aside  string
+}
+
+// textColumns estimates text column bounds per page and per local group
+// (page + source column + aside key). A tenth of the lines are ignored at each
+// edge in larger groups so a centred title or a long display line does not
+// move the column. A group with fewer than two lines falls back to the page's
+// right edge, which is the only bound it cannot estimate from itself.
+func textColumns(blocks []idm.Block) (map[columnKey]columnBounds, map[int]columnBounds) {
+	type samples struct {
+		lefts  []float64
+		rights []float64
+	}
+	pages := make(map[int]*samples, 32)
+	groups := make(map[columnKey]*samples, 64)
+	add := func(s *samples, b idm.Block) {
+		s.lefts = append(s.lefts, b.BBox.X0)
+		s.rights = append(s.rights, b.BBox.X1)
+	}
+	for _, b := range blocks {
+		if b.Kind != idm.KindParagraph || b.Mono || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if b.BBox.X1 <= b.BBox.X0 {
+			continue
+		}
+		ps := pages[b.Page]
+		if ps == nil {
+			ps = &samples{}
+			pages[b.Page] = ps
+		}
+		add(ps, b)
+		key := columnKey{page: b.Page, column: b.Column, aside: asideKey(b.Aside)}
+		gs := groups[key]
+		if gs == nil {
+			gs = &samples{}
+			groups[key] = gs
+		}
+		add(gs, b)
+	}
+
+	pageBounds := make(map[int]columnBounds, len(pages))
+	for page, s := range pages {
+		sort.Float64s(s.lefts)
+		sort.Float64s(s.rights)
+		pageBounds[page] = columnBounds{
+			left:  s.lefts[len(s.lefts)/10],
+			right: s.rights[len(s.rights)*9/10],
+		}
+	}
+	groupBounds := make(map[columnKey]columnBounds, len(groups))
+	for key, s := range groups {
+		sort.Float64s(s.lefts)
+		sort.Float64s(s.rights)
+		right := pageBounds[key.page].right
+		if len(s.rights) >= 2 {
+			right = s.rights[len(s.rights)*9/10]
+		}
+		groupBounds[key] = columnBounds{
+			left:  s.lefts[len(s.lefts)/10],
+			right: right,
+		}
+	}
+	return groupBounds, pageBounds
+}
+
+// columnsFor returns the local column bounds for a block, falling back to the
+// page bounds if its group has no text lines.
+func columnsFor(b idm.Block, groups map[columnKey]columnBounds, pages map[int]columnBounds) columnBounds {
+	key := columnKey{page: b.Page, column: b.Column, aside: asideKey(b.Aside)}
+	if c, ok := groups[key]; ok {
+		return c
+	}
+	return pages[b.Page]
+}
+
+// columnBounds are one page's estimated text column edges.
+type columnBounds struct {
+	left, right float64
 }
 
 // GroupParagraphs merges line blocks into paragraphs and classifies headings.
@@ -91,15 +194,19 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 // joins lines with normalize.JoinLines.
 func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragraph {
 	pitch := pagePitch(blocks)
+	groupColumns, pageColumns := textColumns(blocks)
+	bodySizes := pageBodySizes(blocks)
 	var out []Paragraph
+	var open *openList
 
-	for _, b := range blocks {
+	for bi, b := range blocks {
 		if b.Kind.IsFurniture() {
 			continue
 		}
 		if b.Kind == idm.KindCode {
 			// Code is already verbatim: keep its indentation and line breaks
 			// exactly as layout grouped them, and never merge it into prose.
+			open = nil
 			out = append(out, Paragraph{
 				Kind:        idm.KindCode,
 				Text:        b.Text,
@@ -112,6 +219,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			continue
 		}
 		if b.Kind == idm.KindFigure && b.Image != nil {
+			open = nil
 			out = append(out, Paragraph{
 				Kind: idm.KindFigure, Text: b.Text, Alt: b.Alt, Cover: b.Cover,
 				Page: b.Page, Box: b.BBox, Image: b.Image, Spans: b.Spans,
@@ -120,6 +228,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			continue
 		}
 		if b.Kind == idm.KindEquation && b.Image != nil {
+			open = nil
 			out = append(out, Paragraph{
 				Kind: idm.KindEquation, Text: b.Text, Alt: b.Alt,
 				Page: b.Page, Box: b.BBox, FontSize: b.FontSize,
@@ -129,6 +238,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		}
 
 		if b.Kind == idm.KindTable && b.Table != nil {
+			open = nil
 			out = append(out, Paragraph{
 				Kind: idm.KindTable, Page: b.Page, Box: b.BBox, Table: b.Table,
 				Aside: b.Aside,
@@ -140,6 +250,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		// they never merge with a neighbour and are never heading-classified.
 		// Text is kept byte-for-byte so copied Spans still reconstruct it.
 		if b.Kind == idm.KindTOCEntry || b.Kind == idm.KindIndexEntry {
+			open = nil
 			if strings.TrimSpace(b.Text) == "" {
 				continue
 			}
@@ -155,18 +266,66 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			continue
 		}
 
-		if n := len(out); n > 0 && shouldMerge(out[n-1], b, pitch[b.Page]) {
-			out[n-1] = merge(out[n-1], b, ev)
+		// A bullet line opens a Depth 0 item. A dash line opens a Depth 1
+		// item only when a depth-0 item is still open on the same page and
+		// aside, and the dash is indented far enough from that item's bullet.
+		if b.Page != pageOf(open) {
+			open = nil
+		}
+		depth := -1
+		if isListItemBlock(b) {
+			depth = 0
+		} else if nestedItemDepth(b, open) == 1 {
+			depth = 1
+		}
+		if depth >= 0 {
+			kind := b.Kind
+			if kind != idm.KindList || depth > 0 {
+				kind = idm.KindParagraph
+			}
+			item := &ListItem{Depth: depth, BulletX: b.BBox.X0}
+			cols := columnsFor(b, groupColumns, pageColumns)
+			out = append(out, Paragraph{
+				Kind:         kind,
+				Text:         strings.TrimSpace(b.Text),
+				Page:         b.Page,
+				Box:          b.BBox,
+				FontSize:     b.FontSize,
+				Spans:        b.Spans,
+				Aside:        b.Aside,
+				ListItem:     item,
+				column:       b.Column,
+				tail:         b.BBox,
+				tailText:     strings.TrimSpace(b.Text),
+				listItem:     startsListItem(b.Text),
+				mono:         b.Mono,
+				columnLeft:   cols.left,
+				columnRight:  cols.right,
+				tailEmSize:   b.EmSize,
+				tailFontSize: b.FontSize,
+			})
+			if depth == 0 {
+				open = &openList{
+					bulletX: b.BBox.X0, fontSize: b.FontSize,
+					page: b.Page, aside: asideKey(b.Aside),
+				}
+			}
 			continue
 		}
 
+		if n := len(out); n > 0 {
+			prev := out[n-1]
+			swallowedProse := prev.ListItem != nil && indentedProseAfterList(prev, b, blocks, bi, pitch[b.Page], bodySizes[b.Page])
+			dashProse := prev.ListItem != nil && startsNestedMarker(b.Text)
+			if !swallowedProse && !dashProse && shouldMerge(prev, b, pitch[b.Page]) {
+				out[n-1] = merge(prev, b, ev)
+				continue
+			}
+		}
+
+		open = nil
 		kind := b.Kind
 		if kind != idm.KindList {
-			kind = idm.KindParagraph
-		}
-		var item *ListItem
-		if isAsideListItem(b) {
-			item = &ListItem{BulletX: b.BBox.X0}
 			kind = idm.KindParagraph
 		}
 		out = append(out, Paragraph{
@@ -177,7 +336,6 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			FontSize:     b.FontSize,
 			Spans:        b.Spans,
 			Aside:        b.Aside,
-			ListItem:     item,
 			column:       b.Column,
 			tail:         b.BBox,
 			tailText:     strings.TrimSpace(b.Text),
@@ -190,6 +348,34 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 
 	classifyHeadings(out)
 	return out
+}
+
+// pageOf is the page an open list lives on, or zero when no list is open.
+func pageOf(open *openList) int {
+	if open == nil {
+		return 0
+	}
+	return open.page
+}
+
+// nestedItemDepth reports whether b can be a Depth 1 item under open. A dash
+// marker must sit at least half the item's font size right of the depth-0
+// item's bullet; otherwise it stays prose.
+func nestedItemDepth(b idm.Block, open *openList) int {
+	if open == nil || !isNestedItemBlock(b) {
+		return 0
+	}
+	if b.Page != open.page || asideKey(b.Aside) != open.aside {
+		return 0
+	}
+	size := open.fontSize
+	if size <= 0 {
+		size = b.FontSize
+	}
+	if size <= 0 || b.BBox.X0 < open.bulletX+0.5*size {
+		return 0
+	}
+	return 1
 }
 
 // shouldMerge reports whether next continues the paragraph that prev ends.
@@ -280,7 +466,7 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 
 	// A bulleted line opens a new item; wrapped continuation lines do not
 	// start with a bullet and are handled below.
-	if isAsideListItem(next) {
+	if isListItemBlock(next) {
 		return false
 	}
 
@@ -561,10 +747,15 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 		prev.Text = ev.JoinLines(before, next.Text)
 		prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	}
-	if !touching && prev.ListItem != nil && prev.ListItem.TextX == 0 {
-		item := *prev.ListItem
-		item.TextX = next.BBox.X0
-		prev.ListItem = &item
+	if !touching && prev.ListItem != nil {
+		if gap := tail.Y0 - next.BBox.Y0; gap > 0 && (prev.minListGap == 0 || gap < prev.minListGap) {
+			prev.minListGap = gap
+		}
+		if prev.ListItem.TextX == 0 {
+			item := *prev.ListItem
+			item.TextX = next.BBox.X0
+			prev.ListItem = &item
+		}
 	}
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
@@ -716,6 +907,52 @@ func classifyHeadings(paras []Paragraph) {
 			p.Level = 3
 		}
 	}
+}
+
+// pageBodySizes estimates each page's body text size the same way bodySize
+// does for the document: character-weighted rather than paragraph-weighted.
+func pageBodySizes(blocks []idm.Block) map[int]float64 {
+	chars := make(map[int]map[float64]int, 32)
+	totals := make(map[int]int, 32)
+	for _, b := range blocks {
+		if b.Kind != idm.KindParagraph {
+			continue
+		}
+		size := b.EmSize
+		if size <= 0 {
+			size = b.FontSize
+		}
+		if size <= 0 {
+			continue
+		}
+		n := len([]rune(b.Text))
+		if n == 0 {
+			continue
+		}
+		if chars[b.Page] == nil {
+			chars[b.Page] = make(map[float64]int, 4)
+		}
+		chars[b.Page][size] += n
+		totals[b.Page] += n
+	}
+	out := make(map[int]float64, len(chars))
+	for page, counts := range chars {
+		total := totals[page]
+		sizes := make([]float64, 0, len(counts))
+		for size := range counts {
+			sizes = append(sizes, size)
+		}
+		sort.Float64s(sizes)
+		seen := 0
+		for _, size := range sizes {
+			seen += counts[size]
+			if seen*2 >= total {
+				out[page] = size
+				break
+			}
+		}
+	}
+	return out
 }
 
 // bodySize returns the size that most of the text is set in, weighted by

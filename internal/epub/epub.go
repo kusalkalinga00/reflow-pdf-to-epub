@@ -140,6 +140,9 @@ ul.bullets {
 aside ul.bullets {
   margin: 0.2em 0;
 }
+ul.bullets ul.bullets {
+  margin: 0.2em 0;
+}
 ol.toc, ul.index {
   list-style: none;
   padding-left: 0;
