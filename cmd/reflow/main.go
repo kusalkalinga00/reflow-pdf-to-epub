@@ -56,6 +56,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return extractDoc(args[1:], stdout, stderr)
 	case "inspect":
 		return inspect(args[1:], stdout, stderr)
+	case "worker":
+		return workerCmd(args[1:], stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.String())
 		return exitOK
