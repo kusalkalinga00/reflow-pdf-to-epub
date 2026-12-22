@@ -54,6 +54,7 @@ var ErrInvalidBook = errors.New("invalid book")
 const DefaultStylesheet = `body {
   margin: 0 5%;
   line-height: 1.5;
+  overflow-wrap: break-word;
 }
 h1, h2, h3, h4, h5, h6 {
   line-height: 1.25;
@@ -136,7 +137,6 @@ aside.note, aside.exercise, aside.sidebar, aside.summary {
 ul.bullets {
   margin: 0.2em 0 0.6em;
   padding-left: 1.4em;
-  overflow-wrap: break-word;
 }
 aside ul.bullets {
   margin: 0.2em 0;

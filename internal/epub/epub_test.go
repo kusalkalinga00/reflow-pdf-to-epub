@@ -1006,3 +1006,12 @@ func TestDefaultStylesheetStylesBulletListsInsideAsides(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultStylesheetBreaksWordsWiderThanThePage(t *testing.T) {
+	// The rule sits on body so code, links and headings all inherit it.
+	_, rest, ok := strings.Cut(DefaultStylesheet, "body {")
+	rule, _, closed := strings.Cut(rest, "}")
+	if !ok || !closed || !strings.Contains(rule, "overflow-wrap: break-word;") {
+		t.Errorf("body rule does not break overlong words: %q", rule)
+	}
+}
