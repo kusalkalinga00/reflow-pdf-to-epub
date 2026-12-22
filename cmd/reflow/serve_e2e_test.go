@@ -436,6 +436,11 @@ func TestServeEndToEndWithWorkerProcesses(t *testing.T) {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	t.Cleanup(func() {
+		// A passing run has already seen every process exit, and its PIDs may
+		// belong to someone else by now.
+		if !t.Failed() {
+			return
+		}
 		for _, pair := range readPIDLog(tools.pidlog) {
 			_ = syscall.Kill(-pair[1], syscall.SIGKILL)
 			_ = syscall.Kill(pair[0], syscall.SIGKILL)
@@ -490,7 +495,7 @@ func TestServeEndToEndWithWorkerProcesses(t *testing.T) {
 	waitGone(t, cancelPair[0], cancelPair[1])
 
 	// SIGTERM during a job must stop the server and leave no process behind.
-	termID := uploadJob(t, client, base, pdf)
+	uploadJob(t, client, base, pdf)
 	all = waitPIDLog(t, tools.pidlog, 4)
 	termPair := all[3]
 	if err := svc.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -500,8 +505,7 @@ func TestServeEndToEndWithWorkerProcesses(t *testing.T) {
 		t.Fatalf("serve exited with error after SIGTERM: %v\n%s", err, svc.stderrString())
 	}
 	waitGone(t, termPair[0], termPair[1])
-	_ = termID
-	if svc.out.hasLine("stopped") == false {
+	if !svc.out.hasLine("stopped") {
 		t.Errorf("serve did not report a clean stop: %v", svc.out.snapshot())
 	}
 }
