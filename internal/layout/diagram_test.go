@@ -812,6 +812,28 @@ func TestGroupCodeDiagramChainWithShadowBoxesListedFirst(t *testing.T) {
 	}
 }
 
+func TestGroupCodeDiagramShadowKeepsMultiLineLabelWhole(t *testing.T) {
+	// One line of each label is nearer the shadow's centre and the other is
+	// nearer the real box's centre; the label must still stay in one block.
+	blocks := []idm.Block{
+		diagramMonoLine("Upper one", 1, 85, 635, 145, 645),
+		diagramMonoLine("Lower one", 1, 85, 615, 145, 625),
+		diagramMonoLine("Upper two", 1, 255, 635, 315, 645),
+		diagramMonoLine("Lower two", 1, 255, 615, 315, 625),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 63, 597, 173, 657),
+		diagramBox(1, 233, 597, 343, 657),
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 230, 600, 340, 660),
+	}
+	got := diagramCodeTexts(GroupCode(diagramDoc(1, blocks, boxes)))
+	want := []string{"Upper one\nLower one", "Upper two\nLower two"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want %q", got, want)
+	}
+}
+
 func TestGroupCodeDiagramCentredMultiLineLabel(t *testing.T) {
 	// A multi-line label whose lines are centred on differing x positions:
 	// the centred branch of the alignment guard accepts it and emits one

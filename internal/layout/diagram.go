@@ -176,32 +176,22 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 	boxed := 0
 	for _, idx := range span {
 		b := blocks[idx]
-		minArea := math.Inf(1)
-		for _, r := range boxes {
+		// Every line of a label must pick the same box, so ties keep the first
+		// one listed; diagramRefineLabelBox then replaces a shadow copy using
+		// the whole label.
+		best := -1
+		bestArea := math.Inf(1)
+		for i, r := range boxes {
 			if !rectContainsRect(r, b.BBox, diagramBoxPad) {
 				continue
 			}
-			if a := r.Area(); a < minArea {
-				minArea = a
+			if a := r.Area(); a < bestArea {
+				best, bestArea = i, a
 			}
 		}
-		if math.IsInf(minArea, 1) {
+		if best < 0 {
 			unboxed = append(unboxed, idx)
 			continue
-		}
-		// Among near-equal boxes (for example a shadow copy listed before
-		// the real box), prefer the one whose centre best matches the line.
-		areaLimit := minArea * (1 + diagramBoxNearAreaFraction)
-		best := -1
-		bestDist := math.Inf(1)
-		for i, r := range boxes {
-			if !rectContainsRect(r, b.BBox, diagramBoxPad) || r.Area() > areaLimit {
-				continue
-			}
-			d := diagramBoxCentreDistSq(r, b.BBox)
-			if d < bestDist || (d == bestDist && (best < 0 || diagramRectLess(r, boxes[best]))) {
-				best, bestDist = i, d
-			}
 		}
 		boxed++
 		r := boxes[best]
