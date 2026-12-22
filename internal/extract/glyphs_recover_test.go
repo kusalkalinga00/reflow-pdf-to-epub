@@ -1,7 +1,10 @@
 package extract
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/klippa-app/go-pdfium/requests"
@@ -383,9 +386,40 @@ func TestRecoverUnicodeErrorLeavesReplacementChars(t *testing.T) {
 	if len(got) != 2 || len(gotMetrics) != 2 {
 		t.Fatalf("got %d chars and %d metrics, want both unchanged", len(got), len(gotMetrics))
 	}
+	if api.closed != 1 {
+		t.Errorf("text page closed %d times, want 1", api.closed)
+	}
 	for i := range got {
 		if got[i].Text != "\uFFFD" {
 			t.Errorf("char %d = %q, want U+FFFD", i, got[i].Text)
 		}
+	}
+}
+
+// TestExtractRecoversLetterAboveBMP drives a real page whose font maps "A" to
+// U+1D44E, which PDFium's structured text reports as two replacement
+// characters.
+func TestExtractRecoversLetterAboveBMP(t *testing.T) {
+	content := "BT /F1 12 Tf 72 700 Td (A) Tj ET\n"
+	cmap := "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
+		"/CMapName /T def\n/CMapType 2 def\n" +
+		"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n" +
+		"1 beginbfchar\n<41> <D835DC4E>\nendbfchar\nendcmap\nend\nend\n"
+	pdf := assemblePDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(content), content),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(cmap), cmap),
+	})
+
+	e := newRegionExtractor(t)
+	doc, err := e.ExtractDoc(context.Background(), bytes.NewReader(pdf), int64(len(pdf)), ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDoc: %v", err)
+	}
+	if len(doc.Blocks) != 1 || doc.Blocks[0].Text != "\U0001D44E" {
+		t.Fatalf("blocks = %+v, want one block holding U+1D44E", doc.Blocks)
 	}
 }
