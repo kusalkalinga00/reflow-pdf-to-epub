@@ -67,10 +67,12 @@ type Signals struct {
 	FigureRegions int `json:"figureRegions"`
 	// CaptionedFigures counts FigureRegions whose caption is non-empty.
 	CaptionedFigures int `json:"captionedFigures"`
-	// Asides counts distinct aside IDs; Equations, TOCEntries and
-	// IndexEntries count blocks; CodeAnnotations counts annotation entries.
-	// These are informational signals only and never change the score.
+	// Asides counts distinct aside IDs; ListItems counts bulleted list items;
+	// Equations, TOCEntries and IndexEntries count blocks; CodeAnnotations
+	// counts annotation entries. These are informational signals only and
+	// never change the score.
 	Asides          int     `json:"asides"`
+	ListItems       int     `json:"listItems"`
 	Equations       int     `json:"equations"`
 	TOCEntries      int     `json:"tocEntries"`
 	IndexEntries    int     `json:"indexEntries"`
@@ -273,6 +275,10 @@ func gather(doc idm.Document, paras []render.Paragraph, chapters []string) Signa
 		case idm.KindCode:
 			s.CodeBlocks++
 		case idm.KindParagraph:
+			if p.ListItem != nil {
+				s.ListItems++
+				continue
+			}
 			if matchesOutlineHeading(doc.Outline, p) {
 				s.HeadingsAsText++
 			}

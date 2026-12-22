@@ -334,7 +334,7 @@ func sliceSpans(spans []idm.Span, start, end int) []idm.Span {
 // contents/index entries are deliberately excluded, as are title-role aside
 // lines.
 func matchableKind(p Paragraph) bool {
-	if isTitleAside(p.Aside) {
+	if isTitleAside(p.Aside) || p.ListItem != nil {
 		return false
 	}
 	switch p.Kind {

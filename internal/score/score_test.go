@@ -1,6 +1,7 @@
 package score_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -436,10 +437,24 @@ func TestStructureSignalsAreInfoOnly(t *testing.T) {
 		block(idm.KindParagraph, 1),
 		titleBlock, bodyBlock, otherAside, code, equation, toc, index,
 	)
-	report := score.Evaluate(doc, paragraphs(), []string{"Chapter One"})
+	paras := append(paragraphs(),
+		render.Paragraph{Kind: idm.KindParagraph, Text: "• Invented item.", ListItem: &render.ListItem{BulletX: 72}},
+		render.Paragraph{Kind: idm.KindParagraph, Text: "• Another invented item.", ListItem: &render.ListItem{BulletX: 72}},
+	)
+	report := score.Evaluate(doc, paras, []string{"Chapter One"})
 
 	if report.Signals.Asides != 2 {
 		t.Errorf("asides = %d, want 2 distinct IDs", report.Signals.Asides)
+	}
+	if report.Signals.ListItems != 2 {
+		t.Errorf("list items = %d, want 2", report.Signals.ListItems)
+	}
+	data, err := json.Marshal(report.Signals)
+	if err != nil {
+		t.Fatalf("marshal signals: %v", err)
+	}
+	if !strings.Contains(string(data), `"listItems":2`) {
+		t.Errorf("signals JSON missing listItems: %s", data)
 	}
 	if report.Signals.Equations != 1 {
 		t.Errorf("equations = %d, want 1", report.Signals.Equations)

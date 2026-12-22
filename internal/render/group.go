@@ -11,6 +11,15 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/normalize"
 )
 
+// ListItem marks a paragraph as one item of a bulleted list. The bullet glyph
+// stays in Paragraph.Text so text metrics do not change; only the XHTML drops
+// it. BulletX is the item's bullet left edge and TextX the continuation text
+// margin, learned from the first wrapped line (zero until one arrives).
+type ListItem struct {
+	Depth          int
+	BulletX, TextX float64
+}
+
 // Paragraph is a run of consecutive line blocks that belong together.
 //
 // Extraction produces one block per visual line. Merging them is the first
@@ -42,6 +51,8 @@ type Paragraph struct {
 	Index *idm.IndexEntry
 	// Annotations are the margin notes attached to a code listing.
 	Annotations []idm.CodeAnnotation
+	// ListItem is set when the paragraph is one bulleted list item.
+	ListItem *ListItem
 
 	// column is the source column index, kept to stop same-baseline joins
 	// from crossing columns.
@@ -153,6 +164,11 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 		if kind != idm.KindList {
 			kind = idm.KindParagraph
 		}
+		var item *ListItem
+		if isAsideListItem(b) {
+			item = &ListItem{BulletX: b.BBox.X0}
+			kind = idm.KindParagraph
+		}
 		out = append(out, Paragraph{
 			Kind:         kind,
 			Text:         strings.TrimSpace(b.Text),
@@ -161,6 +177,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			FontSize:     b.FontSize,
 			Spans:        b.Spans,
 			Aside:        b.Aside,
+			ListItem:     item,
 			column:       b.Column,
 			tail:         b.BBox,
 			tailText:     strings.TrimSpace(b.Text),
@@ -261,6 +278,12 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 		return false
 	}
 
+	// A bulleted line opens a new item; wrapped continuation lines do not
+	// start with a bullet and are handled below.
+	if isAsideListItem(next) {
+		return false
+	}
+
 	// Two blocks on one visual baseline are fragments of a line, not
 	// consecutive lines: join them only when they sit in the same column and
 	// touch horizontally, with any other same-baseline pair left apart. The
@@ -282,6 +305,13 @@ func shouldMerge(prev Paragraph, next idm.Block, pitchLimit float64) bool {
 		}
 		// Not a touching fragment: leave the pair to the stacked-line rules
 		// below so same-baseline columns keep their previous grouping.
+	}
+
+	// A wrapped list-item line must sit at the item's text margin. Anything
+	// else (trailing prose at the bullet margin, a different indent) ends the
+	// item and starts a new paragraph.
+	if prev.ListItem != nil && !listContinues(prev, next) {
+		return false
 	}
 
 	// A size change means a different role: a heading, a caption, a footnote.
@@ -531,6 +561,11 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 		prev.Text = ev.JoinLines(before, next.Text)
 		prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	}
+	if !touching && prev.ListItem != nil && prev.ListItem.TextX == 0 {
+		item := *prev.ListItem
+		item.TextX = next.BBox.X0
+		prev.ListItem = &item
+	}
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
 		Y0: math.Min(prev.Box.Y0, next.BBox.Y0),
@@ -656,7 +691,8 @@ func classifyHeadings(paras []Paragraph) {
 		// separate roles already: a big label inside a figure, a short code
 		// line or a contents row is not a section title.
 		if p.Kind == idm.KindCode || p.Kind == idm.KindFigure ||
-			p.Kind == idm.KindEquation || p.Kind == idm.KindTOCEntry || p.Kind == idm.KindIndexEntry {
+			p.Kind == idm.KindEquation || p.Kind == idm.KindTOCEntry ||
+			p.Kind == idm.KindIndexEntry || p.ListItem != nil {
 			continue
 		}
 		// A title-role aside line is a box title, not a section heading.
