@@ -517,3 +517,28 @@ func TestCodeRowsDeterministic(t *testing.T) {
 		t.Fatalf("output differs between runs:\n%+v\n%+v", first.Blocks, second.Blocks)
 	}
 }
+
+func TestCodeRowsRejectMarkerPrefixNonComments(t *testing.T) {
+	for _, right := range []string{"--verbose", "--output FILE", "## Setup", "#include <x>", ";;"} {
+		got := codeRowTexts(GroupCode(document(1,
+			codeRowLine("start", 72, 100, 6, 8),
+			codeRowLine("tool run", 72, 82, 6, 8),
+			codeRowLine(right, 150, 82, 6, 8),
+		)))
+		want := []string{"start\ntool run\n             " + right}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("code = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestCodeRowsRestoreGapForDoubleWidthText(t *testing.T) {
+	left := codeRowLine("你好", 72, 82, 12, 8) // two 6 pt cells per rune
+	left.BBox.X1 = 96
+	out := GroupCode(document(1,
+		codeRowLine("start", 72, 100, 6, 8), left, codeRowLine("# note", 132, 82, 6, 8)))
+	want := []string{"start\n你好      # note"}
+	if got := codeRowTexts(out); !reflect.DeepEqual(got, want) {
+		t.Errorf("code = %q, want %q", got, want)
+	}
+}

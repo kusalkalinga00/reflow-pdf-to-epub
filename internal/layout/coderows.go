@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/text/width"
+
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
 
@@ -193,6 +195,10 @@ func joinCodeRow(idxs []int, lines []idm.Block, graphics []idm.Graphic, em float
 			return nil, false
 		}
 		advance := left.Advance
+		if right.Advance >= codeMinAdvanceFraction*em && right.Advance < advance {
+			// Double-width text advances two cells per rune.
+			advance = right.Advance
+		}
 		if advance <= 0 || advance < codeMinAdvanceFraction*em {
 			advance = medianValue(lines, func(b idm.Block) float64 { return b.Advance })
 			if advance <= 0 || advance < codeMinAdvanceFraction*em {
@@ -201,7 +207,7 @@ func joinCodeRow(idxs []int, lines []idm.Block, graphics []idm.Graphic, em float
 		}
 		// Restore the gap on the character cell grid: the right fragment's
 		// cell column minus the cells the left fragment occupies.
-		n := int(math.Round((right.BBox.X0-left.BBox.X0)/advance)) - utf8.RuneCountInString(left.Text)
+		n := int(math.Round((right.BBox.X0-left.BBox.X0)/advance)) - codeCells(left.Text)
 		if n < 1 {
 			n = 1
 		}
@@ -241,13 +247,26 @@ func codeRowFragmentQualifies(lines []idm.Block, i int) bool {
 	return i > 0 && codeRowOperatorOnly(strings.TrimSpace(lines[i-1].Text))
 }
 
+// codeRowCommentStart reports a trailing comment. The markers that also open
+// other tokens (--flag, ## heading, #include) need a space after them.
 func codeRowCommentStart(text string) bool {
-	for _, marker := range []string{"#", "//", "/*", "--", ";"} {
-		if strings.HasPrefix(text, marker) {
-			return true
+	if strings.HasPrefix(text, "//") || strings.HasPrefix(text, "/*") {
+		return true
+	}
+	first, _, _ := strings.Cut(text, " ")
+	return first == "#" || first == "--" || first == ";"
+}
+
+// codeCells counts the character cells text fills on a monospaced grid.
+func codeCells(text string) int {
+	n := 0
+	for _, r := range text {
+		n++
+		if k := width.LookupRune(r).Kind(); k == width.EastAsianWide || k == width.EastAsianFullwidth {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 func codeRowOperatorStart(text string) bool {
