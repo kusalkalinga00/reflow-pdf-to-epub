@@ -329,8 +329,14 @@ func normalizeEPUB(t *testing.T, data []byte) map[string]string {
 }
 
 func TestRunnerRunsTwoConversionsAtOnce(t *testing.T) {
-	runner, _ := modeRunner(t, 2, Options{})
-	pdf := twoPagePDF()
+	pidDir := t.TempDir()
+	release := filepath.Join(t.TempDir(), "release")
+	t.Setenv("REFLOW_WORKER_PIDDIR", pidDir)
+	t.Setenv("REFLOW_WORKER_RELEASE", release)
+
+	runner, modeFile := modeRunner(t, 2, Options{})
+	setMode(t, modeFile, "barrier")
+	pdf := simplePDF()
 
 	var wg sync.WaitGroup
 	results := make(chan runResult, 2)
@@ -342,6 +348,17 @@ func TestRunnerRunsTwoConversionsAtOnce(t *testing.T) {
 			results <- runResult{result, err}
 		}()
 	}
+
+	// Both children must be alive before either is allowed to finish; with
+	// one slot the second could never start and this would time out.
+	waitFor(t, "two overlapping children", func() bool {
+		entries, err := os.ReadDir(pidDir)
+		return err == nil && len(entries) == 2
+	})
+	if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	wg.Wait()
 	close(results)
 	for r := range results {
@@ -349,8 +366,11 @@ func TestRunnerRunsTwoConversionsAtOnce(t *testing.T) {
 			t.Errorf("concurrent Run: %v", r.err)
 			continue
 		}
-		if r.result.Pages != 2 {
-			t.Errorf("pages = %d, want 2", r.result.Pages)
+		if r.result.Pages != 1 {
+			t.Errorf("pages = %d, want 1", r.result.Pages)
+		}
+		if string(r.result.EPUB) != "EPUB" {
+			t.Errorf("EPUB = %q, want EPUB", r.result.EPUB)
 		}
 	}
 }
@@ -919,6 +939,7 @@ func TestRunnerFrameStreamsAndProtocolErrors(t *testing.T) {
 		{"error after EPUB", append(append(frameBytes(frameResult, resultJSON(t, resultWire{})), frameBytes(frameEPUB, []byte("a"))...), frameBytes(frameError, []byte(`{"kind":"other","message":"x"}`))...), 2, "error frame after result"},
 		{"malformed progress JSON", frameBytes(frameProgress, []byte("not json")), 0, "progress frame"},
 		{"EOF before result", frameBytes(frameProgress, progressJSON), 0, errStoppedUnexpectedly.Error()},
+		{"valid frames then nonzero exit", minimalSuccessStream(t), 2, errStoppedUnexpectedly.Error()},
 	}
 	for _, tc := range protoCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1156,7 +1177,6 @@ func TestRunnerWaitingRunHonoursContextAndAtMostNChildren(t *testing.T) {
 	}
 
 	// Close kills the two running children.
-	t.Cleanup(func() {})
 	if err := runner.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -79,6 +79,22 @@ func TestHelperProcess(t *testing.T) {
 		writeRawFile()
 		os.Exit(envInt("REFLOW_WORKER_EXIT", 0))
 
+	case "barrier":
+		consumeRequest()
+		if release := os.Getenv("REFLOW_WORKER_RELEASE"); release != "" {
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(release); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		payload, _ := json.Marshal(resultWire{Pages: 1})
+		os.Stdout.Write(frameBytes(frameResult, payload))
+		os.Stdout.Write(frameBytes(frameEPUB, []byte("EPUB")))
+		os.Exit(0)
+
 	case "error-no-read":
 		payload, _ := json.Marshal(errorWire{
 			Kind:    kindEncrypted,
