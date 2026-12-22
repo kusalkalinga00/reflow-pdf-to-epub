@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -19,16 +20,11 @@ const (
 	// codeRowMinBaselineTolerance is the smallest baseline tolerance (pt),
 	// used for small fonts.
 	codeRowMinBaselineTolerance = 0.5
-	// codeRowMinSingleShare is the smallest share of the run's other rows
-	// that must be single-fragment rows before a row may join. Measured over
-	// the books: rejected token/table rows peak at 0.50 (Devops p151) and
-	// 0.38 (llm p117), while accepted rows start at 0.67 (Devops p188) and
-	// 0.75 (Devops p173). The threshold sits in the 0.50..0.67 gap.
-	codeRowMinSingleShare = 0.5
-	// codeRowWideGapFactor is the minimum gap (in em sizes) for a fragment
+	// codeRowWideGapFactor is the minimum ink gap (in em sizes) for a fragment
 	// split to be a wide gap. It matches extract's splitRunByGap threshold of
-	// 2x Em; narrower separate runs (such as llm's scattered dots) are not
-	// split lines and stay untouched.
+	// 2x Em; narrower separate runs (such as scattered dots) are not split
+	// lines and stay untouched. The gap is only tested here; restored spaces
+	// come from the character cell grid.
 	codeRowWideGapFactor = 2.0
 	// codeRowPanelPad is the tolerance (pt) when testing whether a drawn
 	// panel holds a fragment.
@@ -63,32 +59,12 @@ func planCodeRows(scan *diagramScan, idxs []int, lines []idm.Block) map[int]*cod
 		return nil
 	}
 	page := lines[0].Page
-	// Book pages carry long prose beside their listings; the corpus books
-	// keep their listings byte-identical, so joining is limited to pages
-	// without running prose, where the slide listings live.
-	if scan.pageHasLongProse(page) {
-		return nil
-	}
-
 	em := codeRunEmSize(lines)
 	if em <= 0 {
 		return nil
 	}
 	groups := groupCodeRows(idxs, lines, em)
-	if len(groups) < 2 {
-		return nil
-	}
-	single := 0
-	for _, g := range groups {
-		if len(g.idxs) == 1 {
-			single++
-		}
-	}
-	if single == 0 {
-		return nil
-	}
-	share := float64(single) / float64(len(groups)-1)
-	if share <= codeRowMinSingleShare {
+	if len(groups) == 0 {
 		return nil
 	}
 
@@ -98,9 +74,11 @@ func planCodeRows(scan *diagramScan, idxs []int, lines []idm.Block) map[int]*cod
 		if len(g.idxs) < 2 {
 			continue
 		}
+		// Every multi-fragment row must qualify. One that does not means a
+		// second column or a table, and the whole run stays as it is today.
 		row, ok := joinCodeRow(g.idxs, g.lines, graphics, em)
 		if !ok {
-			continue
+			return nil
 		}
 		for _, idx := range row.idxs {
 			joined[idx] = row
@@ -200,6 +178,9 @@ func codeRunEmSize(lines []idm.Block) float64 {
 // joinCodeRow tests the guards for one multi-fragment row and builds its
 // combined line block.
 func joinCodeRow(idxs []int, lines []idm.Block, graphics []idm.Graphic, em float64) (*codeRow, bool) {
+	if !codeRowFragmentsQualify(lines) {
+		return nil, false
+	}
 	common, ok := sameCodeRowPanel(lines, graphics)
 	if !ok {
 		return nil, false
@@ -218,7 +199,9 @@ func joinCodeRow(idxs []int, lines []idm.Block, graphics []idm.Graphic, em float
 				return nil, false
 			}
 		}
-		n := int(math.Round(gap / advance))
+		// Restore the gap on the character cell grid: the right fragment's
+		// cell column minus the cells the left fragment occupies.
+		n := int(math.Round((right.BBox.X0-left.BBox.X0)/advance)) - utf8.RuneCountInString(left.Text)
 		if n < 1 {
 			n = 1
 		}
@@ -234,12 +217,96 @@ func joinCodeRow(idxs []int, lines []idm.Block, graphics []idm.Graphic, em float
 	}, true
 }
 
+// codeRowFragmentsQualify reports whether every fragment after the first
+// looks like the continuation of the line to its left: a trailing comment,
+// an assignment/arrow operator, a tree-drawing branch, or text following a
+// fragment that is nothing but an operator.
+func codeRowFragmentsQualify(lines []idm.Block) bool {
+	for i := 1; i < len(lines); i++ {
+		if !codeRowFragmentQualifies(lines, i) {
+			return false
+		}
+	}
+	return true
+}
+
+func codeRowFragmentQualifies(lines []idm.Block, i int) bool {
+	right := strings.TrimSpace(lines[i].Text)
+	if codeRowCommentStart(right) || codeRowOperatorStart(right) {
+		return true
+	}
+	if codeRowTreeStart(right) && codeRowTreeOnlyBefore(lines, i) {
+		return true
+	}
+	return i > 0 && codeRowOperatorOnly(strings.TrimSpace(lines[i-1].Text))
+}
+
+func codeRowCommentStart(text string) bool {
+	for _, marker := range []string{"#", "//", "/*", "--", ";"} {
+		if strings.HasPrefix(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func codeRowOperatorStart(text string) bool {
+	for _, op := range []string{":=", "->", "=>", "="} {
+		if strings.HasPrefix(text, op) {
+			return true
+		}
+	}
+	return false
+}
+
+func codeRowOperatorOnly(text string) bool {
+	switch text {
+	case "=", ":=", "->", "=>":
+		return true
+	}
+	return false
+}
+
+func codeRowTreeStart(text string) bool {
+	if text == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(text)
+	return codeRowTreeRune(r)
+}
+
+func codeRowTreeOnly(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if !codeRowTreeRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func codeRowTreeOnlyBefore(lines []idm.Block, i int) bool {
+	for j := 0; j < i; j++ {
+		if !codeRowTreeOnly(lines[j].Text) {
+			return false
+		}
+	}
+	return true
+}
+
+func codeRowTreeRune(r rune) bool {
+	return r >= 0x2500 && r <= 0x257f
+}
+
 // sameCodeRowPanel reports whether all fragments sit in one drawn panel, or
 // none sits in any panel. It returns the shared panel's graphic indices so
 // the between-fragments test can ignore the panel holding them.
 func sameCodeRowPanel(lines []idm.Block, graphics []idm.Graphic) (map[int]bool, bool) {
 	var common map[int]bool
-	anyPanel := false
+	sawPanel, sawNone := false, false
 	for _, b := range lines {
 		var panels []int
 		for gi, g := range graphics {
@@ -251,9 +318,10 @@ func sameCodeRowPanel(lines []idm.Block, graphics []idm.Graphic) (map[int]bool, 
 			}
 		}
 		if len(panels) == 0 {
+			sawNone = true
 			continue
 		}
-		anyPanel = true
+		sawPanel = true
 		if common == nil {
 			common = make(map[int]bool, len(panels))
 			for _, gi := range panels {
@@ -277,7 +345,10 @@ func sameCodeRowPanel(lines []idm.Block, graphics []idm.Graphic) (map[int]bool, 
 			return nil, false
 		}
 	}
-	if !anyPanel {
+	if sawNone && sawPanel {
+		return nil, false
+	}
+	if !sawPanel {
 		return nil, true
 	}
 	return common, true
