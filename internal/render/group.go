@@ -75,6 +75,9 @@ type Paragraph struct {
 	// ascenderlessTail marks a last merge that used the ascenderless prose
 	// fallback; the next stacked-line merge keeps its original size guard.
 	ascenderlessTail bool
+	// minListGap is the smallest line gap already accepted inside a list
+	// item. The list-exit guard uses it before any page-wide pitch.
+	minListGap float64
 	// columnLeft and columnRight are the page's text column bounds. The
 	// list-exit guard uses them to tell a wrapped item continuation from an
 	// ordinary indented paragraph after the list.
@@ -92,12 +95,29 @@ type openList struct {
 	aside    string
 }
 
-// pageColumns estimates each page's text column bounds from its prose lines.
-// A tenth of the lines are ignored at each edge so a centred title or a long
-// display line does not move the column.
-func pageColumns(blocks []idm.Block) map[int]columnBounds {
-	lefts := make(map[int][]float64, 32)
-	rights := make(map[int][]float64, 32)
+// columnKey identifies one local text column: page, source column and aside.
+type columnKey struct {
+	page   int
+	column int
+	aside  string
+}
+
+// textColumns estimates text column bounds per page and per local group
+// (page + source column + aside key). A tenth of the lines are ignored at each
+// edge in larger groups so a centred title or a long display line does not
+// move the column. A group with fewer than two lines falls back to the page's
+// right edge, which is the only bound it cannot estimate from itself.
+func textColumns(blocks []idm.Block) (map[columnKey]columnBounds, map[int]columnBounds) {
+	type samples struct {
+		lefts  []float64
+		rights []float64
+	}
+	pages := make(map[int]*samples, 32)
+	groups := make(map[columnKey]*samples, 64)
+	add := func(s *samples, b idm.Block) {
+		s.lefts = append(s.lefts, b.BBox.X0)
+		s.rights = append(s.rights, b.BBox.X1)
+	}
 	for _, b := range blocks {
 		if b.Kind != idm.KindParagraph || b.Mono || strings.TrimSpace(b.Text) == "" {
 			continue
@@ -105,21 +125,54 @@ func pageColumns(blocks []idm.Block) map[int]columnBounds {
 		if b.BBox.X1 <= b.BBox.X0 {
 			continue
 		}
-		lefts[b.Page] = append(lefts[b.Page], b.BBox.X0)
-		rights[b.Page] = append(rights[b.Page], b.BBox.X1)
+		ps := pages[b.Page]
+		if ps == nil {
+			ps = &samples{}
+			pages[b.Page] = ps
+		}
+		add(ps, b)
+		key := columnKey{page: b.Page, column: b.Column, aside: asideKey(b.Aside)}
+		gs := groups[key]
+		if gs == nil {
+			gs = &samples{}
+			groups[key] = gs
+		}
+		add(gs, b)
 	}
 
-	out := make(map[int]columnBounds, len(lefts))
-	for page, xs := range lefts {
-		sort.Float64s(xs)
-		ys := rights[page]
-		sort.Float64s(ys)
-		out[page] = columnBounds{
-			left:  xs[len(xs)/10],
-			right: ys[len(ys)*9/10],
+	pageBounds := make(map[int]columnBounds, len(pages))
+	for page, s := range pages {
+		sort.Float64s(s.lefts)
+		sort.Float64s(s.rights)
+		pageBounds[page] = columnBounds{
+			left:  s.lefts[len(s.lefts)/10],
+			right: s.rights[len(s.rights)*9/10],
 		}
 	}
-	return out
+	groupBounds := make(map[columnKey]columnBounds, len(groups))
+	for key, s := range groups {
+		sort.Float64s(s.lefts)
+		sort.Float64s(s.rights)
+		right := pageBounds[key.page].right
+		if len(s.rights) >= 2 {
+			right = s.rights[len(s.rights)*9/10]
+		}
+		groupBounds[key] = columnBounds{
+			left:  s.lefts[len(s.lefts)/10],
+			right: right,
+		}
+	}
+	return groupBounds, pageBounds
+}
+
+// columnsFor returns the local column bounds for a block, falling back to the
+// page bounds if its group has no text lines.
+func columnsFor(b idm.Block, groups map[columnKey]columnBounds, pages map[int]columnBounds) columnBounds {
+	key := columnKey{page: b.Page, column: b.Column, aside: asideKey(b.Aside)}
+	if c, ok := groups[key]; ok {
+		return c
+	}
+	return pages[b.Page]
 }
 
 // columnBounds are one page's estimated text column edges.
@@ -141,8 +194,8 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 // joins lines with normalize.JoinLines.
 func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragraph {
 	pitch := pagePitch(blocks)
-	guardPitch := guardPitches(blocks, pitch)
-	columns := pageColumns(blocks)
+	groupColumns, pageColumns := textColumns(blocks)
+	bodySizes := pageBodySizes(blocks)
 	var out []Paragraph
 	var open *openList
 
@@ -231,7 +284,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 				kind = idm.KindParagraph
 			}
 			item := &ListItem{Depth: depth, BulletX: b.BBox.X0}
-			cols := columns[b.Page]
+			cols := columnsFor(b, groupColumns, pageColumns)
 			out = append(out, Paragraph{
 				Kind:         kind,
 				Text:         strings.TrimSpace(b.Text),
@@ -262,7 +315,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 
 		if n := len(out); n > 0 {
 			prev := out[n-1]
-			swallowedProse := prev.ListItem != nil && indentedProseAfterList(prev, b, blocks, bi, guardPitch[b.Page])
+			swallowedProse := prev.ListItem != nil && indentedProseAfterList(prev, b, blocks, bi, pitch[b.Page], bodySizes[b.Page])
 			dashProse := prev.ListItem != nil && startsNestedMarker(b.Text)
 			if !swallowedProse && !dashProse && shouldMerge(prev, b, pitch[b.Page]) {
 				out[n-1] = merge(prev, b, ev)
@@ -366,41 +419,6 @@ func pagePitch(blocks []idm.Block) map[int]float64 {
 			// Code interrupts the prose flow, so paragraph gaps across a
 			// listing look like loose leading. Fall back to the default
 			// 2.2x line-height limit on those pages instead of raising it.
-			continue
-		}
-		out[page] = medianFloat(values)
-	}
-	return out
-}
-
-// guardPitches adds a median line pitch for pages pagePitch leaves out
-// (pages with code or only two samples), using the same line deltas without
-// excluding those pages. The list-exit guard still needs a baseline there.
-func guardPitches(blocks []idm.Block, pitch map[int]float64) map[int]float64 {
-	out := make(map[int]float64, len(pitch)+16)
-	for page, value := range pitch {
-		out[page] = value
-	}
-	samples := make(map[int][]float64, 32)
-	byPage := make(map[int]idm.Block, 32)
-	for _, b := range blocks {
-		if b.Kind != idm.KindParagraph || b.Text == "" {
-			continue
-		}
-		prev, ok := byPage[b.Page]
-		byPage[b.Page] = b
-		if !ok {
-			continue
-		}
-		delta := prev.BBox.Y0 - b.BBox.Y0
-		lineHeight := math.Max(prev.FontSize, b.FontSize)
-		if delta <= 0 || lineHeight <= 0 || delta > 3*lineHeight {
-			continue
-		}
-		samples[b.Page] = append(samples[b.Page], delta)
-	}
-	for page, values := range samples {
-		if out[page] > 0 || len(values) < 2 {
 			continue
 		}
 		out[page] = medianFloat(values)
@@ -729,10 +747,15 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 		prev.Text = ev.JoinLines(before, next.Text)
 		prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	}
-	if !touching && prev.ListItem != nil && prev.ListItem.TextX == 0 {
-		item := *prev.ListItem
-		item.TextX = next.BBox.X0
-		prev.ListItem = &item
+	if !touching && prev.ListItem != nil {
+		if gap := tail.Y0 - next.BBox.Y0; gap > 0 && (prev.minListGap == 0 || gap < prev.minListGap) {
+			prev.minListGap = gap
+		}
+		if prev.ListItem.TextX == 0 {
+			item := *prev.ListItem
+			item.TextX = next.BBox.X0
+			prev.ListItem = &item
+		}
 	}
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
@@ -894,6 +917,52 @@ func classifyHeadings(paras []Paragraph) {
 // ordinary. Weighting by characters answers the actual question - what size is
 // the body text - and stays stable as a book grows. Code is excluded: a
 // listing's small face is not prose and must not move the body size.
+// pageBodySizes estimates each page's body text size the same way bodySize
+// does for the document: character-weighted rather than paragraph-weighted.
+func pageBodySizes(blocks []idm.Block) map[int]float64 {
+	chars := make(map[int]map[float64]int, 32)
+	totals := make(map[int]int, 32)
+	for _, b := range blocks {
+		if b.Kind != idm.KindParagraph {
+			continue
+		}
+		size := b.EmSize
+		if size <= 0 {
+			size = b.FontSize
+		}
+		if size <= 0 {
+			continue
+		}
+		n := len([]rune(b.Text))
+		if n == 0 {
+			continue
+		}
+		if chars[b.Page] == nil {
+			chars[b.Page] = make(map[float64]int, 4)
+		}
+		chars[b.Page][size] += n
+		totals[b.Page] += n
+	}
+	out := make(map[int]float64, len(chars))
+	for page, counts := range chars {
+		total := totals[page]
+		sizes := make([]float64, 0, len(counts))
+		for size := range counts {
+			sizes = append(sizes, size)
+		}
+		sort.Float64s(sizes)
+		seen := 0
+		for _, size := range sizes {
+			seen += counts[size]
+			if seen*2 >= total {
+				out[page] = size
+				break
+			}
+		}
+	}
+	return out
+}
+
 func bodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0

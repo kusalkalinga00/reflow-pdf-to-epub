@@ -1111,3 +1111,204 @@ func TestGroupParagraphsSingleLineItemWithNormalWrapStaysItem(t *testing.T) {
 		t.Errorf("wrapped single-line item = %+v, want %q", paras[0], want)
 	}
 }
+
+func TestGroupParagraphsInItemGapBeatsSparsePageMedian(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item opens here,", 1, 600, 72, 300, 10),
+		bodyLine("ends its sentence.", 1, 588, 84, 180, 10),
+		bodyLine("Invented one-line paragraph after item.", 1, 568, 84, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item opens here, ends its sentence." {
+		t.Errorf("item = %+v", paras[0])
+	}
+	if paras[1].ListItem != nil || paras[1].Text != "Invented one-line paragraph after item." {
+		t.Errorf("paragraph = %+v", paras[1])
+	}
+}
+
+func TestGroupParagraphsFixedPitchExitsWithoutPagePitch(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item closes its sentence.", 1, 600, 72, 180, 10),
+		bodyLine("Invented one-line paragraph after a clear gap.", 1, 568, 84, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item closes its sentence." {
+		t.Errorf("item = %+v", paras[0])
+	}
+	if paras[1].ListItem != nil || paras[1].Text != "Invented one-line paragraph after a clear gap." {
+		t.Errorf("paragraph = %+v", paras[1])
+	}
+}
+
+func TestGroupParagraphsTwelvePointItemIgnoresTenPointPagePitch(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("A long invented ten point prose line one.", 1, 700, 72, 300, 10),
+		bodyLine("A long invented ten point prose line two.", 1, 688, 72, 300, 10),
+		bodyLine("A long invented ten point prose line three.", 1, 676, 72, 300, 10),
+		bodyLine("A long invented ten point prose line four.", 1, 664, 72, 300, 10),
+		bodyLine("• Invented twelve point item ends here.", 1, 652, 72, 200, 12),
+		bodyLine("Invented item continuation with a gap nineteen.", 1, 633, 84, 300, 12),
+		bodyLine("More invented item text at a normal gap.", 1, 621, 84, 300, 12),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want prose + item: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem != nil {
+		t.Errorf("ten point prose became an item: %+v", paras[0])
+	}
+	want := "• Invented twelve point item ends here. Invented item continuation with a gap nineteen. More invented item text at a normal gap."
+	if paras[1].ListItem == nil || paras[1].Text != want {
+		t.Errorf("twelve point item = %+v, want %q", paras[1], want)
+	}
+}
+
+func TestGroupParagraphsPagePitchUsedWhenItemMatchesBodySize(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("An invented ten point prose line one.", 1, 700, 72, 300, 10),
+		bodyLine("An invented ten point prose line two.", 1, 684, 72, 300, 10),
+		bodyLine("An invented ten point prose line three.", 1, 668, 72, 300, 10),
+		bodyLine("An invented ten point prose line four.", 1, 652, 72, 300, 10),
+		bodyLine("• Invented item closes its sentence.", 1, 636, 72, 200, 10),
+		bodyLine("Continuation line with a gap nineteen.", 1, 617, 84, 300, 10),
+		bodyLine("Another continuation line at normal pitch.", 1, 601, 84, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want prose + item: %v", len(paras), texts(paras))
+	}
+	want := "• Invented item closes its sentence. Continuation line with a gap nineteen. Another continuation line at normal pitch."
+	if paras[1].ListItem == nil || paras[1].Text != want {
+		t.Errorf("item = %+v, want %q", paras[1], want)
+	}
+}
+
+func TestGroupParagraphsSmallestInItemGapBeatsPagePitch(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item opens with a full first line", 1, 600, 72, 300, 10),
+		bodyLine("ends its sentence here.", 1, 588, 84, 180, 10),
+		bodyLine("Invented prose paragraph first line after item.", 1, 568, 84, 300, 10),
+		bodyLine("Invented prose paragraph second line.", 1, 552, 72, 300, 10),
+		bodyLine("Invented prose paragraph third line.", 1, 536, 72, 300, 10),
+		bodyLine("Invented prose paragraph fourth line.", 1, 520, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item opens with a full first line ends its sentence here." {
+		t.Errorf("item = %+v", paras[0])
+	}
+	want := "Invented prose paragraph first line after item. Invented prose paragraph second line. Invented prose paragraph third line. Invented prose paragraph fourth line."
+	if paras[1].ListItem != nil || paras[1].Text != want {
+		t.Errorf("paragraph = %+v, want %q", paras[1], want)
+	}
+}
+
+func TestGroupParagraphsRightColumnSingleLineItemDoesNotSwallowProse(t *testing.T) {
+	left := bodyLine("Left-column invented prose line.", 1, 560, 72, 480, 10)
+	item := bodyLine("• Right-column invented item ends here.", 1, 560, 332, 430, 10)
+	item.Column = 1
+	p1 := bodyLine("Right-column invented paragraph first line", 1, 548, 344, 500, 10)
+	p1.Column = 1
+	p2 := bodyLine("returns to the right-column left margin.", 1, 536, 332, 500, 10)
+	p2.Column = 1
+	paras := GroupParagraphs([]idm.Block{left, item, p1, p2})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want left prose + item + right paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[1].ListItem == nil || paras[1].Text != "• Right-column invented item ends here." {
+		t.Errorf("right-column item = %+v", paras[1])
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "Right-column invented paragraph first line returns to the right-column left margin." {
+		t.Errorf("right-column paragraph = %+v", paras[2])
+	}
+}
+
+func TestGroupParagraphsBoxSingleLineItemDoesNotSwallowBoxProse(t *testing.T) {
+	body := bodyLine("Body prose on the shared page.", 1, 560, 72, 300, 10)
+	box := listAside("aside-1", "body")
+	item := bodyLine("• Box invented item ends here.", 1, 560, 105, 180, 10)
+	item.Aside = box
+	p1 := bodyLine("Box invented paragraph first line", 1, 548, 117, 300, 10)
+	p1.Aside = box
+	p2 := bodyLine("Box invented paragraph second line", 1, 536, 105, 300, 10)
+	p2.Aside = box
+	paras := GroupParagraphs([]idm.Block{body, item, p1, p2})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want body + item + box paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[1].ListItem == nil || paras[1].Text != "• Box invented item ends here." {
+		t.Errorf("box item = %+v", paras[1])
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "Box invented paragraph first line Box invented paragraph second line" {
+		t.Errorf("box paragraph = %+v", paras[2])
+	}
+}
+
+func TestGroupParagraphsWrappedItemInRightColumnNotCut(t *testing.T) {
+	left := bodyLine("Left-column invented prose line.", 1, 560, 72, 550, 10)
+	item1 := bodyLine("• Right-column invented item opens and", 1, 560, 332, 430, 10)
+	item1.Column = 1
+	item2 := bodyLine("Ends here.", 1, 548, 344, 430, 10)
+	item2.Column = 1
+	item3 := bodyLine("third right-column item line.", 1, 528, 344, 430, 10)
+	item3.Column = 1
+	next := bodyLine("Following right-column paragraph line.", 1, 516, 332, 430, 10)
+	next.Column = 1
+	paras := GroupParagraphs([]idm.Block{left, item1, item2, item3, next})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want left prose + item + paragraph: %v", len(paras), texts(paras))
+	}
+	want := "• Right-column invented item opens and Ends here. third right-column item line."
+	if paras[1].ListItem == nil || paras[1].Text != want {
+		t.Errorf("right-column wrapped item = %+v, want %q", paras[1], want)
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "Following right-column paragraph line." {
+		t.Errorf("following right-column paragraph = %+v", paras[2])
+	}
+}
+
+func TestGroupParagraphsWrappedItemInBoxNotCut(t *testing.T) {
+	body := bodyLine("Body prose on the shared page runs wide.", 1, 600, 72, 550, 10)
+	box := listAside("aside-1", "body")
+	item1 := bodyLine("• Box invented item opens and", 1, 560, 105, 300, 10)
+	item1.Aside = box
+	item2 := bodyLine("Ends here.", 1, 548, 117, 300, 10)
+	item2.Aside = box
+	item3 := bodyLine("third box item line.", 1, 528, 117, 300, 10)
+	item3.Aside = box
+	next := bodyLine("Box invented paragraph after item.", 1, 516, 105, 300, 10)
+	next.Aside = box
+	paras := GroupParagraphs([]idm.Block{body, item1, item2, item3, next})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want body + item + box paragraph: %v", len(paras), texts(paras))
+	}
+	want := "• Box invented item opens and Ends here. third box item line."
+	if paras[1].ListItem == nil || paras[1].Text != want {
+		t.Errorf("box wrapped item = %+v, want %q", paras[1], want)
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "Box invented paragraph after item." {
+		t.Errorf("box paragraph = %+v", paras[2])
+	}
+}
+
+func TestGroupParagraphsSameBaselineFragmentStaysWithItem(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item ends here!", 1, 600, 72, 180, 10),
+		bodyLine("Same-baseline continued fragment.", 1, 600, 180, 300, 10),
+		bodyLine("Following invented paragraph line.", 1, 588, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	want := "• Invented item ends here!Same-baseline continued fragment."
+	if paras[0].ListItem == nil || paras[0].Text != want {
+		t.Errorf("item with same-baseline fragment = %+v, want %q", paras[0], want)
+	}
+	if paras[1].ListItem != nil || paras[1].Text != "Following invented paragraph line." {
+		t.Errorf("following paragraph = %+v", paras[1])
+	}
+}

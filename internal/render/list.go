@@ -104,6 +104,44 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 	return true
 }
 
+// itemLinePitchFactor estimates a line pitch from an item's font size when
+// no in-item gap and no usable page pitch exist. The trusted em size is used
+// when known; llm gives a median pitch of about 1.31x the em size, while the
+// synthetic fixtures use 1.2 line-height multiples.
+const itemLinePitchFactor = 1.2
+
+// fontSizesMatch reports whether two font sizes describe the same text role.
+func fontSizesMatch(a, b float64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	return math.Abs(a-b) <= 0.15*math.Max(a, b)
+}
+
+// expectedItemPitch is the line pitch the list-exit guard compares a gap to:
+// the smallest line gap already accepted inside the item, else the page pitch
+// when the item's font size matches the page body size, else a fixed multiple
+// of the item's font size. It never uses the candidate gap.
+func expectedItemPitch(prev Paragraph, pagePitch, pageBodySize float64) float64 {
+	if prev.minListGap > 0 {
+		return prev.minListGap
+	}
+	itemSize := prev.tailEmSize
+	if itemSize <= 0 {
+		itemSize = prev.FontSize
+	}
+	if itemSize <= 0 {
+		itemSize = prev.tailFontSize
+	}
+	if itemSize <= 0 {
+		return 0
+	}
+	if pagePitch > 0 && fontSizesMatch(itemSize, pageBodySize) {
+		return pagePitch
+	}
+	return itemLinePitchFactor * itemSize
+}
+
 // indentedProseAfterList reports whether next opens an ordinary prose
 // paragraph after a list item instead of continuing the item.
 //
@@ -111,15 +149,15 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 // column's right edge (a wrapped line would not stop there). Then the item
 // ends either:
 //
-//   - when the gap to next is clearly larger than the page's normal line
-//     pitch (with slack larger than any descender difference), or
+//   - when the gap to next is clearly larger than the item's expected pitch
+//     (with slack larger than any descender difference), or
 //   - when the item is still one line (its text margin is unknown), the gap is
 //     normal, and next is an indented first line followed by a line returning
-//     to the column's left margin.
+//     to the local left margin.
 //
 // Otherwise the line stays in the item. A wrapped item with a normal gap is
 // never cut.
-func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, index int, pagePitch float64) bool {
+func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, index int, pagePitch, pageBodySize float64) bool {
 	if prev.ListItem == nil || !listContinues(prev, next) {
 		return false
 	}
@@ -146,19 +184,14 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 	if width <= 0 || prev.columnRight-tail.X1 <= math.Max(3*size, 0.15*width) {
 		return false
 	}
-	// A clearly larger gap is a paragraph break on its own; no following line
-	// is needed. The slack exceeds the largest descender-driven gap change
-	// measured on llm (3.04pt, about 0.36x FontSize).
-	if pagePitch > 0 && gap > pagePitch+math.Max(1.0, 0.5*size) {
+	if expected := expectedItemPitch(prev, pagePitch, pageBodySize); expected > 0 &&
+		gap > expected+math.Max(1.0, 0.5*size) {
 		return true
 	}
-	// With unknown TextX (a single-line item so far) a normal gap still ends
-	// the list when next is an indented first line and the following line
-	// returns to the column's left margin.
 	if prev.ListItem.TextX == 0 {
 		tol := math.Max(listXTolerance, 0.25*size)
 		if next.BBox.X0 > prev.columnLeft+tol &&
-			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, size) {
+			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, prev.ListItem.BulletX, size) {
 			return true
 		}
 	}
@@ -166,9 +199,10 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 }
 
 // linesReturnToColumnLeft looks for a following line of the same paragraph at
-// the page's left text margin, left of next's indented first line.
-func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, columnLeft, size float64) bool {
-	tol := math.Max(0.5, 0.25*size)
+// the local column's left margin or the item's bullet margin, left of next's
+// indented first line.
+func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, columnLeft, bulletX, size float64) bool {
+	tol := math.Max(listXTolerance, 0.25*size)
 	for k := start; k < len(blocks) && k < start+3; k++ {
 		nb := blocks[k]
 		if nb.Kind.IsFurniture() {
@@ -187,7 +221,7 @@ func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, colu
 			return false
 		}
 		x0 := nb.BBox.X0
-		if x0 <= columnLeft+tol && x0 < next.BBox.X0-tol {
+		if x0 < next.BBox.X0-tol && (x0 <= columnLeft+tol || x0 <= bulletX+tol) {
 			return true
 		}
 		if math.Abs(x0-next.BBox.X0) <= 0.5*size {
