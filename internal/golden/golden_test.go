@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 )
@@ -58,6 +60,11 @@ type Metrics struct {
 	IndexLinks        int    `json:"indexLinks"`
 	Subs              int    `json:"subs"`
 	PUA               int    `json:"pua"`
+	BoxLists          int    `json:"boxLists"`
+	BoxListItems      int    `json:"boxListItems"`
+	ListItems         int    `json:"listItems"`
+	NestedListItems   int    `json:"nestedListItems"`
+	MultiBulletParas  int    `json:"multiBulletParas"`
 	DurationMs        int64  `json:"durationMs"`
 
 	// leakedBodyLabels holds figure text that reached a body paragraph. It is
@@ -66,17 +73,18 @@ type Metrics struct {
 }
 
 // Baseline for llm.pdf (Manning, "Build a Large Language Model", 370 pages),
-// measured at cdefc20:
+// measured at e1ff790:
 //
 //	{"score":94,"tier":"T1","pages":370,"chapters":21,"pre":661,
 //	 "figures":169,"figcaptions":148,"figcaptionsFigure":148,"cover":true,
-//	 "epubBytes":12466476,"maxImageBytes":310811,"images":170,"h1":21,
+//	 "epubBytes":12466920,"maxImageBytes":310811,"images":170,"h1":21,
 //	 "h2":120,"h3":52,"h4plus":0,"notePara":0,"splitExamples":0,
 //	 "spaceBeforePunct":0,"x02":0,"annotationAsides":118,
 //	 "annotationEntries":279,"asides":93,"asidesNote":29,
 //	 "asidesExercise":25,"asidesSidebar":32,"asidesSummary":7,
 //	 "equations":10,"tocEntries":98,"indexEntries":536,"indexLinks":846,
-//	 "subs":47,"pua":0}
+//	 "subs":47,"pua":0,"boxLists":7,"boxListItems":34,"listItems":226,
+//	 "nestedListItems":5,"multiBulletParas":0}
 //
 // Thresholds lock in the structural counts and the milestone's gains (no
 // split examples, no leftover control hyphens, no figure labels as prose).
@@ -111,6 +119,16 @@ const (
 	goldenIndexEntries      = 536
 	goldenIndexLinks        = 846
 	goldenSubs              = 47
+	// Bulleted list counts are exact: the fixed book must not move in either
+	// direction. Fewer items mean bullets stayed as prose or were lost; more
+	// mean prose or a mid-line glyph became a spurious item. The seven boxed
+	// lists are expected to stay byte-identical, and no paragraph may still
+	// carry more than one bullet at a line start.
+	goldenBoxLists         = 7
+	goldenBoxListItems     = 34
+	goldenListItems        = 226
+	goldenNestedListItems  = 5
+	goldenMultiBulletParas = 0
 )
 
 // figureLabelParagraphs are labels drawn inside a diagram that must stay in
@@ -139,6 +157,8 @@ var paragraphPattern = regexp.MustCompile(`(?s)<p(?:\s[^>]*)?>(.*?)</p>`)
 var figcaptionPattern = regexp.MustCompile(`(?s)<figcaption(?:\s[^>]*)?>(.*?)</figcaption>`)
 var annotationAsidePattern = regexp.MustCompile(`(?s)<aside class="listing-annotations">(.*?)</aside>`)
 var indexEntryPattern = regexp.MustCompile(`(?s)<li class="index-depth-\d+">(.*?)</li>`)
+var asidePattern = regexp.MustCompile(`(?s)<aside(?:\s[^>]*)?>(.*?)</aside>`)
+var bulletListTokenPattern = regexp.MustCompile(`<(/?)([a-z0-9]+)\b([^>]*)>`)
 var tagPattern = regexp.MustCompile(`<[^>]*>`)
 
 func TestGoldenLLM(t *testing.T) {
@@ -241,6 +261,21 @@ func TestGoldenLLM(t *testing.T) {
 	}
 	if m.TOCEntries != goldenTOCEntries {
 		t.Errorf("tocEntries = %d, want %d", m.TOCEntries, goldenTOCEntries)
+	}
+	if m.BoxLists != goldenBoxLists {
+		t.Errorf("boxLists = %d, want %d", m.BoxLists, goldenBoxLists)
+	}
+	if m.BoxListItems != goldenBoxListItems {
+		t.Errorf("boxListItems = %d, want %d", m.BoxListItems, goldenBoxListItems)
+	}
+	if m.ListItems != goldenListItems {
+		t.Errorf("listItems = %d, want %d", m.ListItems, goldenListItems)
+	}
+	if m.NestedListItems != goldenNestedListItems {
+		t.Errorf("nestedListItems = %d, want %d", m.NestedListItems, goldenNestedListItems)
+	}
+	if m.MultiBulletParas != goldenMultiBulletParas {
+		t.Errorf("multiBulletParas = %d, want %d", m.MultiBulletParas, goldenMultiBulletParas)
 	}
 	checkFloor(t, "annotationAsides", m.AnnotationAsides, goldenAnnotationAsides)
 	checkFloor(t, "annotationEntries", m.AnnotationEntries, goldenAnnotationEntries)
@@ -354,6 +389,17 @@ func measure(epub []byte) (Metrics, error) {
 			m.IndexLinks += strings.Count(match[1], "<a ")
 		}
 		m.Subs += strings.Count(text, "<sub>")
+		items, nested := countBulletListItems(text)
+		m.ListItems += items
+		m.NestedListItems += nested
+		for _, match := range asidePattern.FindAllStringSubmatch(text, -1) {
+			if !strings.Contains(match[1], `<ul class="bullets">`) {
+				continue
+			}
+			m.BoxLists++
+			boxItems, boxNested := countBulletListItems(match[1])
+			m.BoxListItems += boxItems + boxNested
+		}
 		for _, match := range figcaptionPattern.FindAllStringSubmatch(text, -1) {
 			caption := plainText(match[1])
 			m.FigCaptions++
@@ -362,8 +408,12 @@ func measure(epub []byte) (Metrics, error) {
 			}
 		}
 		for _, match := range paragraphPattern.FindAllStringSubmatch(text, -1) {
-			if label := plainText(match[1]); figureLabelParagraphs[label] {
+			label := plainText(match[1])
+			if figureLabelParagraphs[label] {
 				m.leakedBodyLabels = append(m.leakedBodyLabels, label)
+			}
+			if countLineStartBullets(label) >= 2 {
+				m.MultiBulletParas++
 			}
 		}
 		m.H1 += strings.Count(text, "<h1")
@@ -428,4 +478,58 @@ func countSpacedPunctuation(text string) int {
 		}
 	}
 	return total
+}
+
+// itemBullets are the glyphs a producer sets as bulleted list markers, the
+// same set the renderer turns into list items.
+const itemBullets = "•●▪■◦"
+
+// countBulletListItems counts top-level and nested <li> elements inside
+// <ul class="bullets"> blocks. Printed contents and index lists are ignored.
+func countBulletListItems(text string) (items, nested int) {
+	bulletDepth := 0
+	for _, m := range bulletListTokenPattern.FindAllStringSubmatch(text, -1) {
+		closing, tag, attrs := m[1] == "/", m[2], m[3]
+		switch tag {
+		case "ul":
+			if closing {
+				if bulletDepth > 0 {
+					bulletDepth--
+				}
+			} else if strings.Contains(attrs, `class="bullets"`) {
+				bulletDepth++
+			}
+		case "li":
+			if closing || bulletDepth == 0 {
+				continue
+			}
+			if bulletDepth == 1 {
+				items++
+			} else {
+				nested++
+			}
+		}
+	}
+	return items, nested
+}
+
+// countLineStartBullets counts bullet glyphs that open the text or follow
+// whitespace. Paragraph text has merged visual lines with spaces, so a bullet
+// that started a line in the PDF sits after a space in a flattened paragraph.
+func countLineStartBullets(text string) int {
+	count := 0
+	for i, r := range text {
+		if !strings.ContainsRune(itemBullets, r) {
+			continue
+		}
+		if i == 0 {
+			count++
+			continue
+		}
+		prev, _ := utf8.DecodeLastRuneInString(text[:i])
+		if unicode.IsSpace(prev) {
+			count++
+		}
+	}
+	return count
 }

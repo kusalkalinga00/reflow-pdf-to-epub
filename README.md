@@ -63,6 +63,12 @@ What comes out:
 - **Code listings keep their margin notes**: notes beside a listing are attached to the one
   verbatim `<pre>` as `<aside class="listing-annotations"><ol><li>…` right after it instead of
   splitting the code into fragments.
+- **Bulleted lists as real lists**: bullet lines in body text and summary boxes become nested
+  `<ul class="bullets">` lists with one `<li>` per item instead of one paragraph of `•` separators;
+  a hyphen or en dash item nests one level under the open item.
+- **Boxed monospaced diagrams read box by box**: monospaced labels held in small drawn boxes become
+  one `<pre>` block per label in reading order — grid order for a grid, or along connector shafts
+  when the boxes form one chain — instead of interleaved source order.
 - **Display equations as images**: a formula drawn as dark curved vector paths becomes a cropped
   288 DPI PNG in `<figure class="equation">` with alt text; equations are images, not MathML.
 - **Inline maths in Unicode**: Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ and
@@ -133,6 +139,8 @@ What a book carries:
 | Printed contents | A contents page recognised by its outline entry or title becomes `<ol class="toc">` with `<li class="toc-depth-N">` entries, in-book links and `<span class="toc-page-number">` page labels |
 | Index | Pages from an outline `index` entry whose lines mostly end in page references or continue them become `<ul class="index">` with `<li class="index-depth-N">` entries and their page links |
 | Code annotations | Margin notes beside a listing become `<aside class="listing-annotations"><ol><li>…` right after the single `<pre>`, which keeps the code verbatim |
+| Lists | Bullet lines in body text and inside summary boxes become nested `<ul class="bullets">` lists; a hyphen or en dash item nests one level under the open item |
+| Boxed diagrams | Monospaced labels inside small drawn boxes become one `<pre>` block per label in grid reading order, or along connector shafts when the boxes form one chain |
 | Inline maths | Lowered runs become `<sub>`; Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ …) |
 | Headings | The trusted outline drives h1/h2/h3; unmatched edge running heads and back-cover display text are demoted so they stay out of heading structure |
 | Cover | The first page-sized figure near the front, or a page 1–3 vector page whose artwork covers at least 60% with little text, is declared as the cover image and removed from the chapters; cover words are dropped, not left in the reading flow |
@@ -155,7 +163,7 @@ flowchart LR
     I["ingest<br/>limits · password · signature"]
     X["extract<br/>PDFium chars · lines · rules · images"]
     N["normalize<br/>ligatures · Unicode · symbols"]
-    L["layout<br/>bands · columns · furniture · annotations"]
+    L["layout<br/>bands · columns · furniture · annotations · diagrams"]
     T["tables<br/>ruled regions · content splits"]
     R["render<br/>paragraphs · lists · asides · equations"]
     E["epub<br/>nav · NCX · OPF · archive"]
@@ -185,12 +193,14 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 | Ingest | `ingest` | Signature check, byte and page limits, encryption probe, metadata | Renamed archives and 10,000-page uploads reaching the parser |
 | Extract | `extract` | Chars with boxes, lines, drawn rules, images, lowered subscript runs, OCR for pages with no text | Trusting a text order that is really drawing order, or losing a subscript |
 | Normalize | `normalize` | Ligatures, Unicode forms, soft hyphens, control characters, Adobe Symbol private-use glyphs | "ﬁ" reaching the reader as a glyph that will not select, or a Symbol glyph arriving as tofu |
-| Layout | `layout` | Reading order, running headers, single-occurrence edge heads, and listing margin annotations | Two columns read as one interleaved column, or notes splitting one code listing |
+| Layout | `layout` | Reading order, running headers, single-occurrence edge heads, listing margin annotations, and boxed monospaced diagram labels | Two columns read as one interleaved column, notes splitting one code listing, or diagram labels read in source order |
+| Boxed diagrams | `layout` | Monospaced labels in small drawn boxes to one `<pre>` per label in grid order or along a connector chain | Diagram labels interleaved or read in the wrong order |
 | Tables | `tables` | Ruled regions to grids, content split when the rule is missing | A table flattened into a column of stray words |
 | Asides | `asides` | Pale boxes and inset `NOTE` runs to titled note, exercise, sidebar and summary asides | A sidebar title glued to its first paragraph |
 | Contents | `toc` | Printed contents pages to linked depth-tagged TOC entries and page labels | A contents page merged into long paragraphs |
 | Index | `index` | Back-of-book index pages to entries with depth and kept page links | An index flattened into running prose |
 | Equations | `equations` | Dark curved vector formulas to cropped 288 DPI PNGs with alt text | Display equations silently missing |
+| Lists | `render` | Bullet lines in body text and summary boxes to nested `<ul class="bullets">` lists; en dashes nest one level | Bullets flattened into one paragraph of `•` separators |
 | Render | `render` | Paragraphs (split at first-line indents, wrapped maths joined), chapters, outline headings, footnotes, asides, equations, inline sub/superscripts, section and page anchors | Structure lost between extraction and the EPUB |
 | Assemble | `epub` | Container, OPF, nav, NCX, accessibility metadata, archive | A book a reader opens to a blank page |
 | Judge | `score`, `validate` | Tiers, score, issues, EPUBCheck | A book that validates nowhere but ships anyway |
@@ -198,12 +208,14 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 Every stage is a library call with its own tests, which is why the corpus can convert a 300-page
 book inside a unit-test budget.
 
-The structure passes run before paragraph grouping: a pale box or inset `NOTE` becomes an
-aside; printed contents and index pages become lists; listing margin notes leave the reading flow
-and attach to their `<pre>`; a dark curved vector cluster between a lead-in and prose becomes an
-equation image; and Symbol private-use glyphs and lowered runs become Unicode and `<sub>`. After
-grouping, once enough outline entries match, the outline drives h1/h2/h3 while unmatched edge
-heads are demoted.
+The structure passes run before paragraph grouping: boxed monospaced diagram labels are regrouped
+by their drawn boxes and read in grid order or along a connector chain; a pale box or inset `NOTE`
+becomes an aside; printed contents and index pages become lists; listing margin notes leave the
+reading flow and attach to their `<pre>`; a dark curved vector cluster between a lead-in and prose
+becomes an equation image; and Symbol private-use glyphs and lowered runs become Unicode and
+`<sub>`. Paragraph grouping also turns bullet lines in body text and summary boxes into nested
+lists. After grouping, once enough outline entries match, the outline drives h1/h2/h3 while
+unmatched edge heads are demoted.
 
 ---
 
@@ -272,7 +284,10 @@ Accuracy is measured two ways, and the difference matters.
 should produce — one and two columns, headings, running heads, a spaced heading, a hyphenated
 break, a code listing, vector figures, flipped image tiles, a vector cover, listing margin
 annotations, an inset note, inline maths, a printed contents page, an index page, a display
-equation and a scan. Seventeen generated PDFs must pass under `make check`.
+equation, a boxed bullet list with wrapped items, a nested body list with prose after it, a tall
+boxed diagram grid read in columns, a boxed diagram read along a connector chain, a panel listing
+that must stay code, prose with dashes and mid-line bullet glyphs, and a scan. Twenty-three
+generated PDFs must pass under `make check`.
 
 **Real books** (local, because real PDFs cannot be committed): drop a PDF into `corpus/private/`
 and, for truth, a `.txt` transcribed from the visible page. An optional `.expect.json` states what
@@ -542,7 +557,7 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 24,400 lines of Go and 28,900 lines of tests in 23 packages; 710 test functions, run with
+About 26,300 lines of Go and 31,800 lines of tests in 23 packages; 794 test functions, run with
 `-race` in CI.
 
 ---
@@ -619,8 +634,20 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
   formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
   exist only in a scan or bitmap are not recovered as text.
-- **Bullets inside a summary box stay in one paragraph.** A "This chapter covers" box keeps its
-  bullets as one paragraph with `•` separators rather than separate list items.
+- **A bullet separated from its text by an icon stays on its own.** List items start only when a
+  line opens with a bullet glyph followed directly by its text; when an icon sits between the
+  bullet and the words, the bullet stays as its own paragraph rather than becoming a list item
+  with the text.
+- **An arrow chain is read from its first box on the page whatever way the arrows point.** Connectors
+  between boxed monospaced labels are followed only when they form one simple chain over every box,
+  and the chain starts from the endpoint that comes first in grid order; arrowhead direction is not
+  read, and diagonal connectors are not followed. Labels are regrouped only when they sit in small
+  drawn boxes on a page without running prose; unboxed or staggered monospaced diagrams still keep
+  the order their text appears in the PDF.
+- **An indented paragraph right after a wrapped list item with no extra space stays in the item.**
+  The list-exit rule needs either a clear vertical gap or a one-line item followed by lines
+  returning to the column margin; a wrapped item followed at normal leading by an indented
+  paragraph is read as part of that item.
 - **Footnote detection is geometric and needs a reference.** A note is a short, small-type
   paragraph in the bottom third of a page that starts with a bare marker (a number, `*`, `†`, `‡`,
   `§`) and closes a sentence, and the page's text must cite that marker (a raised marker or `[3]`).
@@ -635,9 +662,6 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   in the image and its `alt` text, capped at 250 runes, not in the reading flow. Only `Figure N`
   captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
   artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
-- **Monospaced diagrams follow source order.** A diagram whose labels are set in a monospaced
-  face and not detected as a figure becomes a code block; when its labels are staggered, they
-  keep the order their text appears in the PDF, which may not match the drawing's columns.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
   so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
   OCR can read still reflow as T2.
