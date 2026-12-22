@@ -202,3 +202,37 @@ func TestFootnoteKeepsInkBodySize(t *testing.T) {
 		t.Errorf("note became a footnote using the em body size:\n%s", book.Chapters[0].Body)
 	}
 }
+
+func TestParseMarker(t *testing.T) {
+	tests := []struct {
+		text, want string
+		ok         bool
+	}{
+		{text: "12"},
+		{text: "123"},
+		{text: "\u2020\u2020"},
+		{text: "1990 was the year."},
+		{text: "12 Described later on.", want: "12", ok: true},
+		{text: "\u2020 Described later on.", want: "\u2020", ok: true},
+	}
+	for _, tc := range tests {
+		if got, ok := parseMarker(tc.text); got != tc.want || ok != tc.ok {
+			t.Errorf("parseMarker(%q) = %q, %v, want %q, %v", tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestTwoDigitRaisedReferenceDoesNotPanic(t *testing.T) {
+	doc := footnoteDoc("12 Ollivander's shop, Diagon Alley, is described later on.", 8, "12")
+	doc.Blocks[1].Spans = []idm.Span{
+		{Text: "12", Super: true},
+		{Text: " Ollivander's shop, Diagon Alley, is described later on."},
+	}
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if body := book.Chapters[0].Body; !strings.Contains(body, `<sup>12</sup> Ollivander`) {
+		t.Errorf("note 12 is not a footnote:\n%s", body)
+	}
+}
