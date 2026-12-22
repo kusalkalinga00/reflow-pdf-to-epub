@@ -54,6 +54,24 @@ func GroupCode(doc idm.Document) idm.Document {
 			continue
 		}
 
+		// A diagram's labels may be split across layout columns, so consider
+		// the whole contiguous same-page mono span before column grouping.
+		spanEnd := pos + 1
+		for spanEnd < len(kept) {
+			next := kept[spanEnd]
+			if !isCodeLine(blocks[next]) || blocks[next].Page != blocks[idx].Page {
+				break
+			}
+			spanEnd++
+		}
+		if spanEnd > pos+1 {
+			if diagram, ok := groupDiagramLabels(doc, blocks, kept[pos:spanEnd], plan); ok {
+				out = append(out, diagram...)
+				pos = spanEnd
+				continue
+			}
+		}
+
 		start := pos
 		pos++
 		for pos < len(kept) {
