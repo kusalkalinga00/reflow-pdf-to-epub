@@ -346,6 +346,355 @@ func TestGroupCodeDiagramRejectsRuledMonoTable(t *testing.T) {
 	}
 }
 
+// diagramConnector builds a thin, uncurved drawn path used as a connector
+// shaft between two label boxes.
+func diagramConnector(pageNo int, x0, y0, x1, y1 float64) idm.Graphic {
+	return idm.Graphic{
+		Page:     pageNo,
+		Kind:     idm.GraphicPath,
+		BBox:     idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
+		Segments: 2,
+		Filled:   true,
+	}
+}
+
+func TestGroupCodeDiagramChainSerpentineGrid(t *testing.T) {
+	// Six boxes in two rows of three. Connectors run along the top row to
+	// the right, down the right end, then back left along the bottom row, so
+	// the chain reads the bottom row right to left.
+	blocks := []idm.Block{
+		diagramMonoLine("Top left", 1, 85, 625, 145, 635),
+		diagramMonoLine("Top middle", 1, 255, 625, 315, 635),
+		diagramMonoLine("Top right", 1, 425, 625, 485, 635),
+		diagramMonoLine("Bottom left", 1, 75, 425, 155, 435),
+		diagramMonoLine("Bottom middle", 1, 245, 425, 325, 435),
+		diagramMonoLine("Bottom right", 1, 420, 425, 500, 435),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 230, 600, 340, 660),
+		diagramBox(1, 400, 600, 510, 660),
+		diagramBox(1, 60, 400, 170, 460),
+		diagramBox(1, 230, 400, 340, 460),
+		diagramBox(1, 400, 400, 510, 460),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 170, 629.5, 230, 630.5),
+		diagramConnector(1, 340, 629.5, 400, 630.5),
+		diagramConnector(1, 454.5, 460, 455.5, 600),
+		diagramConnector(1, 340, 429.5, 400, 430.5),
+		diagramConnector(1, 170, 429.5, 230, 430.5),
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top left", "Top middle", "Top right", "Bottom right", "Bottom middle", "Bottom left"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want chain order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainFourPlusTwo(t *testing.T) {
+	// Four boxes on the top row and two under the right end, linked along the
+	// top row, down the right end, then left along the bottom pair. Row-major
+	// grid order would read the bottom pair left to right; the chain reads it
+	// right to left.
+	blocks := []idm.Block{
+		diagramMonoLine("Top one", 1, 60, 625, 120, 635),
+		diagramMonoLine("Top two", 1, 200, 625, 260, 635),
+		diagramMonoLine("Top three", 1, 340, 625, 400, 635),
+		diagramMonoLine("Top four", 1, 480, 625, 540, 635),
+		diagramMonoLine("Bottom one", 1, 340, 425, 400, 435),
+		diagramMonoLine("Bottom two", 1, 480, 425, 540, 435),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 40, 600, 140, 660),
+		diagramBox(1, 180, 600, 280, 660),
+		diagramBox(1, 320, 600, 420, 660),
+		diagramBox(1, 460, 600, 560, 660),
+		diagramBox(1, 320, 400, 420, 460),
+		diagramBox(1, 460, 400, 560, 460),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 140, 629.5, 180, 630.5),
+		diagramConnector(1, 280, 629.5, 320, 630.5),
+		diagramConnector(1, 420, 629.5, 460, 630.5),
+		diagramConnector(1, 509.5, 460, 510.5, 600),
+		diagramConnector(1, 420, 429.5, 460, 430.5),
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top one", "Top two", "Top three", "Top four", "Bottom two", "Bottom one"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want chain order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainSingleRow(t *testing.T) {
+	// Three boxes in one row joined left to right. The chain starts from the
+	// earlier grid endpoint and keeps the grid order; a small arrowhead-like
+	// path near the gap is neither a shaft nor a label box.
+	blocks := []idm.Block{
+		diagramMonoLine("Left", 1, 90, 525, 130, 535),
+		diagramMonoLine("Middle", 1, 250, 525, 310, 535),
+		diagramMonoLine("Right", 1, 420, 525, 480, 535),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 500, 170, 560),
+		diagramBox(1, 230, 500, 340, 560),
+		diagramBox(1, 400, 500, 510, 560),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 170, 529.5, 230, 530.5),
+		diagramConnector(1, 340, 529.5, 400, 530.5),
+		idm.Graphic{
+			Page: 1, Kind: idm.GraphicPath,
+			BBox:     idm.Rect{X0: 212, Y0: 527, X1: 218.5, Y1: 531.5},
+			Segments: 4, Filled: true, Stroked: true,
+		},
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Left", "Middle", "Right"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainRejectsBranch(t *testing.T) {
+	// A plus-shaped set of links meets in the centre box: connected and
+	// covering every box, but branched rather than a chain, so the grid order
+	// stays.
+	blocks := []idm.Block{
+		diagramMonoLine("Top", 1, 280, 700, 320, 710),
+		diagramMonoLine("Left", 1, 120, 525, 160, 535),
+		diagramMonoLine("Center", 1, 280, 525, 320, 535),
+		diagramMonoLine("Right", 1, 440, 525, 480, 535),
+		diagramMonoLine("Bottom", 1, 280, 345, 320, 355),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 240, 680, 350, 730),
+		diagramBox(1, 80, 500, 190, 560),
+		diagramBox(1, 240, 500, 350, 560),
+		diagramBox(1, 400, 500, 510, 560),
+		diagramBox(1, 240, 320, 350, 380),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 294.5, 560, 295.5, 680),
+		diagramConnector(1, 294.5, 380, 295.5, 500),
+		diagramConnector(1, 190, 529.5, 240, 530.5),
+		diagramConnector(1, 350, 529.5, 400, 530.5),
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top", "Left", "Center", "Right", "Bottom"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want grid order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainRejectsCycle(t *testing.T) {
+	// Four boxes joined in a closed loop: no endpoints, so the connectors do
+	// not form a chain and grid order stays.
+	blocks := []idm.Block{
+		diagramMonoLine("Top left", 1, 85, 625, 145, 635),
+		diagramMonoLine("Top right", 1, 285, 625, 345, 635),
+		diagramMonoLine("Bottom left", 1, 75, 445, 155, 455),
+		diagramMonoLine("Bottom right", 1, 280, 445, 360, 455),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 260, 600, 370, 660),
+		diagramBox(1, 60, 420, 170, 480),
+		diagramBox(1, 260, 420, 370, 480),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 170, 629.5, 260, 630.5),
+		diagramConnector(1, 314.5, 480, 315.5, 600),
+		diagramConnector(1, 170, 449.5, 260, 450.5),
+		diagramConnector(1, 114.5, 480, 115.5, 600),
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top left", "Top right", "Bottom left", "Bottom right"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want grid order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainRejectsDanglingConnector(t *testing.T) {
+	// The top and right links chain three boxes; a third shaft heads left
+	// toward the bottom-left box but stops 10 pt short in empty space. It is
+	// not a link, so the chain is incomplete and the grid order stays.
+	blocks := []idm.Block{
+		diagramMonoLine("Top left", 1, 85, 625, 145, 635),
+		diagramMonoLine("Top right", 1, 285, 625, 345, 635),
+		diagramMonoLine("Bottom left", 1, 75, 445, 155, 455),
+		diagramMonoLine("Bottom right", 1, 280, 445, 360, 455),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 260, 600, 370, 660),
+		diagramBox(1, 60, 420, 170, 480),
+		diagramBox(1, 260, 420, 370, 480),
+	}
+	boxes = append(boxes,
+		diagramConnector(1, 170, 629.5, 260, 630.5),
+		diagramConnector(1, 314.5, 480, 315.5, 600),
+		diagramConnector(1, 180, 449.5, 260, 450.5),
+	)
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top left", "Top right", "Bottom left", "Bottom right"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want grid order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainKeepsGridWithoutConnectors(t *testing.T) {
+	// Two by two boxes with no connector shafts (only a decorative curved
+	// stroke and a small arrowhead): the grid order is unchanged.
+	blocks := []idm.Block{
+		diagramMonoLine("Top left", 1, 85, 625, 145, 635),
+		diagramMonoLine("Top right", 1, 285, 625, 345, 635),
+		diagramMonoLine("Bottom left", 1, 75, 445, 155, 455),
+		diagramMonoLine("Bottom right", 1, 280, 445, 360, 455),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 260, 600, 370, 660),
+		diagramBox(1, 60, 420, 170, 480),
+		diagramBox(1, 260, 420, 370, 480),
+		{
+			Page: 1, Kind: idm.GraphicPath,
+			BBox:     idm.Rect{X0: 180, Y0: 500, X1: 250, Y1: 580},
+			Segments: 4, Stroked: true, Curved: true,
+		},
+		{
+			Page: 1, Kind: idm.GraphicPath,
+			BBox:     idm.Rect{X0: 196, Y0: 620, X1: 204, Y1: 628},
+			Segments: 3, Filled: true,
+		},
+	}
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top left", "Top right", "Bottom left", "Bottom right"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want grid order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainIgnoresManyThinPaths(t *testing.T) {
+	// Two real links leave the bottom-left box unconnected. One far-away thin
+	// path happens to point between the bottom boxes but sits hundreds of
+	// points below them, inside a crowd of unrelated thin marks; reaching
+	// distance keeps it from linking, so the grid order stays and scanning
+	// thousands of paths stays linear in their count.
+	blocks := []idm.Block{
+		diagramMonoLine("Top left", 1, 85, 625, 145, 635),
+		diagramMonoLine("Top right", 1, 285, 625, 345, 635),
+		diagramMonoLine("Bottom left", 1, 75, 445, 155, 455),
+		diagramMonoLine("Bottom right", 1, 280, 445, 360, 455),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 260, 600, 370, 660),
+		diagramBox(1, 60, 420, 170, 480),
+		diagramBox(1, 260, 420, 370, 480),
+		diagramConnector(1, 170, 629.5, 260, 630.5),
+		diagramConnector(1, 314.5, 480, 315.5, 600),
+		diagramConnector(1, 150, 49.5, 280, 50.5),
+	}
+	const unrelated = 2000
+	for i := 0; i < unrelated; i++ {
+		x := 70 + float64(i*7%80)
+		y := 700 + float64(i*13%110)
+		if i%2 == 0 {
+			boxes = append(boxes, diagramConnector(1, x, y, x+18, y+0.5))
+		} else {
+			boxes = append(boxes, diagramConnector(1, x, y, x+0.5, y+14))
+		}
+	}
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	got := diagramCodeTexts(out)
+	want := []string{"Top left", "Top right", "Bottom left", "Bottom right"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want grid order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramRejectsCodePanels(t *testing.T) {
+	// Two filled code panels whose indented lines neither centre in the panel
+	// nor share a left edge. Treating the panels as diagram labels would trim
+	// the indentation, so the span stays on the ordinary listing path.
+	blocks := []idm.Block{
+		monoLine("def a():", 1, 72, 620, 6),
+		monoLine("return 1", 1, 96, 600, 6),
+		monoLine("def b():", 1, 72, 460, 6),
+		monoLine("return 2", 1, 96, 440, 6),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 50, 580, 350, 640),
+		diagramBox(1, 50, 420, 350, 480),
+	}
+	out := GroupCode(diagramDoc(1, blocks, boxes))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	got := diagramCodeTexts(out)
+	want := []string{"def a():\n    return 1", "def b():\n    return 2"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramLabelBlockFields(t *testing.T) {
+	// A multi-line left-aligned label and a single-line label: the emitted
+	// block carries the union bbox, minimum confidence, median sizes/advance
+	// and the first (top) line's column.
+	top := diagramMonoLine("top", 1, 100, 200, 130, 210)
+	top.Column, top.FontSize, top.EmSize, top.Advance, top.Confidence = 1, 9, 10, 6, 0.9
+	bottom := diagramMonoLine("bottom", 1, 100, 180, 150, 190)
+	bottom.Column, bottom.FontSize, bottom.EmSize, bottom.Advance, bottom.Confidence = 1, 11, 12, 7, 0.5
+	other := diagramMonoLine("other", 1, 260, 180, 290, 190)
+	other.Column, other.FontSize, other.EmSize, other.Advance, other.Confidence = 0, 8, 8, 5, 0.8
+	boxes := []idm.Graphic{
+		diagramBox(1, 90, 170, 160, 220),
+		diagramBox(1, 250, 170, 300, 200),
+	}
+	out := GroupCode(diagramDoc(1, []idm.Block{top, bottom, other}, boxes))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	code := annCodeBlocks(out.Blocks)
+	if len(code) != 2 {
+		t.Fatalf("got %d code blocks (%q), want 2", len(code), diagramCodeTexts(out))
+	}
+	label := code[0]
+	if label.Text != "top\nbottom" {
+		t.Errorf("Text = %q, want %q", label.Text, "top\nbottom")
+	}
+	if label.Page != 1 || label.Column != 1 {
+		t.Errorf("page/column = %d/%d, want 1/1", label.Page, label.Column)
+	}
+	if want := (idm.Rect{X0: 100, Y0: 180, X1: 150, Y1: 210}); label.BBox != want {
+		t.Errorf("BBox = %+v, want %+v", label.BBox, want)
+	}
+	if label.Confidence != 0.5 {
+		t.Errorf("Confidence = %v, want 0.5", label.Confidence)
+	}
+	if label.FontSize != 10 || label.EmSize != 11 || label.Advance != 6.5 {
+		t.Errorf("FontSize/EmSize/Advance = %v/%v/%v, want 10/11/6.5", label.FontSize, label.EmSize, label.Advance)
+	}
+	if !label.Mono || label.Kind != idm.KindCode {
+		t.Errorf("kind/mono = %q/%v, want code/true", label.Kind, label.Mono)
+	}
+	second := code[1]
+	if second.Text != "other" || second.Column != 0 || second.Confidence != 0.8 ||
+		second.FontSize != 8 || second.EmSize != 8 || second.Advance != 5 {
+		t.Errorf("second block = %+v, want single line with its own fields", second)
+	}
+}
+
 func TestGroupCodeDiagramUnboxedLabelsStayOnListingPath(t *testing.T) {
 	// Labels with no drawn boxes at all keep today's source order (the
 	// existing stagger case, restated here with the box guard in mind).
