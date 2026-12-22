@@ -760,9 +760,9 @@ func TestGroupParagraphsIndentedProseAfterListStaysOwnParagraph(t *testing.T) {
 	lines := []idm.Block{
 		bodyLine("• Invented item that wraps", 1, 600, 72, 300, 10),
 		bodyLine("onto a second line.", 1, 588, 84, 200, 10),
-		bodyLine("A new invented prose paragraph starts", 1, 574, 84, 300, 10),
-		bodyLine("at the column left margin and", 1, 562, 72, 300, 10),
-		bodyLine("keeps its own lines together.", 1, 550, 72, 300, 10),
+		bodyLine("A new invented prose paragraph starts", 1, 568, 84, 300, 10),
+		bodyLine("at the column left margin and", 1, 556, 72, 300, 10),
+		bodyLine("keeps its own lines together.", 1, 544, 72, 300, 10),
 	}
 	paras := GroupParagraphs(lines)
 	if len(paras) != 2 {
@@ -905,5 +905,209 @@ func TestGroupParagraphsBodyListAcrossPageBreakAndContinuationPageRule(t *testin
 	}
 	if got := ParagraphText(continued); !strings.Contains(got, "starts on page one and") || !strings.Contains(got, "continues on page two.") {
 		t.Errorf("across-page continuation lost text: %q", got)
+	}
+}
+
+func TestGroupParagraphsDescenderGapDoesNotCutItem(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item opens and", 1, 560, 72, 300, 10),
+		bodyLine("Ends here.", 1, 548, 84, 150, 10),
+		bodyLine("a third invented item line with descenders", 1, 534, 84, 300, 10),
+		bodyLine("Next invented paragraph line one.", 1, 524, 72, 300, 10),
+		bodyLine("Next invented paragraph line two.", 1, 512, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	wantItem := "• Invented item opens and Ends here. a third invented item line with descenders"
+	if paras[0].ListItem == nil || paras[0].Text != wantItem {
+		t.Errorf("item = %+v, want %q", paras[0], wantItem)
+	}
+	if paras[1].ListItem != nil || paras[1].Text != "Next invented paragraph line one. Next invented paragraph line two." {
+		t.Errorf("paragraph = %+v", paras[1])
+	}
+}
+
+func TestGroupParagraphsSingleLineItemDoesNotSwallowIndentedProse(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Short single-line invented item.", 1, 560, 72, 180, 10),
+		bodyLine("Invented prose paragraph first line", 1, 548, 84, 300, 10),
+		bodyLine("and its second line at the margin.", 1, 536, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Short single-line invented item." {
+		t.Errorf("item = %+v, want single-line item", paras[0])
+	}
+	if paras[1].ListItem != nil || paras[1].Text != "Invented prose paragraph first line and its second line at the margin." {
+		t.Errorf("prose paragraph = %+v", paras[1])
+	}
+}
+
+func TestGroupParagraphsOneLineIndentedParagraphAfterList(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("A separate invented lead-in above the list.", 1, 632, 72, 300, 10),
+		bodyLine("• Invented item that wraps", 1, 620, 72, 300, 10),
+		bodyLine("and closes here.", 1, 608, 84, 180, 10),
+		bodyLine("A one-line invented paragraph after the list.", 1, 588, 84, 300, 10),
+	})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want lead-in + item + one-line paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[1].ListItem == nil || paras[1].Text != "• Invented item that wraps and closes here." {
+		t.Errorf("item = %+v", paras[1])
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "A one-line invented paragraph after the list." {
+		t.Errorf("one-line paragraph = %+v", paras[2])
+	}
+}
+
+func TestGroupParagraphsSentenceCloseRequiredForListExit(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item continues mid-sentence and", 1, 600, 72, 200, 10),
+		bodyLine("wraps with a larger invented gap.", 1, 580, 84, 300, 10),
+		bodyLine("A normal invented line below one.", 1, 568, 72, 300, 10),
+		bodyLine("A normal invented line below two.", 1, 556, 72, 300, 10),
+		bodyLine("A normal invented line below three.", 1, 544, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item continues mid-sentence and wraps with a larger invented gap." {
+		t.Errorf("item was cut mid-sentence: %+v", paras[0])
+	}
+}
+
+func TestGroupParagraphsShortRightEdgeRequiredForListExit(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item that fills the full column width.", 1, 600, 72, 300, 10),
+		bodyLine("wraps to a second line with a larger gap.", 1, 580, 84, 300, 10),
+		bodyLine("A normal invented line below one.", 1, 568, 72, 300, 10),
+		bodyLine("A normal invented line below two.", 1, 556, 72, 300, 10),
+		bodyLine("A normal invented line below three.", 1, 544, 72, 300, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + paragraph: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item that fills the full column width. wraps to a second line with a larger gap." {
+		t.Errorf("full-width item line was cut: %+v", paras[0])
+	}
+}
+
+func TestListXHTMLNestedItemUsesBaseOffsetForNoteReference(t *testing.T) {
+	items := []Paragraph{
+		{
+			Kind: idm.KindParagraph, Text: "• Parent invented item.", Page: 1,
+			Box:      idm.Rect{X0: 72, Y0: 500, X1: 300, Y1: 510},
+			FontSize: 10, ListItem: &ListItem{Depth: 0, BulletX: 72},
+		},
+		{
+			Kind: idm.KindParagraph, Text: "– Nested invented item notes 1.", Page: 1,
+			Spans: []idm.Span{
+				{Text: "– Nested invented item notes "},
+				{Text: "1", Super: true},
+				{Text: "."},
+			},
+			Box:      idm.Rect{X0: 84, Y0: 488, X1: 300, Y1: 498},
+			FontSize: 10, ListItem: &ListItem{Depth: 1, BulletX: 84},
+		},
+	}
+	refs := map[int]*noteref{
+		11: {marker: "1", noteID: "fn-1", refID: "ref-fn-1"},
+	}
+	got := listXHTML(items, refs, 10, func(href string) (string, bool) { return href, true })
+	want := "<ul class=\"bullets\">\n" +
+		"<li>Parent invented item.<ul class=\"bullets\"><li>Nested invented item notes " +
+		"<a class=\"noteref\" epub:type=\"noteref\" role=\"doc-noteref\" id=\"ref-fn-1\" href=\"#fn-1\"><sup>1</sup></a>.</li></ul></li>\n" +
+		"</ul>\n"
+	if got != want {
+		t.Errorf("nested item note reference =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestChapterListRunStartingAtNestedItemAfterAnchor(t *testing.T) {
+	parent := Paragraph{
+		Kind: idm.KindParagraph, Text: "• Parent invented item.", Page: 1,
+		Box:      idm.Rect{X0: 72, Y0: 500, X1: 300, Y1: 510},
+		FontSize: 10, ListItem: &ListItem{Depth: 0, BulletX: 72},
+	}
+	childOnPage2 := parent
+	childOnPage2.Text = "– Nested invented item on page two."
+	childOnPage2.Page = 2
+	childOnPage2.Box = idm.Rect{X0: 84, Y0: 700, X1: 300, Y1: 710}
+	childOnPage2.ListItem = &ListItem{Depth: 1, BulletX: 84}
+
+	body, pages := structureRenderChapter([]Paragraph{parent, childOnPage2})
+	if len(pages) != 2 || pages[0] != 1 || pages[1] != 2 {
+		t.Fatalf("pages = %v, want [1 2]", pages)
+	}
+	if strings.Count(body, "<ul class=\"bullets\">") != 2 || strings.Count(body, "</ul>") != 2 {
+		t.Fatalf("run starting at Depth 1 rendered a stray nested list:\n%s", body)
+	}
+	if !strings.Contains(body, "</ul>\n<span id=\"page-2\"") ||
+		!strings.Contains(body, "<ul class=\"bullets\">\n<li>Nested invented item on page two.</li>\n</ul>") {
+		t.Errorf("Depth 1 run after page anchor is malformed:\n%s", body)
+	}
+
+	childAfterSection := childOnPage2
+	childAfterSection.Page = 1
+	childAfterSection.Box = idm.Rect{X0: 84, Y0: 488, X1: 300, Y1: 498}
+	sections := []section{{
+		title: "Invented section", anchor: "sec-01", level: 2,
+		startPage: 1, startY: 497,
+	}}
+	body, _ = structureRenderChapterSections([]Paragraph{parent, childAfterSection}, sections)
+	if strings.Count(body, "<ul class=\"bullets\">") != 2 || strings.Count(body, "</ul>") != 2 {
+		t.Fatalf("run starting at Depth 1 after a section anchor rendered a stray nested list:\n%s", body)
+	}
+	if !strings.Contains(body, "</ul>\n<span id=\"sec-01\"></span>\n<ul class=\"bullets\">\n<li>Nested invented item on page two.</li>\n</ul>") {
+		t.Errorf("Depth 1 run after section anchor is malformed:\n%s", body)
+	}
+}
+
+func TestGroupParagraphsParentContinuationAfterNestedItem(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Parent invented item.", 1, 600, 72, 300, 10),
+		bodyLine("– Nested invented item.", 1, 588, 84, 300, 10),
+		bodyLine("Parent invented continuation line.", 1, 576, 84, 300, 10),
+	})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want parent + nested + continuation: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].ListItem.Depth != 0 || paras[0].Text != "• Parent invented item." {
+		t.Errorf("parent = %+v", paras[0])
+	}
+	if paras[1].ListItem == nil || paras[1].ListItem.Depth != 1 || paras[1].Text != "– Nested invented item." {
+		t.Errorf("nested = %+v", paras[1])
+	}
+	if paras[2].ListItem != nil || paras[2].Text != "Parent invented continuation line." {
+		t.Errorf("continuation = %+v, want own paragraph after the list", paras[2])
+	}
+	got := ParagraphText(paras)
+	want := "• Parent invented item. – Nested invented item. Parent invented continuation line."
+	if got != want {
+		t.Errorf("text = %q, want %q (no loss, order kept)", got, want)
+	}
+	body, _ := structureRenderChapter(paras)
+	wantBody := "<ul class=\"bullets\">\n" +
+		"<li>Parent invented item.<ul class=\"bullets\"><li>Nested invented item.</li></ul></li>\n" +
+		"</ul>\n<p>Parent invented continuation line.</p>\n"
+	if !strings.Contains(body, wantBody) {
+		t.Errorf("parent continuation markup =\n%s\nwant:\n%s", body, wantBody)
+	}
+}
+
+func TestGroupParagraphsSingleLineItemWithNormalWrapStaysItem(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented single-line item ends its sentence here.", 1, 560, 72, 180, 10),
+		bodyLine("Its normal wrapped line continues the same item.", 1, 548, 84, 300, 10),
+	})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want one wrapped item: %v", len(paras), texts(paras))
+	}
+	want := "• Invented single-line item ends its sentence here. Its normal wrapped line continues the same item."
+	if paras[0].ListItem == nil || paras[0].Text != want {
+		t.Errorf("wrapped single-line item = %+v, want %q", paras[0], want)
 	}
 }

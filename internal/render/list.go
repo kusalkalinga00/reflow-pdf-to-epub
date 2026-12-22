@@ -105,31 +105,38 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 }
 
 // indentedProseAfterList reports whether next opens an ordinary prose
-// paragraph after a wrapped list item rather than continuing the item. The
-// text margin alone cannot tell the two apart when a paragraph's first-line
-// indent lands on the item's text margin, so the page's own evidence decides:
+// paragraph after a list item instead of continuing the item.
 //
-//   - the vertical gap to next is larger than the item's own line pitch;
-//   - the item's last line closes a sentence well short of the column's right
-//     edge (a wrapped line would run out to the margin or break mid-sentence);
-//   - the lines after next return to the column's left margin.
+// The item's last line must first close a sentence and stop well short of the
+// column's right edge (a wrapped line would not stop there). Then the item
+// ends either:
 //
-// All three must hold. Any one alone is ordinary ragged typography: a short
-// line, an uneven leading, or a hanging indent.
-func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, index int) bool {
-	if prev.ListItem == nil || prev.ListItem.TextX <= 0 || prev.listPitch <= 0 {
-		return false
-	}
-	size := next.FontSize
-	if size <= 0 {
-		size = prev.FontSize
-	}
-	if size <= 0 || math.Abs(next.BBox.X0-prev.ListItem.TextX) > 0.5*size {
+//   - when the gap to next is clearly larger than the page's normal line
+//     pitch (with slack larger than any descender difference), or
+//   - when the item is still one line (its text margin is unknown), the gap is
+//     normal, and next is an indented first line followed by a line returning
+//     to the column's left margin.
+//
+// Otherwise the line stays in the item. A wrapped item with a normal gap is
+// never cut.
+func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, index int, pagePitch float64) bool {
+	if prev.ListItem == nil || !listContinues(prev, next) {
 		return false
 	}
 	tail := paragraphTail(prev)
+	size := next.FontSize
+	if prev.tailFontSize > size {
+		size = prev.tailFontSize
+	}
+	if size <= 0 {
+		size = prev.FontSize
+	}
+	if size <= 0 {
+		return false
+	}
 	gap := tail.Y0 - next.BBox.Y0
-	if gap <= prev.listPitch+math.Max(0.5, 0.1*size) {
+	if gap <= 0.5*size {
+		// Same-baseline fragments are part of the line, not a new paragraph.
 		return false
 	}
 	if !endsClosedParagraph(prev.tailText) {
@@ -139,7 +146,23 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 	if width <= 0 || prev.columnRight-tail.X1 <= math.Max(3*size, 0.15*width) {
 		return false
 	}
-	return linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, size)
+	// A clearly larger gap is a paragraph break on its own; no following line
+	// is needed. The slack exceeds the largest descender-driven gap change
+	// measured on llm (3.04pt, about 0.36x FontSize).
+	if pagePitch > 0 && gap > pagePitch+math.Max(1.0, 0.5*size) {
+		return true
+	}
+	// With unknown TextX (a single-line item so far) a normal gap still ends
+	// the list when next is an indented first line and the following line
+	// returns to the column's left margin.
+	if prev.ListItem.TextX == 0 {
+		tol := math.Max(listXTolerance, 0.25*size)
+		if next.BBox.X0 > prev.columnLeft+tol &&
+			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, size) {
+			return true
+		}
+	}
+	return false
 }
 
 // linesReturnToColumnLeft looks for a following line of the same paragraph at

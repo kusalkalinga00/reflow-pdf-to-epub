@@ -75,9 +75,6 @@ type Paragraph struct {
 	// ascenderlessTail marks a last merge that used the ascenderless prose
 	// fallback; the next stacked-line merge keeps its original size guard.
 	ascenderlessTail bool
-	// listPitch is the vertical gap between the last two source lines of a
-	// list item. The list-exit guard compares the next gap with it.
-	listPitch float64
 	// columnLeft and columnRight are the page's text column bounds. The
 	// list-exit guard uses them to tell a wrapped item continuation from an
 	// ordinary indented paragraph after the list.
@@ -144,6 +141,7 @@ func GroupParagraphs(blocks []idm.Block) []Paragraph {
 // joins lines with normalize.JoinLines.
 func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragraph {
 	pitch := pagePitch(blocks)
+	guardPitch := guardPitches(blocks, pitch)
 	columns := pageColumns(blocks)
 	var out []Paragraph
 	var open *openList
@@ -264,7 +262,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 
 		if n := len(out); n > 0 {
 			prev := out[n-1]
-			swallowedProse := prev.ListItem != nil && indentedProseAfterList(prev, b, blocks, bi)
+			swallowedProse := prev.ListItem != nil && indentedProseAfterList(prev, b, blocks, bi, guardPitch[b.Page])
 			dashProse := prev.ListItem != nil && startsNestedMarker(b.Text)
 			if !swallowedProse && !dashProse && shouldMerge(prev, b, pitch[b.Page]) {
 				out[n-1] = merge(prev, b, ev)
@@ -368,6 +366,41 @@ func pagePitch(blocks []idm.Block) map[int]float64 {
 			// Code interrupts the prose flow, so paragraph gaps across a
 			// listing look like loose leading. Fall back to the default
 			// 2.2x line-height limit on those pages instead of raising it.
+			continue
+		}
+		out[page] = medianFloat(values)
+	}
+	return out
+}
+
+// guardPitches adds a median line pitch for pages pagePitch leaves out
+// (pages with code or only two samples), using the same line deltas without
+// excluding those pages. The list-exit guard still needs a baseline there.
+func guardPitches(blocks []idm.Block, pitch map[int]float64) map[int]float64 {
+	out := make(map[int]float64, len(pitch)+16)
+	for page, value := range pitch {
+		out[page] = value
+	}
+	samples := make(map[int][]float64, 32)
+	byPage := make(map[int]idm.Block, 32)
+	for _, b := range blocks {
+		if b.Kind != idm.KindParagraph || b.Text == "" {
+			continue
+		}
+		prev, ok := byPage[b.Page]
+		byPage[b.Page] = b
+		if !ok {
+			continue
+		}
+		delta := prev.BBox.Y0 - b.BBox.Y0
+		lineHeight := math.Max(prev.FontSize, b.FontSize)
+		if delta <= 0 || lineHeight <= 0 || delta > 3*lineHeight {
+			continue
+		}
+		samples[b.Page] = append(samples[b.Page], delta)
+	}
+	for page, values := range samples {
+		if out[page] > 0 || len(values) < 2 {
 			continue
 		}
 		out[page] = medianFloat(values)
@@ -696,15 +729,10 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 		prev.Text = ev.JoinLines(before, next.Text)
 		prev.Spans = mergeSpans(before, prev.Text, prev.Spans, before, next.Spans, nextText)
 	}
-	if !touching && prev.ListItem != nil {
-		if gap := tail.Y0 - next.BBox.Y0; gap > 0 {
-			prev.listPitch = gap
-		}
-		if prev.ListItem.TextX == 0 {
-			item := *prev.ListItem
-			item.TextX = next.BBox.X0
-			prev.ListItem = &item
-		}
+	if !touching && prev.ListItem != nil && prev.ListItem.TextX == 0 {
+		item := *prev.ListItem
+		item.TextX = next.BBox.X0
+		prev.ListItem = &item
 	}
 	prev.Box = idm.Rect{
 		X0: math.Min(prev.Box.X0, next.BBox.X0),
