@@ -11,14 +11,15 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ingest"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ocr"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/web"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/worker"
 )
 
 func serveCmd(args []string, stdout, stderr io.Writer) int {
@@ -72,18 +73,24 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 		}
 	}
 
-	// PDFium is single-threaded per instance, so real concurrency comes from
-	// a pool: -jobs converters, and the same number of request slots.
-	converters, err := convert.NewPool(*concurrency, convert.Options{OCR: recognizer, Validator: validator})
+	// PDFium is not safe to instantiate twice in one process, so each
+	// conversion runs in its own worker process. -jobs bounds how many
+	// workers may run at once, and the same number of request slots.
+	logf := lockedLogf(stderr)
+	runner, err := worker.NewRunner(*concurrency, worker.Options{
+		OCR:      recognizer != nil,
+		Validate: validator != nil,
+		Logf:     logf,
+	})
 	if err != nil {
 		fmt.Fprintln(stderr, "reflow:", err)
 		return exitFailure
 	}
-	defer converters.Close()
+	defer func() { _ = runner.Close() }()
 
-	server := web.New(converters, web.Options{
+	server := web.New(runner, web.Options{
 		MaxUpload:   int64(*maxMB) << 20,
-		Concurrency: converters.Size(),
+		Concurrency: runner.Size(),
 		Username:    *user,
 		Password:    *password,
 	})
@@ -116,23 +123,52 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 		return exitFailure
 	}
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		httpServer.Shutdown(shutdown)
+		_ = httpServer.Shutdown(shutdown)
 	}()
 
 	fmt.Fprintf(stdout, "reflow is listening on http://%s\n", listener.Addr())
 	fmt.Fprintln(stdout, "press ctrl-c to stop")
 
-	if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintln(stderr, "reflow:", err)
+	serveErr := httpServer.Serve(listener)
+	// Unblock the shutdown goroutine even if Serve failed without a signal,
+	// and wait for Shutdown before stopping workers so in-flight requests get
+	// their full grace period. From here a second signal quits at once; workers
+	// then stop by themselves when their input closes.
+	stop()
+	<-shutdownDone
+	closeErr := runner.Close()
+
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		fmt.Fprintln(stderr, "reflow:", serveErr)
+		if closeErr != nil {
+			fmt.Fprintln(stderr, "reflow:", closeErr)
+		}
+		return exitFailure
+	}
+	if closeErr != nil {
+		fmt.Fprintln(stderr, "reflow:", closeErr)
 		return exitFailure
 	}
 
 	fmt.Fprintln(stdout, "stopped")
 	return exitOK
+}
+
+// lockedLogf serializes worker diagnostics: several conversions can fail at
+// the same time and write to the same stderr.
+func lockedLogf(w io.Writer) func(format string, args ...any) {
+	var mu sync.Mutex
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintf(w, format, args...)
+	}
 }
 
 // envOr is a flag default taken from the environment.
