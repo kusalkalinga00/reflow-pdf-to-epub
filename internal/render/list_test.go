@@ -1327,7 +1327,7 @@ func TestGroupParagraphsShortFirstLineKeepsItsContinuation(t *testing.T) {
 			t.Errorf("item was split: %v", texts(paras))
 		}
 	}
-	// After a colon even a capitalised line belongs to the item.
+	// A capitalised line set apart from the next paragraph belongs to the item.
 	paras := GroupParagraphs([]idm.Block{
 		bodyLine("• Read the invented manual:", 1, 600, 72, 250, 10),
 		bodyLine("Invented Manual, second edition", 1, 588, 84, 300, 10),
@@ -1354,5 +1354,34 @@ func TestGroupParagraphsSubscriptInkDoesNotCutItem(t *testing.T) {
 		if len(paras) != 1 || paras[0].ListItem == nil {
 			t.Errorf("%s: item was cut: %v", name, texts(paras))
 		}
+	}
+}
+
+func TestGroupParagraphsColonItemDoesNotSwallowIndentedParagraph(t *testing.T) {
+	for _, gap := range []float64{12, 20} {
+		paras := GroupParagraphs([]idm.Block{
+			bodyLine("• Invented item ends with a colon:", 1, 600, 72, 250, 10),
+			bodyLine("Invented prose paragraph first line", 1, 600-gap, 84, 300, 10),
+			bodyLine("and its second line at the margin.", 1, 588-gap, 72, 300, 10),
+		})
+		if len(paras) != 2 || paras[0].Text != "• Invented item ends with a colon:" ||
+			paras[1].Text != "Invented prose paragraph first line and its second line at the margin." {
+			t.Errorf("gap %v: paragraph lost its first line: %v", gap, texts(paras))
+		}
+	}
+}
+
+func TestGroupParagraphsSubscriptItemDoesNotSwallowNextParagraph(t *testing.T) {
+	first := bodyLine("• Invented item opens with an H2O subscript", 1, 600, 72, 300, 10)
+	first.BBox.Y0, first.BBox.Y1 = 596, 612
+	paras := GroupParagraphs([]idm.Block{
+		first,
+		bodyLine("Ends its sentence.", 1, 588, 84, 180, 10),
+		bodyLine("Invented fresh prose paragraph starts", 1, 571, 84, 300, 10),
+		bodyLine("and continues at the column margin.", 1, 559, 72, 300, 10),
+	})
+	if len(paras) != 2 || paras[0].Text != "• Invented item opens with an H2O subscript Ends its sentence." ||
+		paras[1].Text != "Invented fresh prose paragraph starts and continues at the column margin." {
+		t.Errorf("paragraph stuck to item: %v", texts(paras))
 	}
 }

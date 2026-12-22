@@ -110,6 +110,10 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 // synthetic fixtures use 1.2 line-height multiples.
 const itemLinePitchFactor = 1.2
 
+// listGapSlack is how far, in font sizes, a gap may exceed the expected pitch
+// before it ends an item. Descenders move a gap by up to 0.36x on llm.
+const listGapSlack = 0.4
+
 // fontSizesMatch reports whether two font sizes describe the same text role.
 func fontSizesMatch(a, b float64) bool {
 	if a <= 0 || b <= 0 {
@@ -178,22 +182,25 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 		// Same-baseline fragments are part of the line, not a new paragraph.
 		return false
 	}
-	// A closing colon introduces the rest of the item, so it ends nothing.
-	if !endsClosedParagraph(prev.tailText) || strings.HasSuffix(strings.TrimSpace(prev.tailText), ":") {
+	if !endsClosedParagraph(prev.tailText) {
 		return false
 	}
 	width := prev.columnRight - prev.columnLeft
 	if width <= 0 || prev.columnRight-tail.X1 <= math.Max(3*size, 0.15*width) {
 		return false
 	}
-	if expected := expectedItemPitch(prev, pagePitch, pageBodySize); expected > 0 &&
-		gap > expected+math.Max(1.0, 0.5*size) {
+	expected := expectedItemPitch(prev, pagePitch, pageBodySize)
+	if expected <= 0 {
+		return false
+	}
+	maxGap := expected + math.Max(1.0, listGapSlack*size)
+	if gap > maxGap {
 		return true
 	}
 	if prev.ListItem.TextX == 0 && startsNewBlock(strings.TrimSpace(next.Text)) {
 		tol := math.Max(listXTolerance, 0.25*size)
 		if next.BBox.X0 > prev.columnLeft+tol &&
-			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, prev.ListItem.BulletX, size) {
+			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, prev.ListItem.BulletX, size, maxGap) {
 			return true
 		}
 	}
@@ -202,9 +209,11 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 
 // linesReturnToColumnLeft looks for a following line of the same paragraph at
 // the local column's left margin or the item's bullet margin, left of next's
-// indented first line.
-func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, columnLeft, bulletX, size float64) bool {
+// indented first line. A line beyond maxGap starts another paragraph, so it says
+// nothing about next.
+func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, columnLeft, bulletX, size, maxGap float64) bool {
 	tol := math.Max(listXTolerance, 0.25*size)
+	above := next.BBox.Y0
 	for k := start; k < len(blocks) && k < start+3; k++ {
 		nb := blocks[k]
 		if nb.Kind.IsFurniture() {
@@ -222,6 +231,10 @@ func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, colu
 		if startsBullet(nb.Text) || startsNestedMarker(nb.Text) {
 			return false
 		}
+		if above-nb.BBox.Y0 > maxGap {
+			return false
+		}
+		above = nb.BBox.Y0
 		x0 := nb.BBox.X0
 		if x0 < next.BBox.X0-tol && (x0 <= columnLeft+tol || x0 <= bulletX+tol) {
 			return true
