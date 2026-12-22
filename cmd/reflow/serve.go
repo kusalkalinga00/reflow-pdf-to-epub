@@ -138,7 +138,8 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 	serveErr := httpServer.Serve(listener)
 	// Unblock the shutdown goroutine even if Serve failed without a signal,
 	// and wait for Shutdown before stopping workers so in-flight requests get
-	// their full grace period.
+	// their full grace period. From here a second signal quits at once; workers
+	// then stop by themselves when their input closes.
 	stop()
 	<-shutdownDone
 	closeErr := runner.Close()

@@ -98,7 +98,7 @@ func (r *Runner) Size() int { return r.n }
 // Close stops accepting work, kills every active child group, waits for the
 // children to be reaped, and waits for active Run calls to return. It is
 // idempotent and safe during Run, but must not be called from a Progress
-// callback because that callback runs on the Run goroutine Close waits for.
+// or Logf callback because both run on the Run goroutine Close waits for.
 func (r *Runner) Close() error {
 	r.mu.Lock()
 	if r.closed {
@@ -448,7 +448,10 @@ func (j *job) closeStop() {
 }
 
 // waitAfterEOF waits for the child to exit after a successful frame stream,
-// bounded so a child that closes stdout and lingers cannot hang the job.
+// bounded so a child that closes stdout and lingers cannot hang the job. This
+// is the one place where kill can overlap Wait: the gap between the kernel
+// reaping the child and waitProc recording it is accepted, because os/exec has
+// no portable way to wait without reaping.
 func (j *job) waitAfterEOF(ctx, jobCtx context.Context) (clean bool, failure error, abnormal bool) {
 	done := make(chan error, 1)
 	go func() { done <- j.waitProc() }()
