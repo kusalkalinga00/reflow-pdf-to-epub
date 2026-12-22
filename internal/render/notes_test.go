@@ -176,3 +176,63 @@ func TestMarkFootnotesCountsWhatItClassifies(t *testing.T) {
 		t.Errorf("paragraph kind = %q, want footnote", paras[1].Kind)
 	}
 }
+
+func TestFootnoteKeepsInkBodySize(t *testing.T) {
+	// Body ink 8 at em 10, note ink 7.5 at em 9. The ink body threshold
+	// (8 * 0.92 = 7.36) rejects the note; using the em body would have
+	// accepted it (10 * 0.92 = 9.2).
+	bodyText := "The wand chooses the wizard, and the wizard learns to listen to it, " +
+		"which takes a great deal longer than buying one."
+	bodyBlock := line(bodyText+"1", 1, 640, 648, 8)
+	bodyBlock.EmSize = 10
+	bodyBlock.Spans = []idm.Span{{Text: bodyText}, {Text: "1", Super: true}}
+	note := line("1 Ollivander's shop, Diagon Alley, is described later on.", 1, 500, 507.5, 7.5)
+	note.EmSize = 9
+	doc := document([]idm.Block{
+		bodyBlock,
+		note,
+		line("The next page continues the story without a note.", 2, 700, 710, 10),
+	}, 2)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(book.Chapters[0].Body, "<aside") {
+		t.Errorf("note became a footnote using the em body size:\n%s", book.Chapters[0].Body)
+	}
+}
+
+func TestParseMarker(t *testing.T) {
+	tests := []struct {
+		text, want string
+		ok         bool
+	}{
+		{text: "12"},
+		{text: "123"},
+		{text: "\u2020\u2020"},
+		{text: "1990 was the year."},
+		{text: "12 Described later on.", want: "12", ok: true},
+		{text: "\u2020 Described later on.", want: "\u2020", ok: true},
+	}
+	for _, tc := range tests {
+		if got, ok := parseMarker(tc.text); got != tc.want || ok != tc.ok {
+			t.Errorf("parseMarker(%q) = %q, %v, want %q, %v", tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestTwoDigitRaisedReferenceDoesNotPanic(t *testing.T) {
+	doc := footnoteDoc("12 Ollivander's shop, Diagon Alley, is described later on.", 8, "12")
+	doc.Blocks[1].Spans = []idm.Span{
+		{Text: "12", Super: true},
+		{Text: " Ollivander's shop, Diagon Alley, is described later on."},
+	}
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if body := book.Chapters[0].Body; !strings.Contains(body, `<sup>12</sup> Ollivander`) {
+		t.Errorf("note 12 is not a footnote:\n%s", body)
+	}
+}

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -32,6 +33,10 @@ type Paragraph struct {
 	Page     int
 	Box      idm.Rect
 	FontSize float64
+	// EmSize is the font's rendered em size in points, taken from the source
+	// blocks. Zero means unknown; it is never compared with FontSize, which
+	// measures ink height.
+	EmSize float64
 	// Image is set for figures.
 	Image *idm.Image
 	// Alt is the text drawn inside a figure, used as its alternative text.
@@ -68,6 +73,9 @@ type Paragraph struct {
 	listItem bool
 	// mono marks a paragraph containing monospace prose (not code kind).
 	mono bool
+	// emRunes counts the runes set at each trusted em size once pieces have
+	// been merged; nil while the paragraph is a single piece.
+	emRunes map[float64]int
 	// tailEmSize is the trusted rendered em size of the last source line.
 	tailEmSize float64
 	// tailFontSize is the ink-height FontSize of the last source line.
@@ -213,6 +221,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 				Page:        b.Page,
 				Box:         b.BBox,
 				FontSize:    b.FontSize,
+				EmSize:      b.EmSize,
 				Aside:       b.Aside,
 				Annotations: b.Annotations,
 			})
@@ -231,7 +240,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			open = nil
 			out = append(out, Paragraph{
 				Kind: idm.KindEquation, Text: b.Text, Alt: b.Alt,
-				Page: b.Page, Box: b.BBox, FontSize: b.FontSize,
+				Page: b.Page, Box: b.BBox, FontSize: b.FontSize, EmSize: b.EmSize,
 				Image: b.Image, Spans: b.Spans, Aside: b.Aside,
 			})
 			continue
@@ -256,7 +265,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			}
 			out = append(out, Paragraph{
 				Kind: b.Kind, Text: b.Text, Page: b.Page, Box: b.BBox,
-				FontSize: b.FontSize, Spans: b.Spans, Aside: b.Aside,
+				FontSize: b.FontSize, EmSize: b.EmSize, Spans: b.Spans, Aside: b.Aside,
 				TOC: b.TOC, Index: b.Index,
 			})
 			continue
@@ -291,6 +300,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 				Page:         b.Page,
 				Box:          b.BBox,
 				FontSize:     b.FontSize,
+				EmSize:       b.EmSize,
 				Spans:        b.Spans,
 				Aside:        b.Aside,
 				ListItem:     item,
@@ -334,6 +344,7 @@ func groupParagraphs(blocks []idm.Block, ev *normalize.HyphenEvidence) []Paragra
 			Page:         b.Page,
 			Box:          b.BBox,
 			FontSize:     b.FontSize,
+			EmSize:       b.EmSize,
 			Spans:        b.Spans,
 			Aside:        b.Aside,
 			column:       b.Column,
@@ -727,9 +738,36 @@ func paragraphTail(prev Paragraph) idm.Rect {
 	return prev.Box
 }
 
+// emRuneCounts is the paragraph's rune count per trusted em size.
+func (p Paragraph) emRuneCounts() map[float64]int {
+	if p.emRunes != nil || p.EmSize <= 0 {
+		return p.emRunes
+	}
+	return map[float64]int{p.EmSize: len([]rune(strings.TrimSpace(p.Text)))}
+}
+
+// mergeEmSizes adds two pieces' rune counts and returns the em size that covers
+// the most runes, so the order pieces are merged in does not matter. Text with
+// no trusted em size is not counted, and a tie keeps the smaller size.
+func mergeEmSizes(a, b Paragraph) (float64, map[float64]int) {
+	counts := map[float64]int{}
+	maps.Copy(counts, a.emRuneCounts())
+	for em, n := range b.emRuneCounts() {
+		counts[em] += n
+	}
+	var best float64
+	for em, n := range counts {
+		if best == 0 || n > counts[best] || (n == counts[best] && em < best) {
+			best = em
+		}
+	}
+	return best, counts
+}
+
 func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
+	prev.EmSize, prev.emRunes = mergeEmSizes(prev, Paragraph{Text: next.Text, EmSize: next.EmSize})
 	tail := paragraphTail(prev)
 	size := geometrySize(prev, next)
 	touching := false
@@ -870,11 +908,9 @@ func classifyHeadings(paras []Paragraph) {
 	if len(paras) == 0 {
 		return
 	}
-
-	body := bodySize(paras)
-	if body <= 0 {
-		return
-	}
+	emBody := emBodySize(paras)
+	inkBody := inkBodySize(paras)
+	pageEm := pagesWithEmSize(paras)
 
 	for i := range paras {
 		p := &paras[i]
@@ -890,23 +926,58 @@ func classifyHeadings(paras []Paragraph) {
 		if isTitleAside(p.Aside) {
 			continue
 		}
-		if p.FontSize < 1.2*body {
+		if len([]rune(p.Text)) > 120 {
 			continue
 		}
-		if len([]rune(p.Text)) > 120 {
+
+		// Em and ink sizes are different measures: a trusted em size is
+		// compared only with the em body size, and an ink-height FontSize only
+		// with the ink body size. An em-less paragraph on a page that has
+		// trusted em sizes is skipped: its ink height cannot be compared with
+		// an em body, and a word-based rescue was measured to re-admit false
+		// headings (3 to 36 per document on four maths PDFs). A heading whose
+		// own line lost its glyph metrics on such a page therefore stays
+		// unclassified.
+		var body, size float64
+		switch {
+		case p.EmSize > 0:
+			body, size = emBody, p.EmSize
+		case !pageEm[p.Page]:
+			body, size = inkBody, p.FontSize
+		default:
+			continue
+		}
+		if body <= 0 || size <= 0 || size < 1.2*body {
 			continue
 		}
 
 		p.Kind = idm.KindHeading
 		switch {
-		case p.FontSize >= 1.8*body:
+		case size >= headingLevel1Ratio*body:
 			p.Level = 1
-		case p.FontSize >= 1.4*body:
+		case size >= 1.4*body:
 			p.Level = 2
 		default:
 			p.Level = 3
 		}
 	}
+}
+
+// headingLevel1Ratio is the size ratio above which a heading is level 1.
+const headingLevel1Ratio = 1.8
+
+// pagesWithEmSize reports which pages carry any trusted rendered em size.
+// On a page with no trusted em size at all the old ink-height rule still
+// applies to its paragraphs; on a page that has trusted em sizes an em-less
+// paragraph is not compared with the em body size.
+func pagesWithEmSize(paras []Paragraph) map[int]bool {
+	pages := make(map[int]bool, 32)
+	for _, p := range paras {
+		if p.Kind != idm.KindCode && p.EmSize > 0 {
+			pages[p.Page] = true
+		}
+	}
+	return pages
 }
 
 // pageBodySizes estimates each page's body text size the same way bodySize
@@ -955,18 +1026,29 @@ func pageBodySizes(blocks []idm.Block) map[int]float64 {
 	return out
 }
 
-// bodySize returns the size that most of the text is set in, weighted by
-// character count rather than paragraph count.
-//
-// A plain median over paragraphs is wrong on short documents: one 20pt title
-// and one 10pt paragraph give a median of 15, which makes the title look
-// ordinary. Weighting by characters answers the actual question - what size is
-// the body text - and stays stable as a book grows. Code is excluded: a
-// listing's small face is not prose and must not move the body size.
-func bodySize(paras []Paragraph) float64 {
+// emBodySize returns the trusted-em body size: the character-weighted median
+// of EmSize over non-code paragraphs that carry one. Paragraphs without a
+// trusted em size are ignored so the units are never mixed.
+func emBodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0
+	for _, p := range paras {
+		if p.Kind == idm.KindCode || p.EmSize <= 0 {
+			continue
+		}
+		n := len([]rune(p.Text))
+		chars[p.EmSize] += n
+		total += n
+	}
+	return weightedMedianSize(chars, total)
+}
 
+// inkBodySize returns the body size measured from ink-height FontSize, the
+// original calculation. It skips code only and is kept separate from the em
+// body because the two measures are not comparable.
+func inkBodySize(paras []Paragraph) float64 {
+	chars := make(map[float64]int, 8)
+	total := 0
 	for _, p := range paras {
 		if p.Kind == idm.KindCode || p.FontSize <= 0 {
 			continue
@@ -975,16 +1057,20 @@ func bodySize(paras []Paragraph) float64 {
 		chars[p.FontSize] += n
 		total += n
 	}
+	return weightedMedianSize(chars, total)
+}
+
+// weightedMedianSize returns the size at which half the weighted characters
+// are reached, or the largest size if the total is zero.
+func weightedMedianSize(chars map[float64]int, total int) float64 {
 	if total == 0 {
 		return 0
 	}
-
 	sizes := make([]float64, 0, len(chars))
 	for size := range chars {
 		sizes = append(sizes, size)
 	}
 	sort.Float64s(sizes)
-
 	seen := 0
 	for _, size := range sizes {
 		seen += chars[size]

@@ -50,7 +50,7 @@ func markFootnotes(paras []Paragraph, pages []idm.Page) int {
 		return 0
 	}
 
-	fallback := bodySize(paras)
+	fallback := inkBodySize(paras)
 
 	byPage := make(map[int][]int, len(pages))
 	for i := range paras {
@@ -210,7 +210,9 @@ func parseMarker(text string) (string, bool) {
 		}
 		n++
 	}
-	if n == 0 {
+	// A paragraph that is only a marker, such as a raised "12" on its own, has
+	// no note text to read.
+	if n == 0 || n == len(runes) {
 		return "", false
 	}
 
@@ -225,7 +227,7 @@ func parseMarker(text string) (string, bool) {
 
 	// After the marker comes prose, not more notation: "1 . Grasses" is a
 	// numbered cell in a table, and its marker is followed by a full stop.
-	rest := strings.TrimSpace(text[n:])
+	rest := strings.TrimSpace(string(runes[n:]))
 	if rest == "" {
 		return "", false
 	}

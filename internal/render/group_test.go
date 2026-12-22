@@ -186,8 +186,8 @@ func TestBodySizeIsWeightedByText(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := bodySize(tt.paras); got != tt.want {
-				t.Errorf("bodySize() = %v, want %v", got, tt.want)
+			if got := inkBodySize(tt.paras); got != tt.want {
+				t.Errorf("inkBodySize() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -631,5 +631,209 @@ func TestGroupParagraphsKeepsFullIndentUnderShortCentredLine(t *testing.T) {
 	paras := GroupParagraphs([]idm.Block{prev, next})
 	if len(paras) != 2 {
 		t.Fatalf("indented paragraph merged as a centred line: %v", texts(paras))
+	}
+}
+
+func emLine(text string, page int, y0, fontSize, emSize float64) idm.Block {
+	return idm.Block{
+		Kind: idm.KindParagraph, Text: text, Page: page,
+		BBox:     idm.Rect{X0: 72, Y0: y0, X1: 300, Y1: y0 + fontSize},
+		FontSize: fontSize, EmSize: emSize,
+	}
+}
+
+func TestGroupParagraphsTallInkAtBodyEmIsNotHeading(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Tall bracket line", 1, 700, 16, 10),
+		emLine("Body text that sets the document size in prose.", 1, 650, 7, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind == idm.KindHeading {
+		t.Errorf("tall-ink line at body em was classified as a heading: %+v", paras[0])
+	}
+}
+
+func TestGroupParagraphsShortAndNonLatinHeadingsAtLargerEm(t *testing.T) {
+	for _, text := range []string{"1", "A", "IV", "C++", "第1章 序論"} {
+		t.Run(text, func(t *testing.T) {
+			paras := GroupParagraphs([]idm.Block{
+				emLine(text, 1, 700, 14, 20),
+				emLine("Body prose that sets the document body size well below the title.", 1, 640, 7, 10),
+			})
+			if len(paras) != 2 {
+				t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+			}
+			if paras[0].Kind != idm.KindHeading {
+				t.Errorf("%q at em 20 vs body em 10 is not a heading: kind=%q", text, paras[0].Kind)
+			}
+		})
+	}
+}
+
+func TestGroupParagraphsFallsBackToFontSizeWhenEmSizeMissing(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Chapter One", 1, 700, 20, 0),
+		line("Body text sets the body size at ten points.", 1, 640, 650, 10),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind != idm.KindHeading || paras[0].Level != 1 {
+		t.Errorf("missing EmSize did not fall back to FontSize: kind=%q level=%d", paras[0].Kind, paras[0].Level)
+	}
+}
+
+func TestGroupParagraphsUntrustedEmIsNotHeadingWhenDocumentHasEm(t *testing.T) {
+	// A paragraph whose source line has no trusted em size must not use its
+	// ink height against the document's em body size: a bracket-heavy body em
+	// 10 line has ink 16 and would otherwise look like a heading.
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Body prose with a trusted em size sets the document body.", 1, 700, 7, 10),
+		emLine("∑ (x + y) [z]", 1, 650, 16, 0),
+	})
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[1].Kind == idm.KindHeading {
+		t.Errorf("paragraph without trusted em was promoted to heading: %+v", paras[1])
+	}
+}
+
+func TestBodySizeWithMixedEmSizes(t *testing.T) {
+	paras := []Paragraph{
+		{Text: "A long body paragraph set at em ten.", FontSize: 7, EmSize: 10},
+		{Text: "Another body paragraph set at em ten.", FontSize: 7, EmSize: 10},
+		{Text: "Tall ink fragment with no trusted em.", FontSize: 18, EmSize: 0},
+	}
+	if got := emBodySize(paras); got != 10 {
+		t.Errorf("emBodySize mixed em = %v, want 10 (only trusted em paragraphs, em ten dominates)", got)
+	}
+	if got := inkBodySize(paras); got != 7 {
+		t.Errorf("inkBodySize mixed em = %v, want 7 (exact ink calculation over all prose)", got)
+	}
+	// The old ink calculation still applies when no paragraph has an em size.
+	fallback := []Paragraph{
+		{Text: "A long body paragraph at ten points.", FontSize: 10},
+		{Text: "Chapter One", FontSize: 20},
+	}
+	if got := emBodySize(fallback); got != 0 {
+		t.Errorf("emBodySize with no trusted em = %v, want 0", got)
+	}
+	if got := inkBodySize(fallback); got != 10 {
+		t.Errorf("inkBodySize fallback = %v, want 10", got)
+	}
+}
+
+func TestGroupParagraphsCarriesEmSizeOntoMergedParagraph(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		emLine("The first line of the paragraph", 1, 700, 7, 10),
+		emLine("and the second line of it.", 1, 688, 7, 10),
+	})
+	if len(paras) != 1 {
+		t.Fatalf("got %d paragraphs, want 1: %v", len(paras), texts(paras))
+	}
+	if paras[0].EmSize != 10 {
+		t.Errorf("merged paragraph EmSize = %v, want 10", paras[0].EmSize)
+	}
+}
+
+func touchingBlocks(prevText string, prevFont, prevEm float64, nextText string, nextFont, nextEm float64) []idm.Block {
+	prev := idm.Block{
+		Kind: idm.KindParagraph, Text: prevText, Page: 1,
+		BBox:     idm.Rect{X0: 72, Y0: 700, X1: 300, Y1: 700 + prevFont},
+		FontSize: prevFont, EmSize: prevEm,
+	}
+	next := idm.Block{
+		Kind: idm.KindParagraph, Text: nextText, Page: 1,
+		BBox:     idm.Rect{X0: 300, Y0: 700, X1: 340, Y1: 700 + nextFont},
+		FontSize: nextFont, EmSize: nextEm,
+	}
+	return []idm.Block{prev, next}
+}
+
+func TestMergeLargeGlyphTouchingShortBodyLineStaysBody(t *testing.T) {
+	blocks := touchingBlocks("A body line that carries the sentence on.", 7, 10, "A", 7, 30)
+	blocks = append(blocks, emLine("Another body line sets the em body size at ten.", 1, 650, 7, 10))
+	paras := GroupParagraphs(blocks)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].EmSize != 10 {
+		t.Errorf("merged EmSize = %v, want 10 from the longer body side", paras[0].EmSize)
+	}
+	if paras[0].Kind == idm.KindHeading {
+		t.Errorf("touching large glyph promoted the body line to a heading: %+v", paras[0])
+	}
+}
+
+func TestMergeChapterLargerOneKeepsHeadingLevel(t *testing.T) {
+	blocks := touchingBlocks("Chapter", 14, 16, "One", 14, 20)
+	blocks = append(blocks, emLine("Body prose that sets the document body em at ten.", 1, 650, 7, 10))
+	// Keep the two heading fragments on the same baseline and ascending in
+	// size; same ink FontSize lets them merge as one heading line.
+	blocks[0].BBox = idm.Rect{X0: 72, Y0: 700, X1: 200, Y1: 714}
+	blocks[1].BBox = idm.Rect{X0: 200, Y0: 700, X1: 260, Y1: 714}
+	paras := GroupParagraphs(blocks)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind != idm.KindHeading {
+		t.Fatalf("merged heading not classified as heading: %+v", paras[0])
+	}
+	if paras[0].Level != 2 {
+		t.Errorf("heading level = %d, want 2 (kept em 16 from the longer Chapter side)", paras[0].Level)
+	}
+}
+
+func TestMergeDropCapDoesNotPromoteBody(t *testing.T) {
+	blocks := touchingBlocks("T", 10, 30, "he body text continues after a large drop cap.", 7, 10)
+	blocks = append(blocks, emLine("Another body line sets the em body size at ten.", 1, 650, 7, 10))
+	paras := GroupParagraphs(blocks)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %v", len(paras), texts(paras))
+	}
+	if paras[0].EmSize != 10 {
+		t.Errorf("drop-cap paragraph EmSize = %v, want 10 from the longer body side", paras[0].EmSize)
+	}
+	if paras[0].Kind == idm.KindHeading {
+		t.Errorf("drop cap promoted body paragraph to heading: %+v", paras[0])
+	}
+}
+
+func TestGroupParagraphsPageWithoutTrustedEmKeepsInkHeadings(t *testing.T) {
+	// Page 1 has no trusted em sizes at all (glyph metrics failed), so its
+	// headings keep the old ink rule even though page 2 has trusted em sizes.
+	paras := GroupParagraphs([]idm.Block{
+		emLine("Chapter One", 1, 700, 20, 0),
+		emLine("Body text sets the page's ink body size at ten points.", 1, 640, 10, 0),
+		emLine("A second page of body prose set at em ten.", 2, 700, 7, 10),
+	})
+	var page1Heading bool
+	for _, p := range paras {
+		if p.Page == 1 && p.Text == "Chapter One" && p.Kind == idm.KindHeading {
+			page1Heading = true
+		}
+	}
+	if !page1Heading {
+		t.Errorf("heading on page without trusted em was lost: %+v", paras)
+	}
+}
+
+func TestMergeEmSizeIgnoresPieceOrder(t *testing.T) {
+	pieces := []idm.Block{
+		{Text: "AA", EmSize: 20}, {Text: "BB", EmSize: 10}, {Text: "C", EmSize: 10}, {Text: "DDDD"},
+	}
+	orders := [][]int{{0, 1, 2, 3}, {1, 2, 0, 3}, {2, 0, 3, 1}, {3, 0, 1, 2}}
+	for _, order := range orders {
+		first := pieces[order[0]]
+		p := Paragraph{Text: first.Text, EmSize: first.EmSize}
+		for _, i := range order[1:] {
+			p = merge(p, pieces[i], nil)
+		}
+		if p.EmSize != 10 {
+			t.Errorf("order %v: EmSize = %v, want 10, which covers the most runes", order, p.EmSize)
+		}
 	}
 }

@@ -107,7 +107,7 @@ func TestCodeExcludedFromHeadingsAndBodySize(t *testing.T) {
 	if paras[1].Level != 0 {
 		t.Errorf("code level = %d, want 0", paras[1].Level)
 	}
-	if got := bodySize(paras); got != 10 {
+	if got := inkBodySize(paras); got != 10 {
 		t.Errorf("bodySize = %v, want 10 (code size must not count)", got)
 	}
 
@@ -117,7 +117,7 @@ func TestCodeExcludedFromHeadingsAndBodySize(t *testing.T) {
 		{Kind: idm.KindParagraph, Text: "body text", FontSize: 10},
 		{Kind: idm.KindCode, Text: strings.Repeat("x", 200), FontSize: 20},
 	}
-	if got := bodySize(weighted); got != 10 {
+	if got := inkBodySize(weighted); got != 10 {
 		t.Errorf("bodySize with long code = %v, want 10", got)
 	}
 }

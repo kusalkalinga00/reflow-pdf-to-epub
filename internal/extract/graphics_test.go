@@ -485,7 +485,11 @@ func nestedFormPDFWithMatrices(matrices [][6]float64, childBounds [4]float64) []
 			"<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 100 100] /Resources %s /Length %d >>\nstream\n%sendstream",
 			resources, len(contents[i]), contents[i]))
 	}
+	return assemblePDF(objects)
+}
 
+// assemblePDF writes numbered objects, the first being the catalog, as a PDF.
+func assemblePDF(objects []string) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
 	offsets := make([]int, len(objects))

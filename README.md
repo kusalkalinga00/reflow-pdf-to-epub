@@ -74,7 +74,8 @@ What comes out:
 - **Display equations as images**: a formula drawn as dark curved vector paths becomes a cropped
   288 DPI PNG in `<figure class="equation">` with alt text; equations are images, not MathML.
 - **Inline maths in Unicode**: Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ and
-  their Greek relatives), and lowered runs become `<sub>` alongside `<sup>`.
+  their Greek relatives), maths letters and emoji that PDFium splits in two are rejoined, the
+  pieces of tall maths brackets map to Unicode, and lowered runs become `<sub>` alongside `<sup>`.
 - **Links stay links**: a URL annotation becomes a real `<a href>`, and a link to another page of
   the PDF becomes a link to that page's anchor in whichever chapter holds it.
 - **Superscripts and subscripts stay styled** — footnote markers and ordinal suffixes keep their
@@ -144,7 +145,7 @@ What a book carries:
 | Lists | Bullet lines in body text and inside summary boxes become nested `<ul class="bullets">` lists; a hyphen or en dash item nests one level under the open item |
 | Boxed diagrams | Monospaced labels inside small drawn boxes become one `<pre>` block per label in grid reading order, or along connector shafts when the boxes form one chain |
 | Inline maths | Lowered runs become `<sub>`; Adobe Symbol private-use glyphs map to Unicode (α, ω, •, −∞ …) |
-| Headings | The trusted outline drives h1/h2/h3; unmatched edge running heads and back-cover display text are demoted so they stay out of heading structure |
+| Headings | The trusted outline drives h1/h2/h3; unmatched edge running heads and back-cover display text are demoted so they stay out of heading structure. Without an outline match, headings are sized by the font's em size, so a tall bracket or sum in body text is not one |
 | Cover | The first page-sized figure near the front, or a page 1–3 vector page whose artwork covers at least 60% with little text, is declared as the cover image and removed from the chapters; cover words are dropped, not left in the reading flow |
 | Footnotes | A marked, small-type paragraph at the foot of a page becomes an `aside epub:type="footnote"` when the page's text cites its marker; the reference becomes a noteref link |
 | Links | URL annotations become `<a href>`; a link to another page becomes a link to that page's anchor, in the chapter that holds it |
@@ -639,7 +640,11 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
 - **Equations are images with alt text, not MathML.** Display formulas drawn as dark curved vector
   paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
   formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
-  exist only in a scan or bitmap are not recovered as text.
+  exist only in a scan or bitmap are not recovered as text. Formulas a PDF stores as ordinary text
+  stay in the text flow, where fractions and stacked parts can read out of order.
+- **Headings without a PDF outline depend on type size.** Diagram labels and table cells set in
+  large type can still pass as headings, and a rotated or unusual-font title that shares its page
+  with ordinary text can be missed.
 - **A code line split by a wide gap is joined only when the right part clearly belongs to it.** It
   must open with a comment marker, an assignment or arrow, or a tree branch; anything else, such as
   a second value column, keeps its own line. A second column made only of `# ` comments looks the

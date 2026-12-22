@@ -507,3 +507,23 @@ func TestMarkFallsBackWhenSpansCannotBeReconstructed(t *testing.T) {
 		t.Errorf("fallback TOC.Href = %q, want #page-5", e.TOC.Href)
 	}
 }
+
+func TestMarkPreservesEmSize(t *testing.T) {
+	title := tocTitle(1, "Table of Contents", 72, 760, 20)
+	title.EmSize = 24
+	row := tocLine(1, "1 ■ Gadgets and widgets 11", 72, 700, 10)
+	row.EmSize = 12
+	doc := tocDoc(1,
+		[]idm.OutlineEntry{{Title: "Table of Contents", Page: 1, Level: 1, Y: 780}},
+		title, row,
+	)
+	got := Mark(doc)
+	tocValidate(t, got)
+	entries := tocEntries(got.Blocks)
+	if len(entries) != 1 {
+		t.Fatalf("got %d TOC entries, want 1: %+v", len(entries), entries)
+	}
+	if entries[0].EmSize != 12 {
+		t.Errorf("TOC entry EmSize = %v, want 12 preserved from its source block", entries[0].EmSize)
+	}
+}
