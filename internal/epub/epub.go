@@ -133,6 +133,17 @@ aside.note, aside.exercise, aside.sidebar, aside.summary {
   font-weight: bold;
   margin: 0 0 0.4em;
 }
+ul.bullets {
+  margin: 0.2em 0 0.6em;
+  padding-left: 1.4em;
+  overflow-wrap: break-word;
+}
+aside ul.bullets {
+  margin: 0.2em 0;
+}
+ul.bullets ul.bullets {
+  margin: 0.2em 0;
+}
 ol.toc, ul.index {
   list-style: none;
   padding-left: 0;

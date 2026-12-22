@@ -1171,6 +1171,30 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 			continue
 		}
 
+		// A run of bulleted list items, in body text or one aside, is one <ul>.
+		// The run stops at a page or aside boundary or a section anchor so
+		// page anchors stay outside the list and no <span> is a direct child
+		// of <ul>.
+		if p.ListItem != nil {
+			openAside(p.Aside)
+			emitSections(p)
+			j := i + 1
+			for j < len(ch.paras) {
+				q := ch.paras[j]
+				if q.ListItem == nil || q.Page != p.Page || asideKey(q.Aside) != asideKey(p.Aside) {
+					break
+				}
+				if next < len(sections) && sectionStartsAt(sections[next], q) {
+					break
+				}
+				j++
+			}
+			emitPage(p.Page)
+			b.WriteString(listXHTML(ch.paras[i:j], refs.inline, i, resolve))
+			i = j
+			continue
+		}
+
 		openAside(p.Aside)
 		emitSections(p)
 		emitPage(p.Page)

@@ -148,6 +148,179 @@ func TestM3StructuralExpectationsAreOptionalAndEnforced(t *testing.T) {
 	}
 }
 
+func TestSyntheticM4CasesEmitTheirStructure(t *testing.T) {
+	tests := []struct {
+		name string
+		want []string
+	}{
+		{
+			name: "boxed-list-wrapped",
+			want: []string{
+				"<aside class=\"summary\">\n" +
+					"<p class=\"aside-title\">This chapter covers</p>\n" +
+					"<ul class=\"bullets\">\n" +
+					"<li>First invented item that wraps onto a second invented line.</li>\n" +
+					"<li>Second invented item that wraps onto its own continuation line.</li>\n" +
+					"</ul>\n" +
+					"</aside>",
+			},
+		},
+		{
+			name: "body-list-nested",
+			want: []string{
+				"<ul class=\"bullets\">\n" +
+					"<li>First invented item that wraps onto a second invented line.<ul class=\"bullets\"><li>Nested invented note one.</li></ul></li>\n" +
+					"<li>Second invented item.<ul class=\"bullets\"><li>Nested invented note two.</li></ul></li>\n" +
+					"</ul>",
+				"<p>A closing prose line below the list returns to the main body column.</p>",
+			},
+		},
+		{
+			name: "boxed-diagram-columns",
+			want: []string{
+				"<pre><code>Moon one\nMoon two</code></pre>",
+				"<pre><code>Star one\nStar two</code></pre>",
+				"<pre><code>Cloud one\nCloud two</code></pre>",
+				"<pre><code>River one\nRiver two</code></pre>",
+				"<pre><code>Stone one\nStone two</code></pre>",
+				"<pre><code>Flame one\nFlame two</code></pre>",
+			},
+		},
+		{
+			name: "boxed-diagram-chain",
+			want: []string{
+				"<pre><code>Top one</code></pre>",
+				"<pre><code>Top two</code></pre>",
+				"<pre><code>Top three</code></pre>",
+				"<pre><code>Bottom three</code></pre>",
+				"<pre><code>Bottom two</code></pre>",
+				"<pre><code>Bottom one</code></pre>",
+			},
+		},
+		{
+			name: "panel-listing",
+			want: []string{
+				"<pre><code>def listing():\n   return 1</code></pre>",
+				"<ul class=\"bullets\">\n<li>Keep the panel listing in one block.</li>\n</ul>",
+			},
+		},
+		{
+			name: "prose-markers",
+			want: []string{
+				"<p>- A dash-led sentence in running prose stays ordinary text. It continues as ordinary prose on the following line.</p>",
+				"<p>A sentence with a • glyph in the middle stays prose. Another line holds two • glyphs inside the text.</p>",
+				"<ul class=\"bullets\">\n<li>A real invented item closes the page.</li>\n</ul>",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, tt.name)
+			result := convertCase(t, c)
+			chapter := chapterXHTML(t, result.EPUB)
+			prev := -1
+			for _, want := range tt.want {
+				at := strings.Index(chapter, want)
+				if at < 0 {
+					t.Fatalf("chapter missing %q:\n%s", want, chapter)
+				}
+				if at <= prev {
+					t.Errorf("fragment %q is out of order:\n%s", want, chapter)
+				}
+				prev = at
+			}
+			switch tt.name {
+			case "boxed-list-wrapped":
+				if strings.Contains(chapter, "•") {
+					t.Errorf("bullet glyph leaked into summary list markup:\n%s", chapter)
+				}
+			case "body-list-nested":
+				if strings.Contains(chapter, "•") || strings.Contains(chapter, "<li>-") {
+					t.Errorf("marker glyph leaked into body list markup:\n%s", chapter)
+				}
+			case "boxed-diagram-columns", "boxed-diagram-chain":
+				if got := strings.Count(chapter, "<pre><code>"); got != len(tt.want) {
+					t.Errorf("pre block count = %d, want %d:\n%s", got, len(tt.want), chapter)
+				}
+			case "panel-listing":
+				if got := strings.Count(chapter, "<pre><code>"); got != 1 {
+					t.Errorf("pre block count = %d, want 1 (the panel listing must stay one block):\n%s", got, chapter)
+				}
+			}
+		})
+	}
+}
+
+func TestM4ListExpectationsAreOptionalAndEnforced(t *testing.T) {
+	zero := 0
+	tests := []struct {
+		name        string
+		caseName    string
+		mutate      func(*corpus.Case)
+		reference   bool
+		noExpect    bool
+		wantFailure string
+	}{
+		{
+			name:        "boxed list items",
+			caseName:    "boxed-list-wrapped",
+			mutate:      func(c *corpus.Case) { c.WantListItems = &zero },
+			wantFailure: "list items = 2, want 0",
+		},
+		{
+			name:        "nested list items on a reference case",
+			caseName:    "body-list-nested",
+			mutate:      func(c *corpus.Case) { c.WantNestedListItems = &zero },
+			reference:   true,
+			wantFailure: "nested list items = 2, want 0",
+		},
+		{
+			name:        "body list items on a no-expectation case",
+			caseName:    "body-list-nested",
+			mutate:      func(c *corpus.Case) { c.WantListItems = &zero },
+			noExpect:    true,
+			wantFailure: "list items = 2, want 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := syntheticCase(t, tt.caseName)
+			c.Name = "structural"
+			c.Reference = tt.reference
+			c.NoExpectation = tt.noExpect
+			tt.mutate(&c)
+			r := corpus.Run([]corpus.Case{c})[0]
+			if r.Pass {
+				t.Fatalf("case passed despite structural expectation; failure=%q", r.Failure)
+			}
+			if !strings.Contains(r.Failure, tt.wantFailure) {
+				t.Errorf("failure = %q, want it to contain %q", r.Failure, tt.wantFailure)
+			}
+		})
+	}
+
+	for _, name := range []string{
+		"boxed-list-wrapped", "body-list-nested", "panel-listing", "prose-markers",
+	} {
+		t.Run("unchecked/"+name, func(t *testing.T) {
+			c := syntheticCase(t, name)
+			c.Name = "unchecked"
+			c.WantFigures = nil
+			c.WantListingAnnotations = nil
+			c.WantAsides = nil
+			c.WantEquations = nil
+			c.WantTOCEntries = nil
+			c.WantIndexEntries = nil
+			c.WantSubscripts = nil
+			c.WantListItems = nil
+			c.WantNestedListItems = nil
+			if r := corpus.Run([]corpus.Case{c})[0]; !r.Pass {
+				t.Errorf("nil expectations rejected the case: %s", r.Failure)
+			}
+		})
+	}
+}
+
 func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 	names := make(map[string]bool)
 	for _, c := range corpus.Synthetic() {
@@ -172,6 +345,12 @@ func TestSyntheticCorpusCoversEachFailureMode(t *testing.T) {
 		"toc-page",
 		"index-page",
 		"display-equation",
+		"boxed-list-wrapped",
+		"body-list-nested",
+		"boxed-diagram-columns",
+		"boxed-diagram-chain",
+		"panel-listing",
+		"prose-markers",
 	} {
 		if !names[want] {
 			t.Errorf("corpus has no %q case", want)

@@ -61,6 +61,7 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 
 		items[index].matched = true
 		items[index].p.Kind = idm.KindHeading
+		items[index].p.ListItem = nil
 		items[index].p.Level = clampLevel(entry.Level)
 
 		if sibling := findSplitSibling(items, index, entry); sibling >= 0 {
@@ -91,10 +92,10 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.Page != entry.Page || !matchableKind(p) {
+		if p.Page != entry.Page || (!matchableKind(p) && !bulletItemHeadingCandidate(p)) {
 			continue
 		}
-		if !idm.TitleMatches(p.Text, entry.Title) {
+		if !outlineTitleMatches(p, entry.Title) {
 			continue
 		}
 		if entry.Y > 0 && !headingAtEntry(p, entry) {
@@ -334,12 +335,34 @@ func sliceSpans(spans []idm.Span, start, end int) []idm.Span {
 // contents/index entries are deliberately excluded, as are title-role aside
 // lines.
 func matchableKind(p Paragraph) bool {
-	if isTitleAside(p.Aside) {
+	if isTitleAside(p.Aside) || p.ListItem != nil {
 		return false
 	}
 	switch p.Kind {
 	case idm.KindParagraph, idm.KindHeading:
 		return true
+	}
+	return false
+}
+
+// bulletItemHeadingCandidate reports whether a bulleted paragraph may be a
+// real heading the outline names rather than a list item: grouping can see
+// the bullet but not the outline, so ApplyOutlineHeadings restores the heading
+// when the text after its marker matches an outline entry.
+func bulletItemHeadingCandidate(p Paragraph) bool {
+	return p.ListItem != nil && startsBullet(p.Text)
+}
+
+// outlineTitleMatches matches a paragraph against an outline title, comparing
+// the text after a bullet marker for a heading candidate so "• Title" matches
+// an outline entry "Title".
+func outlineTitleMatches(p Paragraph, title string) bool {
+	if idm.TitleMatches(p.Text, title) {
+		return true
+	}
+	if bulletItemHeadingCandidate(p) {
+		stripped, _ := stripBullet(p)
+		return idm.TitleMatches(stripped, title)
 	}
 	return false
 }

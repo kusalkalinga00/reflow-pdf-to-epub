@@ -36,6 +36,7 @@ const (
 func GroupCode(doc idm.Document) idm.Document {
 	blocks := doc.Blocks
 	plan := detectCodeAnnotations(doc)
+	scan := newDiagramScan(doc)
 
 	kept := make([]int, 0, len(blocks))
 	for i := range blocks {
@@ -54,6 +55,24 @@ func GroupCode(doc idm.Document) idm.Document {
 			continue
 		}
 
+		// A diagram's labels may be split across layout columns, so consider
+		// the whole contiguous same-page mono span before column grouping.
+		spanEnd := pos + 1
+		for spanEnd < len(kept) {
+			next := kept[spanEnd]
+			if !isCodeLine(blocks[next]) || blocks[next].Page != blocks[idx].Page {
+				break
+			}
+			spanEnd++
+		}
+		if spanEnd > pos+1 {
+			if diagram, ok := groupDiagramLabels(doc, scan, kept[pos:spanEnd], plan); ok {
+				out = append(out, diagram...)
+				pos = spanEnd
+				continue
+			}
+		}
+
 		start := pos
 		pos++
 		for pos < len(kept) {
@@ -65,7 +84,7 @@ func GroupCode(doc idm.Document) idm.Document {
 			}
 			pos++
 		}
-		out = append(out, annotateCodeRuns(blocks, kept[start:pos], plan)...)
+		out = append(out, annotateCodeRuns(blocks, kept[start:pos], plan, scan)...)
 	}
 
 	return doc.WithBlocks(out)
@@ -74,7 +93,7 @@ func GroupCode(doc idm.Document) idm.Document {
 // annotateCodeRuns splits one consecutive same-page, same-column monospaced
 // sequence into runs, builds each KindCode block and attaches any planned
 // annotations whose anchor line belongs to that run.
-func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan) []idm.Block {
+func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan, scan *diagramScan) []idm.Block {
 	if len(idxs) == 0 {
 		return nil
 	}
@@ -88,20 +107,30 @@ func annotateCodeRuns(blocks []idm.Block, idxs []int, plan codeAnnotationPlan) [
 	appendRun := func(subIdx []int, subLines []idm.Block) {
 		styles := codeLineStyles(blocks, subIdx)
 		orderedIdx, orderedLines := orderCodeLines(subIdx, subLines)
-		code, nums := makeStyledCodeBlock(orderedIdx, orderedLines, styles)
+		joined := planCodeRows(scan, subIdx, subLines)
+		units := orderCodeRowUnits(orderedIdx, orderedLines, joined)
+		styleIdx := make([]int, len(units))
+		unitLines := make([]idm.Block, len(units))
+		for i, unit := range units {
+			styleIdx[i] = unit.styleIdx
+			unitLines[i] = unit.line
+		}
+		code, nums := makeStyledCodeBlock(styleIdx, unitLines, styles)
 		type attachedAnnotation struct {
 			ann  idm.CodeAnnotation
 			topY float64
 			topX float64
 		}
 		var items []attachedAnnotation
-		for i, blockIdx := range orderedIdx {
-			for _, item := range plan.byAnchor[blockIdx] {
-				items = append(items, attachedAnnotation{
-					ann:  idm.CodeAnnotation{Line: nums[i], Text: item.text},
-					topY: item.topY,
-					topX: item.topX,
-				})
+		for i, unit := range units {
+			for _, blockIdx := range unit.idxs {
+				for _, item := range plan.byAnchor[blockIdx] {
+					items = append(items, attachedAnnotation{
+						ann:  idm.CodeAnnotation{Line: nums[i], Text: item.text},
+						topY: item.topY,
+						topX: item.topX,
+					})
+				}
 			}
 		}
 		if len(items) > 0 {
