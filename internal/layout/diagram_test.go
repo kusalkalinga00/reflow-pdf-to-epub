@@ -834,6 +834,66 @@ func TestGroupCodeDiagramShadowKeepsMultiLineLabelWhole(t *testing.T) {
 	}
 }
 
+func TestGroupCodeDiagramPartialShadowKeepsLabelWhole(t *testing.T) {
+	// The shadow copies, listed first, hold the upper lines only.
+	blocks := []idm.Block{
+		diagramMonoLine("Upper one", 1, 85, 640, 145, 650),
+		diagramMonoLine("Lower one", 1, 85, 602, 145, 612),
+		diagramMonoLine("Upper two", 1, 255, 640, 315, 650),
+		diagramMonoLine("Lower two", 1, 255, 602, 315, 612),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 65, 605, 175, 665),
+		diagramBox(1, 235, 605, 345, 665),
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 230, 600, 340, 660),
+	}
+	got := diagramCodeTexts(GroupCode(diagramDoc(1, blocks, boxes)))
+	want := []string{"Upper one\nLower one", "Upper two\nLower two"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramChainIgnoresShaftTouchingOnlyAShadow(t *testing.T) {
+	// The A-B shaft clears the box between them but clips its shadow.
+	blocks := []idm.Block{
+		diagramMonoLine("A", 1, 85, 625, 145, 635),
+		diagramMonoLine("C", 1, 215, 598, 257, 608),
+		diagramMonoLine("B", 1, 325, 625, 385, 635),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 203, 583, 263, 630),
+		diagramBox(1, 60, 600, 170, 660),
+		diagramBox(1, 200, 580, 260, 627),
+		diagramBox(1, 300, 600, 410, 660),
+		diagramConnector(1, 170, 629, 300, 630),
+		diagramConnector(1, 260, 612.5, 300, 613.5),
+	}
+	got := diagramCodeTexts(GroupCode(diagramDoc(1, blocks, boxes)))
+	want := []string{"A", "B", "C"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want chain order %q", got, want)
+	}
+}
+
+func TestGroupCodeDiagramKeepsSpacedCentredLabel(t *testing.T) {
+	blocks := []idm.Block{
+		diagramMonoLine("Short", 1, 120, 660, 180, 670),
+		diagramMonoLine("A wider line", 1, 90, 620, 210, 630),
+		diagramMonoLine("Second", 1, 132, 425, 168, 435),
+	}
+	boxes := []idm.Graphic{
+		diagramBox(1, 50, 600, 250, 680),
+		diagramBox(1, 50, 380, 250, 460),
+	}
+	got := diagramCodeTexts(GroupCode(diagramDoc(1, blocks, boxes)))
+	want := []string{"Short\nA wider line", "Second"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("code blocks = %q, want %q", got, want)
+	}
+}
+
 func TestGroupCodeDiagramCentredMultiLineLabel(t *testing.T) {
 	// A multi-line label whose lines are centred on differing x positions:
 	// the centred branch of the alignment guard accepts it and emits one

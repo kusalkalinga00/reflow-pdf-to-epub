@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -209,6 +210,10 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 	for _, l := range labels {
 		diagramRefineLabelBox(boxes, l)
 	}
+	labels = mergeShadowSplitLabels(boxes, labels)
+	if len(labels) < 2 {
+		return nil, false
+	}
 	for _, l := range labels {
 		if !diagramLabelOrderedLines(l) {
 			return nil, false
@@ -240,8 +245,8 @@ func groupDiagramLabels(doc idm.Document, scan *diagramScan, span []int, plan co
 
 // diagramLabelOrderedLines reports whether the lines of a label sit like
 // diagram typography in their box: centred on the box, or sharing a left
-// edge, with no line carrying leading whitespace in its text and no vertical
-// gap clearly wider than the label's own line pitch. A listing panel whose
+// edge with no vertical gap clearly wider than the label's own line pitch. No
+// line may carry leading whitespace in its text. A listing panel whose
 // indented code lines, leading spaces or blank-line gaps are neither centred
 // nor plain labels would lose that formatting if split into labels, so the
 // span stays on the ordinary listing path.
@@ -261,6 +266,7 @@ func diagramLabelOrderedLines(l *diagramLabel) bool {
 			return false
 		}
 	}
+	wideGap := false
 	for i := 1; i < len(sorted); i++ {
 		pitch := sorted[i-1].BBox.Y0 - sorted[i].BBox.Y0
 		if pitch <= 0 {
@@ -268,7 +274,7 @@ func diagramLabelOrderedLines(l *diagramLabel) bool {
 		}
 		size := math.Max(diagramLabelLineSize(sorted[i-1]), diagramLabelLineSize(sorted[i]))
 		if size > 0 && pitch > diagramLabelMaxPitchFactor*size {
-			return false
+			wideGap = true
 		}
 	}
 	boxCentre := (l.box.X0 + l.box.X1) / 2
@@ -282,7 +288,7 @@ func diagramLabelOrderedLines(l *diagramLabel) bool {
 		minX0 = math.Min(minX0, b.BBox.X0)
 		maxX0 = math.Max(maxX0, b.BBox.X0)
 	}
-	return centred || maxX0-minX0 <= diagramLabelLeftTolerance
+	return centred || (!wideGap && maxX0-minX0 <= diagramLabelLeftTolerance)
 }
 
 func diagramLineHasLeadingSpace(b idm.Block) bool {
@@ -331,8 +337,8 @@ func diagramRefineLabelBox(boxes []idm.Rect, l *diagramLabel) {
 		return
 	}
 	limit := minArea * (1 + diagramBoxNearAreaFraction)
-	best := l.box
-	bestDist := diagramBoxCentreDistSq(best, union)
+	var best idm.Rect
+	bestDist := math.Inf(1)
 	l.match = l.match[:0]
 	for _, r := range boxes {
 		if !diagramBoxHoldsLines(r, l.lines) || r.Area() > limit {
@@ -345,6 +351,25 @@ func diagramRefineLabelBox(boxes []idm.Rect, l *diagramLabel) {
 		}
 	}
 	l.box = best
+}
+
+// mergeShadowSplitLabels joins labels that share a matching box. A shadow copy
+// can hold only some lines of a label near the box edge, which leaves the
+// label's lines in two clusters until the real box brings them together.
+func mergeShadowSplitLabels(boxes []idm.Rect, labels []*diagramLabel) []*diagramLabel {
+	var out []*diagramLabel
+	for _, l := range labels {
+		i := slices.IndexFunc(out, func(o *diagramLabel) bool {
+			return slices.ContainsFunc(l.match, func(r idm.Rect) bool { return slices.Contains(o.match, r) })
+		})
+		if i < 0 {
+			out = append(out, l)
+			continue
+		}
+		out[i].lines = append(out[i].lines, l.lines...)
+		diagramRefineLabelBox(boxes, out[i])
+	}
+	return out
 }
 
 func diagramBoxHoldsLines(r idm.Rect, lines []idm.Block) bool {
@@ -651,7 +676,9 @@ func diagramChainOrder(grid []*diagramLabel, graphics []idm.Graphic, page int) (
 			if k == ia || k == ib {
 				continue
 			}
-			if g.BBox.Intersects(l.box) {
+			// A real crossing hits every copy of the box; touching only a
+			// shadow does not count.
+			if !slices.ContainsFunc(l.match, func(r idm.Rect) bool { return !g.BBox.Intersects(r) }) {
 				throughOther = true
 				break
 			}
