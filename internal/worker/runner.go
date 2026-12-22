@@ -49,15 +49,17 @@ var killGroup = func(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL)
 // Runner starts at most n child conversions at once and returns one result
 // per call. Each child owns one converter for exactly one request.
 type Runner struct {
-	opts      Options
-	n         int
-	sem       chan struct{}
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	closed    bool
-	closeDone chan struct{}
-	jobs      map[*job]struct{}
+	opts       Options
+	n          int
+	sem        chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	closed     bool
+	closeDone  chan struct{}
+	jobs       map[*job]struct{}
+	active     int
+	activeZero *sync.Cond
 }
 
 // NewRunner builds a Runner. n below one is treated as one. It starts no
@@ -77,7 +79,7 @@ func NewRunner(n int, opts Options) (*Runner, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Runner{
+	r := &Runner{
 		opts:      opts,
 		n:         n,
 		sem:       make(chan struct{}, n),
@@ -85,14 +87,18 @@ func NewRunner(n int, opts Options) (*Runner, error) {
 		cancel:    cancel,
 		closeDone: make(chan struct{}),
 		jobs:      make(map[*job]struct{}),
-	}, nil
+	}
+	r.activeZero = sync.NewCond(&r.mu)
+	return r, nil
 }
 
 // Size reports how many conversions may run at once.
 func (r *Runner) Size() int { return r.n }
 
-// Close stops accepting work, kills every active child group, and waits for
-// the children to be reaped. It is idempotent and safe during Run.
+// Close stops accepting work, kills every active child group, waits for the
+// children to be reaped, and waits for active Run calls to return. It is
+// idempotent and safe during Run, but must not be called from a Progress
+// callback because that callback runs on the Run goroutine Close waits for.
 func (r *Runner) Close() error {
 	r.mu.Lock()
 	if r.closed {
@@ -113,6 +119,13 @@ func (r *Runner) Close() error {
 		j.kill()
 		j.waitProc()
 	}
+
+	r.mu.Lock()
+	for r.active > 0 {
+		r.activeZero.Wait()
+	}
+	r.mu.Unlock()
+
 	close(r.closeDone)
 	return nil
 }
@@ -124,6 +137,22 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 	if err := ctx.Err(); err != nil {
 		return convert.Result{}, err
 	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return convert.Result{}, context.Canceled
+	}
+	r.active++
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.active--
+		if r.active == 0 {
+			r.activeZero.Broadcast()
+		}
+		r.mu.Unlock()
+	}()
+
 	select {
 	case <-ctx.Done():
 		return convert.Result{}, ctx.Err()

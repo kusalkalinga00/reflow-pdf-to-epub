@@ -1412,3 +1412,44 @@ func TestRunnerSourceReadFailureIsNotAnInputWriteFailure(t *testing.T) {
 		t.Errorf("Run took %v; a source failure should not wait for the input grace", elapsed)
 	}
 }
+
+func TestRunnerCloseWaitsForActiveRunToUnwind(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Setenv("REFLOW_WORKER_PIDFILE", pidFile)
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "hang")
+
+	baseline := runtime.NumGoroutine()
+	src := &blockingReaderAt{first: make(chan struct{}), release: make(chan struct{})}
+	runCh := goRun(runner, context.Background(), src, 8<<20, convert.DocOptions{Name: "book.pdf"})
+	select {
+	case <-src.first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("source was never read")
+	}
+	child := waitInts(t, pidFile, 1)[0]
+
+	closeCh := make(chan error, 1)
+	go func() { closeCh <- runner.Close() }()
+	waitGone(t, child)
+	select {
+	case err := <-closeCh:
+		t.Fatalf("Close returned (%v) before the active Run unwound", err)
+	default:
+	}
+
+	close(src.release)
+	res := waitRun(t, runCh)
+	if !errors.Is(res.err, context.Canceled) {
+		t.Errorf("Run error = %v, want context.Canceled", res.err)
+	}
+	select {
+	case err := <-closeCh:
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not return after Run unwound")
+	}
+	checkNoLeak(t, baseline)
+}
