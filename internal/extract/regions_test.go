@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/klippa-app/go-pdfium/requests"
-	"golang.org/x/image/draw"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
@@ -1128,91 +1127,162 @@ func TestRenderRegionsOversizedFormPathKeepsPixelSize(t *testing.T) {
 	}
 }
 
-func meanAbsDiffRGBA(a, b *image.RGBA) float64 {
-	ab, bb := a.Bounds(), b.Bounds()
-	if ab.Dx() != bb.Dx() || ab.Dy() != bb.Dy() {
-		return math.Inf(1)
-	}
-	var sum float64
-	var n int
-	for y := 0; y < ab.Dy(); y++ {
-		for x := 0; x < ab.Dx(); x++ {
-			ao := a.PixOffset(ab.Min.X+x, ab.Min.Y+y)
-			bo := b.PixOffset(bb.Min.X+x, bb.Min.Y+y)
-			for c := 0; c < 3; c++ {
-				sum += math.Abs(float64(a.Pix[ao+c]) - float64(b.Pix[bo+c]))
-				n++
+// rectEdges measures the left, top, right and bottom edges of a dark rectangle
+// on white from its integrated coverage profile, so antialiasing and one-pixel
+// thresholds do not bias the position.
+func rectEdges(img image.Image) (left, top, right, bottom float64, ok bool) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	cols := make([]float64, w)
+	rows := make([]float64, h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			luma := 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+			d := 255 - luma
+			if d < 0 {
+				d = 0
 			}
+			cols[x] += d
+			rows[y] += d
 		}
 	}
-	if n == 0 {
-		return 0
+	edges := func(profile []float64) (float64, float64, bool) {
+		var total, moment, peak float64
+		for i, v := range profile {
+			total += v
+			moment += (float64(i) + 0.5) * v
+			if v > peak {
+				peak = v
+			}
+		}
+		if peak <= 0 || total <= 0 {
+			return 0, 0, false
+		}
+		width := total / peak
+		center := moment / total
+		return center - width/2, center + width/2, true
 	}
-	return sum / float64(n)
+	l, r, okX := edges(cols)
+	t, bt, okY := edges(rows)
+	if !okX || !okY {
+		return 0, 0, 0, 0, false
+	}
+	return l, t, r, bt, true
 }
 
-// TestRenderRegionsOversizedMatches120DPIUpscale renders a page with an
-// oversized form path at 144 and 288 DPI and checks both match a 120 DPI
-// render upscaled to the requested pixel size, differing from a direct
-// high-DPI render. With detection switched off the direct render is used and
-// this test fails.
-func TestRenderRegionsOversizedMatches120DPIUpscale(t *testing.T) {
-	triangle := testpdf.Path{
-		Ops: []testpdf.PathOp{
-			{Op: "m", Args: []float64{20, 20}},
-			{Op: "l", Args: []float64{180, 20}},
-			{Op: "l", Args: []float64{20, 180}},
-			{Op: "h"},
-		},
-		Fill:    true,
-		FillRGB: regionRed,
-	}
-	pdf := testpdf.Build(1,
-		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
-		testpdf.WithPaths(1, triangle),
-		oversizedFormPath(),
-	)
-	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
-	e := newRegionExtractor(t)
-
-	for _, dpi := range []int{144, 288} {
-		t.Run(strconv.Itoa(dpi)+" DPI", func(t *testing.T) {
-			got := renderRegionImages(t, e, pdf, RegionRequest{Page: 1, BBox: bbox, DPI: dpi})[0]
-			if got == nil {
-				t.Fatal("oversized region image is nil")
-			}
-			decoded := decodeRegion(t, got)
-			gotRGBA, ok := decoded.(*image.RGBA)
-			if !ok {
-				gotRGBA = image.NewRGBA(decoded.Bounds())
-				draw.Draw(gotRGBA, gotRGBA.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-			}
-
-			// Reference: 120 DPI render cropped and upscaled to got's size.
-			ref := renderRegionDirect(t, e, pdf, regionOversizedDPI, bbox)
-			scaled := image.NewRGBA(image.Rect(0, 0, got.PixelWidth, got.PixelHeight))
-			draw.CatmullRom.Scale(scaled, scaled.Bounds(), ref, ref.Bounds(), draw.Src, nil)
-			refDiff := meanAbsDiffRGBA(gotRGBA, scaled)
-
-			// Direct render at the requested DPI, as code without the cap does.
-			direct := renderRegionDirect(t, e, pdf, dpi, bbox)
-			directRGBA := image.NewRGBA(image.Rect(0, 0, got.PixelWidth, got.PixelHeight))
-			if direct.Bounds().Dx() == got.PixelWidth && direct.Bounds().Dy() == got.PixelHeight {
-				copy(directRGBA.Pix, direct.Pix)
-			} else {
-				draw.CatmullRom.Scale(directRGBA, directRGBA.Bounds(), direct, direct.Bounds(), draw.Src, nil)
-			}
-			directDiff := meanAbsDiffRGBA(gotRGBA, directRGBA)
-
-			t.Logf("%d DPI: size %dx%d, diff vs 120-upscaled %.4f, diff vs direct render %.4f",
-				dpi, got.PixelWidth, got.PixelHeight, refDiff, directDiff)
-			if refDiff > 0.01 {
-				t.Errorf("output differs from 120 DPI upscaled reference by %.3f", refDiff)
-			}
-			if directDiff < 0.05 {
-				t.Errorf("output is indistinguishable from direct %d DPI render (diff %.3f); fixture cannot detect the cap", dpi, directDiff)
-			}
+// TestRenderRegionsOversizedEdgesMatchDirect288 compares many small boxes on
+// a non-zero-origin page at 288 DPI, for every rotation, against the same page
+// without the oversized form path (which renders directly at 288 DPI). Edges
+// measured by coverage may move by at most one output pixel; the pixels must
+// still differ from the direct render, proving the 120 DPI cap was applied.
+func TestRenderRegionsOversizedEdgesMatchDirect288(t *testing.T) {
+	const mediaBox = "[100 100 460 460]"
+	// One dark rectangle at a fractional position, with 12 small crop boxes
+	// whose fractional margins vary the requested-DPI pixel origins.
+	tx := 60.02
+	x0, x1 := 100+tx*3/5, 100+(tx+42)*3/5
+	paths := []testpdf.Path{filledRect(x0, x0, x1, x1, [3]float64{0, 0, 0})}
+	boxes := make([]idm.Rect, 0, 12)
+	for i := 0; i < 12; i++ {
+		fi := float64(i)
+		boxes = append(boxes, idm.Rect{
+			X0: x0 - (2.1 + fi*0.07),
+			Y0: x0 - (2.3 + fi*0.09),
+			X1: x1 + (2.6 + fi*0.05),
+			Y1: x1 + (2.8 + fi*0.04),
 		})
+	}
+	reqs := make([]RegionRequest, len(boxes))
+	for i, bbox := range boxes {
+		reqs[i] = RegionRequest{Page: 1, BBox: bbox, DPI: 288}
+	}
+	oversizedForm := testpdf.WithFormPaths(1, [6]float64{2000, 0, 0, 2000, -5000, -5000},
+		filledRect(0, 0, 1, 1, [3]float64{1, 1, 1}))
+	e := newRegionExtractor(t)
+	var globalMax, globalSum float64
+	var globalN int
+	for _, deg := range []int{0, 90, 180, 270} {
+		t.Run("rotate "+strconv.Itoa(deg), func(t *testing.T) {
+			base := []testpdf.Option{
+				testpdf.WithMediaBox(func(int) string { return mediaBox }),
+				testpdf.WithRotate(1, deg),
+				testpdf.WithPaths(1, paths...),
+			}
+			ordinary := testpdf.Build(1, base...)
+			oversized := testpdf.Build(1, append(base, oversizedForm)...)
+			refImages := renderRegionImages(t, e, ordinary, reqs...)
+			gotImages := renderRegionImages(t, e, oversized, reqs...)
+			var maxShift, sumShift float64
+			var count int
+			differing := 0
+			for i := range reqs {
+				ref, got := refImages[i], gotImages[i]
+				if ref == nil || got == nil {
+					t.Fatalf("box %d: nil image (ordinary %v, oversized %v)", i, ref, got)
+				}
+				if ref.PixelWidth != got.PixelWidth || ref.PixelHeight != got.PixelHeight {
+					t.Fatalf("box %d: size ordinary %dx%d, oversized %dx%d (%+v)",
+						i, ref.PixelWidth, ref.PixelHeight, got.PixelWidth, got.PixelHeight, reqs[i].BBox)
+				}
+				if !bytes.Equal(ref.Data, got.Data) {
+					differing++
+				}
+				rl, rt, rr, rb, rok := rectEdges(decodeRegion(t, ref))
+				gl, gt, gr, gb, gok := rectEdges(decodeRegion(t, got))
+				if !rok || !gok {
+					t.Fatalf("box %d: cannot measure rectangle edges", i)
+				}
+				for _, d := range []float64{gl - rl, gt - rt, gr - rr, gb - rb} {
+					if math.Abs(d) > maxShift {
+						maxShift = math.Abs(d)
+					}
+					if math.Abs(d) > 1 {
+						t.Errorf("box %d %+v: edge moved by %.2f px (ordinary %.2f/%.2f/%.2f/%.2f, oversized %.2f/%.2f/%.2f/%.2f)",
+							i, reqs[i].BBox, d, rl, rt, rr, rb, gl, gt, gr, gb)
+					}
+					sumShift += math.Abs(d)
+					count++
+				}
+			}
+			t.Logf("rotate %d: largest edge shift %.3f px, mean %.3f px (%d edges), %d/%d images differ",
+				deg, maxShift, sumShift/float64(count), count, differing, len(reqs))
+			if differing == 0 {
+				t.Error("oversized output is byte-identical to the direct 288 DPI render; cap was not applied")
+			}
+			if maxShift > globalMax {
+				globalMax = maxShift
+			}
+			globalSum += sumShift
+			globalN += count
+		})
+	}
+	t.Logf("all rotations: largest edge shift %.3f px, mean %.3f px (%d edges)",
+		globalMax, globalSum/float64(globalN), globalN)
+}
+
+// TestRenderRegionsOversizedOffPageSliver checks a box barely past the right
+// crop edge still yields the one-pixel-wide image the requested DPI gives,
+// instead of failing because the lower-DPI crop would be empty.
+func TestRenderRegionsOversizedOffPageSliver(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 400 450]" }),
+		testpdf.WithCropBox(func(int) string { return "[120 70 330 380]" }),
+		testpdf.WithPaths(1, filledRect(120, 70, 330, 380, [3]float64{0, 0, 0})),
+		testpdf.WithFormPaths(1, [6]float64{2000, 0, 0, 2000, -5000, -5000},
+			filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+	)
+	req := RegionRequest{
+		Page: 1,
+		BBox: idm.Rect{X0: 330.001, Y0: 163, X1: 340.001, Y1: 287},
+		DPI:  200,
+	}
+	img := renderRegionImages(t, newRegionExtractor(t), pdf, req)[0]
+	if img == nil {
+		t.Fatal("off-page sliver image is nil")
+	}
+	if img.PixelWidth != 1 || img.PixelHeight != 345 {
+		t.Errorf("sliver size = %dx%d, want 1x345", img.PixelWidth, img.PixelHeight)
 	}
 }
 
@@ -1302,7 +1372,10 @@ func TestRenderRegionsOrdinaryPageBytesUnchanged(t *testing.T) {
 func TestRenderRegionsOversizedCapMatchesRequestedSize(t *testing.T) {
 	pdf := testpdf.Build(1,
 		testpdf.WithMediaBox(func(int) string { return "[0 0 900 600]" }),
-		testpdf.WithPaths(1, filledRect(0, 0, 900, 600, regionRed)),
+		testpdf.WithPaths(1,
+			filledRect(0, 0, 450, 600, regionRed),
+			filledRect(450, 0, 900, 600, regionBlue),
+		),
 		testpdf.WithFormPaths(1, [6]float64{3000, 0, 0, 3000, -5000, -5000},
 			filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
 	)
@@ -1316,6 +1389,16 @@ func TestRenderRegionsOversizedCapMatchesRequestedSize(t *testing.T) {
 	}
 	if img.PixelWidth != 3200 || img.PixelHeight != 2133 {
 		t.Errorf("288 DPI capped size = %dx%d, want 3200x2133", img.PixelWidth, img.PixelHeight)
+	}
+	decoded := decodeRegion(t, img)
+	if b := decoded.Bounds(); b.Dx() != 3200 || b.Dy() != 2133 {
+		t.Errorf("decoded capped size = %dx%d, want 3200x2133", b.Dx(), b.Dy())
+	}
+	if !nearRGB(decoded.At(800, 1066), [3]uint8{255, 0, 0}, 20) {
+		t.Errorf("capped left half = %v, want red", decoded.At(800, 1066))
+	}
+	if !nearRGB(decoded.At(2400, 1066), [3]uint8{0, 0, 255}, 20) {
+		t.Errorf("capped right half = %v, want blue", decoded.At(2400, 1066))
 	}
 }
 
