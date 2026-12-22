@@ -998,7 +998,7 @@ func TestDefaultStylesheetStylesBulletListsInsideAsides(t *testing.T) {
 	for _, want := range []string{
 		"ul.bullets {",
 		"padding-left: 1.4em;",
-		"aside ul.bullets {",
+		"aside ul {",
 	} {
 		if !strings.Contains(DefaultStylesheet, want) {
 			t.Errorf("DefaultStylesheet missing %q:\n%s", want, DefaultStylesheet)

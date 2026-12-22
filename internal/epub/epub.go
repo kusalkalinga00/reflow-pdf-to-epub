@@ -137,8 +137,9 @@ ul.bullets {
   margin: 0.2em 0 0.6em;
   padding-left: 1.4em;
 }
-aside ul.bullets {
+aside ul {
   margin: 0.2em 0;
+  padding-left: 1.4em;
 }
 ol.toc, ul.index {
   list-style: none;
