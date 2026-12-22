@@ -91,7 +91,7 @@ func findOutlineMatch(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.ListItem != nil || p.Page != entry.Page || !matchableKind(p) {
+		if p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.TitleMatches(p.Text, entry.Title) {
@@ -137,7 +137,7 @@ func findMergedHeading(items []workItem, entry idm.OutlineEntry) int {
 			continue
 		}
 		p := item.p
-		if p.ListItem != nil || p.Page != entry.Page || !matchableKind(p) {
+		if p.Page != entry.Page || !matchableKind(p) {
 			continue
 		}
 		if !idm.InHeadingWindow(entry, p.Box.Y1) {
