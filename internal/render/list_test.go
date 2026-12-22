@@ -1312,3 +1312,47 @@ func TestGroupParagraphsSameBaselineFragmentStaysWithItem(t *testing.T) {
 		t.Errorf("following paragraph = %+v", paras[1])
 	}
 }
+
+func TestGroupParagraphsShortFirstLineKeepsItsContinuation(t *testing.T) {
+	for _, lead := range []string{"• Read the invented manual:", "• Read the invented manual."} {
+		paras := GroupParagraphs([]idm.Block{
+			bodyLine("Invented lead-in prose before the list.", 1, 620, 72, 400, 10),
+			bodyLine(lead, 1, 600, 72, 250, 10),
+			bodyLine("https://example.test/invented/manual", 1, 588, 84, 300, 10),
+			bodyLine("An invented paragraph follows the item.", 1, 568, 72, 400, 10),
+			bodyLine("Its second line returns to the left margin.", 1, 556, 72, 400, 10),
+		})
+		if len(paras) != 3 || paras[1].ListItem == nil ||
+			paras[1].Text != lead+" https://example.test/invented/manual" {
+			t.Errorf("item was split: %v", texts(paras))
+		}
+	}
+	// After a colon even a capitalised line belongs to the item.
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Read the invented manual:", 1, 600, 72, 250, 10),
+		bodyLine("Invented Manual, second edition", 1, 588, 84, 300, 10),
+		bodyLine("An invented paragraph follows the item.", 1, 568, 72, 400, 10),
+	})
+	if len(paras) != 2 || paras[0].Text != "• Read the invented manual: Invented Manual, second edition" {
+		t.Errorf("item was split: %v", texts(paras))
+	}
+}
+
+func TestGroupParagraphsSubscriptInkDoesNotCutItem(t *testing.T) {
+	first := bodyLine("• Invented item opens with an H2O subscript", 1, 600, 72, 300, 10)
+	first.BBox.Y0, first.BBox.Y1 = 596, 612
+	fragment := bodyLine("and subscript", 1, 596, 302, 400, 10)
+	fragment.BBox.Y1 = 610
+	tall := bodyLine("• Invented item opens with a long clause", 1, 600, 72, 300, 10)
+	tall.BBox.Y1 = 612
+	rest := []idm.Block{
+		bodyLine("Ends its sentence.", 1, 588, 84, 180, 10),
+		bodyLine("and continues with a subscript H2O here.", 1, 574, 84, 300, 10),
+	}
+	for name, lead := range map[string][]idm.Block{"ink": {first}, "fragment": {tall, fragment}} {
+		paras := GroupParagraphs(append(lead, rest...))
+		if len(paras) != 1 || paras[0].ListItem == nil {
+			t.Errorf("%s: item was cut: %v", name, texts(paras))
+		}
+	}
+}

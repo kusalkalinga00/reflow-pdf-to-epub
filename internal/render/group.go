@@ -909,14 +909,6 @@ func classifyHeadings(paras []Paragraph) {
 	}
 }
 
-// bodySize returns the size that most of the text is set in, weighted by
-// character count rather than paragraph count.
-//
-// A plain median over paragraphs is wrong on short documents: one 20pt title
-// and one 10pt paragraph give a median of 15, which makes the title look
-// ordinary. Weighting by characters answers the actual question - what size is
-// the body text - and stays stable as a book grows. Code is excluded: a
-// listing's small face is not prose and must not move the body size.
 // pageBodySizes estimates each page's body text size the same way bodySize
 // does for the document: character-weighted rather than paragraph-weighted.
 func pageBodySizes(blocks []idm.Block) map[int]float64 {
@@ -963,6 +955,14 @@ func pageBodySizes(blocks []idm.Block) map[int]float64 {
 	return out
 }
 
+// bodySize returns the size that most of the text is set in, weighted by
+// character count rather than paragraph count.
+//
+// A plain median over paragraphs is wrong on short documents: one 20pt title
+// and one 10pt paragraph give a median of 15, which makes the title look
+// ordinary. Weighting by characters answers the actual question - what size is
+// the body text - and stays stable as a book grows. Code is excluded: a
+// listing's small face is not prose and must not move the body size.
 func bodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0

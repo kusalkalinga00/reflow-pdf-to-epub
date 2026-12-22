@@ -123,15 +123,16 @@ func fontSizesMatch(a, b float64) bool {
 // when the item's font size matches the page body size, else a fixed multiple
 // of the item's font size. It never uses the candidate gap.
 func expectedItemPitch(prev Paragraph, pagePitch, pageBodySize float64) float64 {
-	if prev.minListGap > 0 {
-		return prev.minListGap
-	}
 	itemSize := prev.tailEmSize
 	if itemSize <= 0 {
 		itemSize = prev.FontSize
 	}
 	if itemSize <= 0 {
 		itemSize = prev.tailFontSize
+	}
+	if prev.minListGap > 0 {
+		// Subscript ink can shrink a measured gap below any real line pitch.
+		return math.Max(prev.minListGap, itemLinePitchFactor*itemSize)
 	}
 	if itemSize <= 0 {
 		return 0
@@ -152,7 +153,7 @@ func expectedItemPitch(prev Paragraph, pagePitch, pageBodySize float64) float64 
 //   - when the gap to next is clearly larger than the item's expected pitch
 //     (with slack larger than any descender difference), or
 //   - when the item is still one line (its text margin is unknown), the gap is
-//     normal, and next is an indented first line followed by a line returning
+//     normal, and next opens like a sentence on an indented line followed by a line returning
 //     to the local left margin.
 //
 // Otherwise the line stays in the item. A wrapped item with a normal gap is
@@ -177,7 +178,8 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 		// Same-baseline fragments are part of the line, not a new paragraph.
 		return false
 	}
-	if !endsClosedParagraph(prev.tailText) {
+	// A closing colon introduces the rest of the item, so it ends nothing.
+	if !endsClosedParagraph(prev.tailText) || strings.HasSuffix(strings.TrimSpace(prev.tailText), ":") {
 		return false
 	}
 	width := prev.columnRight - prev.columnLeft
@@ -188,7 +190,7 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 		gap > expected+math.Max(1.0, 0.5*size) {
 		return true
 	}
-	if prev.ListItem.TextX == 0 {
+	if prev.ListItem.TextX == 0 && startsNewBlock(strings.TrimSpace(next.Text)) {
 		tol := math.Max(listXTolerance, 0.25*size)
 		if next.BBox.X0 > prev.columnLeft+tol &&
 			linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, prev.ListItem.BulletX, size) {
