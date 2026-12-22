@@ -108,15 +108,18 @@ func TestMonoAdvanceFallsBackToEmSize(t *testing.T) {
 // fakeTextPage implements textPageAPI for loader tests. Each hook can fail
 // independently to mimic a plain PDFium build or a broken page.
 type fakeTextPage struct {
-	loadErr    error
-	countErr   error
-	originErr  error
-	looseErr   error
-	closeErr   error
-	count      int
-	origins    []float64
-	looseBoxes []structs.FPDF_FS_RECTF
-	closed     int
+	loadErr      error
+	countErr     error
+	originErr    error
+	looseErr     error
+	unicodeErr   error
+	closeErr     error
+	count        int
+	origins      []float64
+	looseBoxes   []structs.FPDF_FS_RECTF
+	unicodes     []uint
+	closed       int
+	unicodeCalls int
 }
 
 func (f *fakeTextPage) FPDFText_LoadPage(*requests.FPDFText_LoadPage) (*responses.FPDFText_LoadPage, error) {
@@ -153,6 +156,18 @@ func (f *fakeTextPage) FPDFText_GetLooseCharBox(req *requests.FPDFText_GetLooseC
 		r = f.looseBoxes[req.Index]
 	}
 	return &responses.FPDFText_GetLooseCharBox{Index: req.Index, Rect: r}, nil
+}
+
+func (f *fakeTextPage) FPDFText_GetUnicode(req *requests.FPDFText_GetUnicode) (*responses.FPDFText_GetUnicode, error) {
+	f.unicodeCalls++
+	if f.unicodeErr != nil {
+		return nil, f.unicodeErr
+	}
+	u := uint(0)
+	if req.Index >= 0 && req.Index < len(f.unicodes) {
+		u = f.unicodes[req.Index]
+	}
+	return &responses.FPDFText_GetUnicode{Index: req.Index, Unicode: u}, nil
 }
 
 func (f *fakeTextPage) FPDFText_ClosePage(*requests.FPDFText_ClosePage) (*responses.FPDFText_ClosePage, error) {
