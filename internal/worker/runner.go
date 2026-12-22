@@ -38,6 +38,9 @@ var (
 	// stderrDrainGrace bounds the last read of child stderr after the child
 	// has been reaped, in case a leftover grandchild holds it open.
 	stderrDrainGrace = 250 * time.Millisecond
+	// stdinFailGrace is how long to wait for the child's stdout verdict after
+	// the child closed its input or died mid-write.
+	stdinFailGrace = 1 * time.Second
 )
 
 // killGroup is a variable so tests can observe group signals.
@@ -184,6 +187,8 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 	}()
 
 	var outcome *readOutcome
+	var inputTimer *time.Timer
+	var inputTimerC <-chan time.Time
 	for outcome == nil && failure == nil {
 		select {
 		case p := <-j.progressCh:
@@ -195,11 +200,27 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 		case o := <-j.outcomeCh:
 			outcome = &o
 		case wf := <-j.writerErrCh:
-			failure = wf.err
-			abnormal = wf.died
+			if wf.died {
+				// The child closed its input or died mid-write. Its error
+				// frame, or stdout EOF, decides the outcome; only fall back
+				// to a plain failure if stdout never speaks.
+				if inputTimer == nil {
+					inputTimer = time.NewTimer(stdinFailGrace)
+					inputTimerC = inputTimer.C
+				}
+			} else {
+				failure = wf.err
+			}
+		case <-inputTimerC:
+			failure = errStoppedUnexpectedly
+			abnormal = true
+			inputTimerC = nil
 		case <-jobCtx.Done():
 			failure = jobContextError(ctx, jobCtx)
 		}
+	}
+	if inputTimer != nil {
+		inputTimer.Stop()
 	}
 
 	if failure == nil && outcome != nil {
@@ -522,12 +543,6 @@ func (j *job) reportWriterError(err error, died bool) {
 	case <-j.stop:
 		return
 	default:
-	}
-	if died {
-		// Writing to the child failed, so it closed its input or died. Its
-		// stderr and exit status carry the diagnostics; the job gets a plain
-		// sentence.
-		err = errStoppedUnexpectedly
 	}
 	select {
 	case j.writerErrCh <- writerFailure{err: err, died: died}:

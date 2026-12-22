@@ -79,6 +79,18 @@ func TestHelperProcess(t *testing.T) {
 		writeRawFile()
 		os.Exit(envInt("REFLOW_WORKER_EXIT", 0))
 
+	case "error-no-read":
+		payload, _ := json.Marshal(errorWire{
+			Kind:    kindEncrypted,
+			Message: "pdf requires a password: it is encrypted",
+		})
+		os.Stdout.Write(frameBytes(frameError, payload))
+		os.Exit(2)
+
+	case "close-stdin-hang":
+		_ = os.Stdin.Close()
+		hang()
+
 	case "error-hang":
 		consumeRequest()
 		spawnGrandchild()

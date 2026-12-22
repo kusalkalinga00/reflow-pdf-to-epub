@@ -1346,3 +1346,69 @@ func TestRunnerStderrDrainDoesNotHangOnLeftoverGrandchild(t *testing.T) {
 	}
 	waitGone(t, grandchild)
 }
+
+type errorReaderAt struct{ err error }
+
+func (r errorReaderAt) ReadAt([]byte, int64) (int, error) { return 0, r.err }
+
+type zeroReaderAt struct{}
+
+func (zeroReaderAt) ReadAt(p []byte, off int64) (int, error) { return len(p), nil }
+
+func TestRunnerInputWriteFailureWaitsForErrorFrame(t *testing.T) {
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "error-no-read")
+
+	// 8 MiB makes the parent's stdin writer hit EPIPE while the child is
+	// exiting, which used to race the child's error frame.
+	const size = 8 << 20
+	for i := 0; i < 20; i++ {
+		_, err := runner.Run(context.Background(), zeroReaderAt{}, size, convert.DocOptions{Name: "book.pdf"})
+		if err == nil || err.Error() != "pdf requires a password: it is encrypted" {
+			t.Fatalf("run %d: error = %v, want the child's error frame", i, err)
+		}
+		if !errors.Is(err, ingest.ErrEncrypted) {
+			t.Fatalf("run %d: errors.Is(ErrEncrypted) = false", i)
+		}
+	}
+}
+
+func TestRunnerInputWriteFailureFallsBackAfterGrace(t *testing.T) {
+	oldGrace := stdinFailGrace
+	stdinFailGrace = 40 * time.Millisecond
+	defer func() { stdinFailGrace = oldGrace }()
+
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Setenv("REFLOW_WORKER_PIDFILE", pidFile)
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "close-stdin-hang")
+
+	start := time.Now()
+	_, err := runner.Run(context.Background(), zeroReaderAt{}, 8<<20, convert.DocOptions{Name: "book.pdf"})
+	if err == nil || err.Error() != errStoppedUnexpectedly.Error() {
+		t.Fatalf("error = %v, want %q", err, errStoppedUnexpectedly.Error())
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Run took %v, want the fallback grace to fire quickly", elapsed)
+	}
+	child := waitInts(t, pidFile, 1)[0]
+	waitGone(t, child)
+}
+
+func TestRunnerSourceReadFailureIsNotAnInputWriteFailure(t *testing.T) {
+	oldGrace := stdinFailGrace
+	stdinFailGrace = 5 * time.Second
+	defer func() { stdinFailGrace = oldGrace }()
+
+	runner, modeFile := modeRunner(t, 1, Options{})
+	setMode(t, modeFile, "hang")
+
+	start := time.Now()
+	_, err := runner.Run(context.Background(), errorReaderAt{err: errors.New("disk on fire")}, 1024, convert.DocOptions{Name: "book.pdf"})
+	if err == nil || !strings.Contains(err.Error(), "read source") || !strings.Contains(err.Error(), "disk on fire") {
+		t.Fatalf("error = %v, want the source read failure", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Run took %v; a source failure should not wait for the input grace", elapsed)
+	}
+}
