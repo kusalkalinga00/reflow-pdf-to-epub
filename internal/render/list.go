@@ -15,6 +15,10 @@ import (
 // not bulleted items, and a plain middle dot is ordinary punctuation.
 const itemBullets = "•●▪■◦"
 
+// nestedBullets mark a nested list item under an open bullet item. They are
+// not bullets on their own: a dash before anything else is ordinary prose.
+const nestedBullets = "-–"
+
 // listXTolerance is the small alignment slack, in points, allowed when
 // comparing a line's left edge with a bullet margin.
 const listXTolerance = 1.0
@@ -37,10 +41,46 @@ func startsBullet(text string) bool {
 	return unicode.IsSpace(next)
 }
 
-// isAsideListItem reports whether block opens a bulleted item in an aside body.
-// Bullets outside asides stay body prose for now.
-func isAsideListItem(b idm.Block) bool {
-	return b.Aside != nil && b.Aside.Role == "body" && startsBullet(b.Text)
+// startsNestedMarker reports whether text opens with an en dash or hyphen and
+// a space. A dash glued to a word or an em dash is ordinary prose.
+func startsNestedMarker(text string) bool {
+	trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
+	if trimmed == "" {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(trimmed)
+	if !strings.ContainsRune(nestedBullets, r) || size >= len(trimmed) {
+		return false
+	}
+	next, _ := utf8.DecodeRuneInString(trimmed[size:])
+	return unicode.IsSpace(next)
+}
+
+// isListItemBlock reports whether block opens a bulleted list item.
+//
+// Boxed lists keep their existing rule: a body-role aside line with a bullet.
+// Body text opens an item only when a paragraph block is non-monospace and
+// starts with a bullet glyph followed by a space. Other kinds (headings,
+// captions, footnotes, contents/index rows, code and furniture) stay as they
+// are, and bullets in non-body aside roles stay prose.
+func isListItemBlock(b idm.Block) bool {
+	if b.Aside != nil {
+		return b.Aside.Role == "body" && startsBullet(b.Text)
+	}
+	return b.Kind == idm.KindParagraph && !b.Mono && startsBullet(b.Text)
+}
+
+// isNestedItemBlock reports whether block can be a nested list item marker.
+// Whether the dash really opens a Depth 1 item depends on the open list item
+// before it, which grouping decides.
+func isNestedItemBlock(b idm.Block) bool {
+	if b.Kind != idm.KindParagraph || b.Mono {
+		return false
+	}
+	if b.Aside != nil && b.Aside.Role != "body" {
+		return false
+	}
+	return startsNestedMarker(b.Text)
 }
 
 // listContinues reports whether next is a wrapped continuation of prev's list
@@ -64,11 +104,86 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 	return true
 }
 
-// stripBullet removes the leading bullet marker and the spacing after it from
+// indentedProseAfterList reports whether next opens an ordinary prose
+// paragraph after a wrapped list item rather than continuing the item. The
+// text margin alone cannot tell the two apart when a paragraph's first-line
+// indent lands on the item's text margin, so the page's own evidence decides:
+//
+//   - the vertical gap to next is larger than the item's own line pitch;
+//   - the item's last line closes a sentence well short of the column's right
+//     edge (a wrapped line would run out to the margin or break mid-sentence);
+//   - the lines after next return to the column's left margin.
+//
+// All three must hold. Any one alone is ordinary ragged typography: a short
+// line, an uneven leading, or a hanging indent.
+func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, index int) bool {
+	if prev.ListItem == nil || prev.ListItem.TextX <= 0 || prev.listPitch <= 0 {
+		return false
+	}
+	size := next.FontSize
+	if size <= 0 {
+		size = prev.FontSize
+	}
+	if size <= 0 || math.Abs(next.BBox.X0-prev.ListItem.TextX) > 0.5*size {
+		return false
+	}
+	tail := paragraphTail(prev)
+	gap := tail.Y0 - next.BBox.Y0
+	if gap <= prev.listPitch+math.Max(0.5, 0.1*size) {
+		return false
+	}
+	if !endsClosedParagraph(prev.tailText) {
+		return false
+	}
+	width := prev.columnRight - prev.columnLeft
+	if width <= 0 || prev.columnRight-tail.X1 <= math.Max(3*size, 0.15*width) {
+		return false
+	}
+	return linesReturnToColumnLeft(blocks, index+1, next, prev.columnLeft, size)
+}
+
+// linesReturnToColumnLeft looks for a following line of the same paragraph at
+// the page's left text margin, left of next's indented first line.
+func linesReturnToColumnLeft(blocks []idm.Block, start int, next idm.Block, columnLeft, size float64) bool {
+	tol := math.Max(0.5, 0.25*size)
+	for k := start; k < len(blocks) && k < start+3; k++ {
+		nb := blocks[k]
+		if nb.Kind.IsFurniture() {
+			continue
+		}
+		if nb.Page != next.Page || asideKey(nb.Aside) != asideKey(next.Aside) {
+			return false
+		}
+		if nb.Kind != idm.KindParagraph || nb.Mono {
+			return false
+		}
+		if strings.TrimSpace(nb.Text) == "" {
+			continue
+		}
+		if startsBullet(nb.Text) || startsNestedMarker(nb.Text) {
+			return false
+		}
+		x0 := nb.BBox.X0
+		if x0 <= columnLeft+tol && x0 < next.BBox.X0-tol {
+			return true
+		}
+		if math.Abs(x0-next.BBox.X0) <= 0.5*size {
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+// stripBullet removes the leading item marker and the spacing after it from
 // a paragraph, adjusting spans so they still concatenate to the text. The
-// glyph becomes structure: it stays in Paragraph.Text for metrics but is
-// dropped from the XHTML.
+// marker becomes structure: it stays in Paragraph.Text for metrics but is
+// dropped from the XHTML. A Depth 1 item drops its dash marker the same way.
 func stripBullet(p Paragraph) (string, []idm.Span) {
+	markers := itemBullets
+	if p.ListItem != nil && p.ListItem.Depth > 0 {
+		markers = nestedBullets
+	}
 	start := 0
 	for start < len(p.Text) {
 		r, size := utf8.DecodeRuneInString(p.Text[start:])
@@ -81,7 +196,7 @@ func stripBullet(p Paragraph) (string, []idm.Span) {
 		return p.Text, p.Spans
 	}
 	r, size := utf8.DecodeRuneInString(p.Text[start:])
-	if !strings.ContainsRune(itemBullets, r) {
+	if !strings.ContainsRune(markers, r) {
 		return p.Text, p.Spans
 	}
 	cut := start + size
@@ -114,13 +229,48 @@ func stripBullet(p Paragraph) (string, []idm.Span) {
 // listXHTML renders one run of bulleted list items as a single <ul>. refs is
 // the chapter's inline note references keyed by paragraph index, and base is
 // the index of items[0], so the note reference for items[k] is refs[base+k].
+// Depth 1 items render as a nested <ul class="bullets"> inside their parent's
+// <li>.
 func listXHTML(items []Paragraph, refs map[int]*noteref, base int, resolve func(string) (string, bool)) string {
 	var b strings.Builder
 	b.WriteString("<ul class=\"bullets\">\n")
-	for k, p := range items {
+	for k := 0; k < len(items); {
+		p := items[k]
 		text, spans := stripBullet(p)
-		fmt.Fprintf(&b, "<li>%s</li>\n", inlineXHTML(text, spans, refs[base+k], resolve))
+		if listItemDepth(p) > 0 {
+			// Defensive: a run that starts on a nested item (for example
+			// after a section anchor split the list) still renders as a
+			// top-level item rather than a stray nested <ul>.
+			fmt.Fprintf(&b, "<li>%s</li>\n", inlineXHTML(text, spans, refs[base+k], resolve))
+			k++
+			continue
+		}
+		b.WriteString("<li>")
+		b.WriteString(inlineXHTML(text, spans, refs[base+k], resolve))
+		j := k + 1
+		if j < len(items) && listItemDepth(items[j]) > 0 {
+			b.WriteString("<ul class=\"bullets\">")
+			for j < len(items) && listItemDepth(items[j]) > 0 {
+				childText, childSpans := stripBullet(items[j])
+				b.WriteString("<li>")
+				b.WriteString(inlineXHTML(childText, childSpans, refs[base+j], resolve))
+				b.WriteString("</li>")
+				j++
+			}
+			b.WriteString("</ul>")
+		}
+		b.WriteString("</li>\n")
+		k = j
 	}
 	b.WriteString("</ul>\n")
 	return b.String()
+}
+
+// listItemDepth is the nesting depth of a list item; hand-built paragraphs
+// without ListItem metadata are Depth 0 items.
+func listItemDepth(p Paragraph) int {
+	if p.ListItem == nil {
+		return 0
+	}
+	return p.ListItem.Depth
 }

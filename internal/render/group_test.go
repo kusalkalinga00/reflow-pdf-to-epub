@@ -526,13 +526,24 @@ func TestGroupParagraphsIndentSkipsListItemsAndMarginNotes(t *testing.T) {
 	}
 
 	t.Run("next line starts a list marker", func(t *testing.T) {
-		for _, marker := range []string{"• bullet item starts here", "– nested bullet item", "— dash item", "→ arrow item", "● dot item", "1. numbered item", "2) parenthesised number"} {
+		for _, marker := range []string{"– nested bullet item", "— dash item", "→ arrow item", "1. numbered item", "2) parenthesised number"} {
 			paras := GroupParagraphs([]idm.Block{
 				prose("A lead-in line closes with a colon:", 72, 300),
 				nextLine(marker, 90, 300),
 			})
 			if len(paras) != 1 {
 				t.Errorf("marker %q caused an indent split: %v", marker, texts(paras))
+			}
+		}
+		// A body bullet is a list item now, so the lead-in prose stays its
+		// own paragraph and the bullet opens a separate item.
+		for _, marker := range []string{"• bullet item starts here", "● dot item"} {
+			paras := GroupParagraphs([]idm.Block{
+				prose("A lead-in line closes with a colon:", 72, 300),
+				nextLine(marker, 90, 300),
+			})
+			if len(paras) != 2 || paras[0].ListItem != nil || paras[1].ListItem == nil {
+				t.Errorf("body marker %q did not open a separate item: %v", marker, texts(paras))
 			}
 		}
 	})

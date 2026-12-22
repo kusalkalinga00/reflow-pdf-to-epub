@@ -489,31 +489,53 @@ func TestChapterListRunsStopAtAsideBoundary(t *testing.T) {
 	}
 }
 
-func TestGroupParagraphsBulletsOutsideBodyAsideUnchanged(t *testing.T) {
+func TestGroupParagraphsBodyBulletsBecomeItemsAndNonBodyStayProse(t *testing.T) {
 	blocks := []idm.Block{
 		boxLine("• First invented item.", 1, 540, 72, 10, nil),
 		boxLine("• Second invented item.", 1, 528, 72, 10, nil),
 	}
 	paras := GroupParagraphs(blocks)
-	if len(paras) != 1 {
-		t.Fatalf("outside-aside bullets got %d paragraphs, want the merged prose paragraph: %v", len(paras), texts(paras))
+	if len(paras) != 2 {
+		t.Fatalf("body bullets got %d paragraphs, want two items: %v", len(paras), texts(paras))
 	}
-	if paras[0].ListItem != nil || paras[0].Text != "• First invented item. • Second invented item." {
-		t.Errorf("outside-aside paragraph = %+v, want unchanged prose", paras[0])
+	for i, want := range []string{"• First invented item.", "• Second invented item."} {
+		if paras[i].ListItem == nil || paras[i].ListItem.Depth != 0 || paras[i].Text != want {
+			t.Errorf("body item %d = %+v, want Depth 0 item %q", i, paras[i], want)
+		}
 	}
 	body, _ := structureRenderChapter(paras)
-	if strings.Contains(body, "<ul") {
-		t.Errorf("outside-aside bullets rendered as a list:\n%s", body)
-	}
-	if !strings.Contains(body, "<p>• First invented item. • Second invented item.</p>") {
-		t.Errorf("outside-aside bullets lost their glyphs:\n%s", body)
+	want := "<ul class=\"bullets\">\n" +
+		"<li>First invented item.</li>\n" +
+		"<li>Second invented item.</li>\n" +
+		"</ul>\n"
+	if !strings.Contains(body, want) {
+		t.Errorf("body bullets not rendered as a list:\n%s", body)
 	}
 
+	// A caption-role aside line is not body text: its bullet stays prose.
 	caption := &idm.Aside{ID: "aside-1", Kind: "note", Title: "NOTE", Role: "caption"}
 	block := boxLine("• Caption-role bullet stays prose.", 1, 500, 72, 10, caption)
 	paras = GroupParagraphs([]idm.Block{block})
 	if len(paras) != 1 || paras[0].ListItem != nil || paras[0].Text != "• Caption-role bullet stays prose." {
 		t.Errorf("non-body aside bullet = %+v, want plain prose", paras)
+	}
+
+	// Bullets in kinds other than a paragraph stay as they are.
+	for _, kind := range []idm.Kind{idm.KindHeading, idm.KindCaption, idm.KindFootnote, idm.KindList} {
+		b := boxLine("• Non-paragraph bullet stays as it is.", 1, 500, 72, 10, nil)
+		b.Kind = kind
+		paras = GroupParagraphs([]idm.Block{b})
+		if len(paras) != 1 || paras[0].ListItem != nil {
+			t.Errorf("%s bullet became an item: %+v", kind, paras)
+		}
+	}
+
+	// Monospace body bullets are listings, not list items.
+	mono := boxLine("• Code-like bullet stays prose.", 1, 500, 72, 10, nil)
+	mono.Mono = true
+	paras = GroupParagraphs([]idm.Block{mono})
+	if len(paras) != 1 || paras[0].ListItem != nil {
+		t.Errorf("monospace bullet became an item: %+v", paras)
 	}
 }
 
@@ -564,4 +586,324 @@ func TestListNoteReferenceStaysOnMarkerAfterBulletStripped(t *testing.T) {
 			t.Errorf("without spans a reference attached to the wrong place:\n%s", got)
 		}
 	})
+}
+
+// bodyLine builds an invented paragraph line with explicit horizontal bounds
+// so list tests can control column geometry.
+func bodyLine(text string, page int, y0, x0, x1, size float64) idm.Block {
+	return idm.Block{
+		Kind: idm.KindParagraph, Text: text, Page: page,
+		BBox:     idm.Rect{X0: x0, Y0: y0, X1: x1, Y1: y0 + size},
+		FontSize: size, EmSize: size,
+	}
+}
+
+func TestGroupParagraphsBodyListWrapsAndHyphenatedWord(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("Invented lead-in prose before the list.", 1, 560, 72, 320, 10),
+		bodyLine("• First invented item that", 1, 540, 72, 320, 10),
+		bodyLine("wraps onto a second line.", 1, 528, 84, 320, 10),
+		bodyLine("• Second invented item with an exam-", 1, 516, 72, 320, 10),
+		bodyLine("ple hyphenated word.", 1, 504, 84, 320, 10),
+	})
+	if len(paras) != 3 {
+		t.Fatalf("got %d paragraphs, want lead-in + two items: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem != nil {
+		t.Errorf("lead-in prose became an item: %+v", paras[0])
+	}
+	want := []struct {
+		text  string
+		textX float64
+	}{
+		{"• First invented item that wraps onto a second line.", 84},
+		{"• Second invented item with an example hyphenated word.", 84},
+	}
+	for i, tc := range want {
+		p := paras[i+1]
+		if p.ListItem == nil || p.ListItem.Depth != 0 || p.ListItem.BulletX != 72 || p.ListItem.TextX != tc.textX {
+			t.Errorf("item %d metadata = %+v, want Depth 0 BulletX 72 TextX %v", i, p.ListItem, tc.textX)
+		}
+		if p.Text != tc.text {
+			t.Errorf("item %d text = %q, want %q", i, p.Text, tc.text)
+		}
+	}
+	// The bullet glyphs stay in Paragraph.Text for text metrics.
+	if got := ParagraphText(paras); !strings.Contains(got, "• First invented item") {
+		t.Errorf("ParagraphText lost the bullet glyph: %q", got)
+	}
+	body, _ := structureRenderChapter(paras)
+	wantBody := "<ul class=\"bullets\">\n" +
+		"<li>First invented item that wraps onto a second line.</li>\n" +
+		"<li>Second invented item with an example hyphenated word.</li>\n" +
+		"</ul>\n"
+	if !strings.Contains(body, wantBody) {
+		t.Errorf("body list markup =\n%s\nwant:\n%s", body, wantBody)
+	}
+}
+
+func TestGroupParagraphsBodyItemKeepsLinkAndCodeSpans(t *testing.T) {
+	b := bodyLine("• Use code and link here.", 1, 540, 72, 320, 10)
+	b.Spans = []idm.Span{
+		{Text: "• Use "},
+		{Text: "code", Mono: true},
+		{Text: " and "},
+		{Text: "link", Href: "https://example.test/item"},
+		{Text: " here."},
+	}
+	paras := GroupParagraphs([]idm.Block{b})
+	if len(paras) != 1 || paras[0].ListItem == nil {
+		t.Fatalf("paragraph = %+v, want one list item", paras)
+	}
+	body, _ := structureRenderChapter(paras)
+	want := "<li>Use <code>code</code> and <a href=\"https://example.test/item\">link</a> here.</li>\n"
+	if !strings.Contains(body, want) {
+		t.Errorf("inline spans lost in list item:\n%s\nwant %q", body, want)
+	}
+	if strings.Contains(body, "•") {
+		t.Errorf("bullet glyph leaked into rendered item:\n%s", body)
+	}
+}
+
+func TestGroupParagraphsNestedItemsAndReturnToDepthZero(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented models are trained in steps:", 1, 540, 72, 320, 10),
+		bodyLine("– First, an invented nested step wraps", 1, 528, 84, 320, 10),
+		bodyLine("onto a second line.", 1, 516, 96, 320, 10),
+		bodyLine("– Then, an invented nested step.", 1, 504, 84, 320, 10),
+		bodyLine("• A later invented item returns to depth zero.", 1, 492, 72, 320, 10),
+	})
+	if len(paras) != 4 {
+		t.Fatalf("got %d paragraphs, want parent + two nested + return: %v", len(paras), texts(paras))
+	}
+	wantDepths := []int{0, 1, 1, 0}
+	wantBulletX := []float64{72, 84, 84, 72}
+	for i, wantDepth := range wantDepths {
+		p := paras[i]
+		if p.ListItem == nil {
+			t.Fatalf("paragraph %d is not an item: %q", i, p.Text)
+		}
+		if p.ListItem.Depth != wantDepth || p.ListItem.BulletX != wantBulletX[i] {
+			t.Errorf("item %d = %+v, want Depth %d BulletX %v", i, *p.ListItem, wantDepth, wantBulletX[i])
+		}
+	}
+	if paras[1].ListItem.TextX != 96 {
+		t.Errorf("nested item text margin = %v, want 96", paras[1].ListItem.TextX)
+	}
+	if paras[1].Text != "– First, an invented nested step wraps onto a second line." {
+		t.Errorf("nested text = %q", paras[1].Text)
+	}
+	if !strings.Contains(ParagraphText(paras), "– First, an invented nested step") {
+		t.Errorf("ParagraphText lost the nested dash glyph")
+	}
+	body, _ := structureRenderChapter(paras)
+	want := "<ul class=\"bullets\">\n" +
+		"<li>Invented models are trained in steps:<ul class=\"bullets\"><li>First, an invented nested step wraps onto a second line.</li><li>Then, an invented nested step.</li></ul></li>\n" +
+		"<li>A later invented item returns to depth zero.</li>\n" +
+		"</ul>\n"
+	if !strings.Contains(body, want) {
+		t.Errorf("nested list markup =\n%s\nwant:\n%s", body, want)
+	}
+	if strings.Contains(body, "– First") || strings.Contains(body, "– Then") {
+		t.Errorf("nested dash marker leaked into rendered item:\n%s", body)
+	}
+}
+
+func TestGroupParagraphsDashLinesWithoutOpenItemStayProse(t *testing.T) {
+	cases := []struct {
+		name      string
+		lines     []idm.Block
+		wantItems int
+	}{
+		{"en dash alone", []idm.Block{
+			bodyLine("– Invented dialogue line with no list above.", 1, 540, 84, 320, 10),
+		}, 0},
+		{"hyphen dialogue", []idm.Block{
+			bodyLine("- Invented dialogue line said the speaker.", 1, 540, 72, 320, 10),
+			bodyLine("– Another invented dialogue reply.", 1, 528, 72, 320, 10),
+		}, 0},
+		{"dash after item indented too little", []idm.Block{
+			bodyLine("• Invented item stays one line.", 1, 540, 72, 320, 10),
+			bodyLine("– Too close to the item bullet.", 1, 528, 74, 320, 10),
+		}, 1},
+		{"em dash attribution", []idm.Block{
+			bodyLine("“An invented quotation closes here.”", 1, 540, 72, 320, 10),
+			bodyLine("—An Invented Author, some invented book", 1, 528, 72, 320, 10),
+		}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			paras := GroupParagraphs(tc.lines)
+			items := 0
+			for _, p := range paras {
+				if p.ListItem != nil {
+					items++
+				}
+			}
+			if items != tc.wantItems {
+				t.Errorf("%s items = %d, want %d: %v", tc.name, items, tc.wantItems, texts(paras))
+			}
+			if tc.wantItems == 1 {
+				if len(paras) != 2 || paras[1].ListItem != nil || paras[1].Text != "– Too close to the item bullet." {
+					t.Errorf("under-indented dash did not stay its own prose paragraph: %+v", paras)
+				}
+			}
+			body, _ := structureRenderChapter(paras)
+			if tc.wantItems == 0 && (strings.Contains(body, "<ul") || strings.Contains(body, "<li")) {
+				t.Errorf("%s rendered as a list:\n%s", tc.name, body)
+			}
+		})
+	}
+}
+
+func TestGroupParagraphsIndentedProseAfterListStaysOwnParagraph(t *testing.T) {
+	lines := []idm.Block{
+		bodyLine("• Invented item that wraps", 1, 600, 72, 300, 10),
+		bodyLine("onto a second line.", 1, 588, 84, 200, 10),
+		bodyLine("A new invented prose paragraph starts", 1, 574, 84, 300, 10),
+		bodyLine("at the column left margin and", 1, 562, 72, 300, 10),
+		bodyLine("keeps its own lines together.", 1, 550, 72, 300, 10),
+	}
+	paras := GroupParagraphs(lines)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want item + prose: %v", len(paras), texts(paras))
+	}
+	if paras[0].ListItem == nil || paras[0].Text != "• Invented item that wraps onto a second line." {
+		t.Errorf("item = %+v", paras[0])
+	}
+	if paras[1].ListItem != nil {
+		t.Fatalf("indented prose was swallowed into the item: %+v", paras[1])
+	}
+	want := "A new invented prose paragraph starts at the column left margin and keeps its own lines together."
+	if paras[1].Text != want {
+		t.Errorf("prose text = %q, want %q", paras[1].Text, want)
+	}
+	body, _ := structureRenderChapter(paras)
+	if !strings.Contains(body, "</ul>\n<p>A new invented prose paragraph starts") {
+		t.Errorf("prose did not stay its own paragraph after the list:\n%s", body)
+	}
+}
+
+func TestGroupParagraphsBodyMidLineGlyphStaysProse(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("Invented data include • one and • two in the middle.", 1, 540, 72, 320, 10),
+	})
+	if len(paras) != 1 || paras[0].ListItem != nil {
+		t.Fatalf("mid-line glyph became a list item: %+v", paras)
+	}
+	body, _ := structureRenderChapter(paras)
+	if strings.Contains(body, "<ul") {
+		t.Errorf("mid-line glyph rendered a list:\n%s", body)
+	}
+	if !strings.Contains(body, "Invented data include • one and • two in the middle.") {
+		t.Errorf("mid-line glyph text changed:\n%s", body)
+	}
+}
+
+func TestGroupParagraphsBulletHeadingMatchedByOutlineStaysHeading(t *testing.T) {
+	b := bodyLine("• Invented Part", 1, 700, 72, 320, 20)
+	b.EmSize = 20
+	body := bodyLine("Invented body prose sets the twelve point reading size.", 1, 650, 72, 320, 10)
+	body.EmSize = 10
+	doc := idm.Document{
+		Blocks: []idm.Block{b, body},
+		Outline: []idm.OutlineEntry{{
+			Title: "Invented Part", Page: 1, Level: 1, Y: 720,
+		}},
+	}
+	paras := BuildParagraphs(doc)
+	if len(paras) != 2 {
+		t.Fatalf("got %d paragraphs, want heading + body: %v", len(paras), texts(paras))
+	}
+	if paras[0].Kind != idm.KindHeading || paras[0].Level != 1 || paras[0].ListItem != nil {
+		t.Errorf("bullet heading = %+v, want heading level 1 without list item", paras[0])
+	}
+	if paras[1].Kind != idm.KindParagraph {
+		t.Errorf("body paragraph = %+v, want prose", paras[1])
+	}
+	rendered, _ := structureRenderChapter(paras)
+	if !strings.Contains(rendered, "<h1>• Invented Part</h1>") {
+		t.Errorf("bullet heading not rendered as heading:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "<ul") {
+		t.Errorf("bullet heading became a list:\n%s", rendered)
+	}
+}
+
+func TestGroupParagraphsListInterruptedByCodeFigureOrTable(t *testing.T) {
+	for _, kind := range []idm.Kind{idm.KindCode, idm.KindFigure, idm.KindTable} {
+		t.Run(string(kind), func(t *testing.T) {
+			blocker := idm.Block{
+				Kind: kind, Page: 1, Text: "x = 1",
+				BBox: idm.Rect{X0: 72, Y0: 570, X1: 320, Y1: 590}, FontSize: 10,
+			}
+			switch kind {
+			case idm.KindCode:
+				blocker.Mono = true
+			case idm.KindFigure:
+				blocker.Image = &idm.Image{Data: []byte("png"), MediaType: "image/png"}
+			case idm.KindTable:
+				blocker.Table = &idm.TableGrid{Cells: [][]string{{"one", "two"}}}
+			}
+			paras := GroupParagraphs([]idm.Block{
+				bodyLine("• Invented item before the interruption.", 1, 600, 72, 320, 10),
+				blocker,
+				bodyLine("• Invented item after the interruption.", 1, 550, 72, 320, 10),
+			})
+			if len(paras) != 3 {
+				t.Fatalf("got %d paragraphs, want item + %s + item: %v", len(paras), kind, texts(paras))
+			}
+			if paras[0].ListItem == nil || paras[1].ListItem != nil || paras[2].ListItem == nil {
+				t.Errorf("interrupted list items = %+v, want items around %s", paras, kind)
+			}
+			body, _ := structureRenderChapter(paras)
+			if strings.Count(body, "<ul class=\"bullets\">") != 2 || strings.Count(body, "</ul>") != 2 {
+				t.Errorf("%s did not split the list into two:\n%s", kind, body)
+			}
+		})
+	}
+}
+
+func TestGroupParagraphsBodyListAcrossPageBreakAndContinuationPageRule(t *testing.T) {
+	paras := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented last item on page one.", 1, 120, 72, 320, 10),
+		bodyLine("• Invented first item on page two.", 2, 700, 72, 320, 10),
+	})
+	if len(paras) != 2 || paras[0].ListItem == nil || paras[1].ListItem == nil {
+		t.Fatalf("across-page items = %+v, want two items", paras)
+	}
+	body, pages := structureRenderChapter(paras)
+	if len(pages) != 2 || pages[0] != 1 || pages[1] != 2 {
+		t.Fatalf("pages = %v, want [1 2]", pages)
+	}
+	if strings.Count(body, "<ul class=\"bullets\">") != 2 || strings.Count(body, "</ul>") != 2 {
+		t.Fatalf("list was not split across the page break:\n%s", body)
+	}
+	closeFirst := strings.Index(body, "</ul>")
+	anchor := strings.Index(body, `id="page-2"`)
+	openSecond := -1
+	if closeFirst >= 0 {
+		if idx := strings.Index(body[closeFirst:], "<ul class=\"bullets\">"); idx >= 0 {
+			openSecond = closeFirst + idx
+		}
+	}
+	if closeFirst < 0 || anchor < 0 || openSecond < 0 || !(closeFirst < anchor && anchor < openSecond) {
+		t.Errorf("page anchor is not outside the lists:\n%s", body)
+	}
+
+	// Paragraphs do not merge across pages today, so an item's continuation
+	// on the next page stays its own paragraph without losing text.
+	continued := GroupParagraphs([]idm.Block{
+		bodyLine("• Invented item starts on page one and", 1, 120, 72, 320, 10),
+		bodyLine("continues on page two.", 2, 700, 84, 320, 10),
+	})
+	if len(continued) != 2 {
+		t.Fatalf("across-page continuation got %d paragraphs, want 2: %v", len(continued), texts(continued))
+	}
+	if continued[0].ListItem == nil || continued[1].ListItem != nil {
+		t.Errorf("across-page continuation paragraphs = %+v, want item + plain continuation", continued)
+	}
+	if got := ParagraphText(continued); !strings.Contains(got, "starts on page one and") || !strings.Contains(got, "continues on page two.") {
+		t.Errorf("across-page continuation lost text: %q", got)
+	}
 }
