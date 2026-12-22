@@ -39,6 +39,9 @@ import (
 // rejected it. It is never handed to the caller.
 var ErrInvalidOutput = errors.New("the generated EPUB failed validation")
 
+// ErrStopped means the process doing the conversion died without an answer.
+var ErrStopped = errors.New("the converter stopped unexpectedly")
+
 // Options configures a Converter.
 type Options struct {
 	// Password unlocks a document the user can already open.
@@ -97,9 +100,10 @@ type Result struct {
 	Duration time.Duration
 }
 
-// Converter holds the resources a conversion needs. A PDFium pool is not
-// goroutine-safe, so one Converter serializes conversions; run several
-// processes for parallel work.
+// Converter holds the resources a conversion needs. A process may run only
+// one active Converter: go-pdfium 1.21.4 calls FPDFLink_Enumerate and
+// FPDFLink_GetAnnotRect without its process-wide lock, so two live PDFium
+// instances corrupt each other. Run several processes for parallel work.
 type Converter struct {
 	opts      Options
 	extractor *extract.PDFium
@@ -372,6 +376,8 @@ func Explain(err error) string {
 		return "This file is not a readable PDF."
 	case errors.Is(err, ErrInvalidOutput):
 		return "The book was built but failed EPUB validation, so it was not written. " + err.Error()
+	case errors.Is(err, ErrStopped):
+		return "The converter stopped unexpectedly. Try converting the file again."
 	default:
 		return err.Error()
 	}

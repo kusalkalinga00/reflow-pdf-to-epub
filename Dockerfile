@@ -42,7 +42,9 @@ RUN ./scripts/pdfium.sh \
 FROM debian:bookworm-slim
 
 # Tesseract reads scanned pages; the JRE runs EPUBCheck, which every
-# conversion is validated against before it is handed over.
+# conversion is validated against before it is handed over. Tini is PID 1 so
+# killed conversion workers' grandchildren are reaped and SIGTERM reaches
+# reflow, which shuts down the worker pool.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		ca-certificates \
@@ -50,6 +52,7 @@ RUN apt-get update \
 		default-jre-headless \
 		tesseract-ocr \
 		tesseract-ocr-eng \
+		tini \
 	&& rm -rf /var/lib/apt/lists/*
 
 # PDFium is a shared library. /usr/local/lib is on Debian's loader path, so
@@ -79,5 +82,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 	CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 
-ENTRYPOINT ["reflow"]
+ENTRYPOINT ["tini", "--", "reflow"]
 CMD ["serve", "-addr", "0.0.0.0:8080"]

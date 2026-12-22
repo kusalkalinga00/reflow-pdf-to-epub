@@ -521,8 +521,11 @@ indeterminate one before. An encrypted upload answers `422` with `{"code":"passw
 reveals a password field, and a wrong password says it did not open the file.
 
 There is no history and nothing on disk: jobs hold their bytes in memory, at most 16 exist at
-once, and a finished job expires after 15 minutes. Conversions run on a pool of `-jobs`
-converters, because a PDFium instance is single-threaded and sharing one would be a race.
+once, and a finished job expires after 15 minutes. Conversions run in a pool of `-jobs`
+worker processes, one conversion per child. go-pdfium 1.21.4 calls `FPDFLink_Enumerate` and
+`FPDFLink_GetAnnotRect` without its process-wide lock, so two live PDFium instances in one
+process corrupt each other; a worker process keeps PDFium safe and returns its memory after
+every job.
 
 ---
 
@@ -549,7 +552,8 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 │   ├── corpus/            synthetic and real-book measurement
 │   ├── golden/            structural counts for a private golden book
 │   ├── ocr/               Tesseract subprocess
-│   ├── convert/           the pipeline and the converter pool
+│   ├── convert/           the pipeline
+│   ├── worker/            per-conversion child process and framed protocol
 │   ├── web/               local server, job API, upload page
 │   ├── testpdf/           deterministic PDF fixtures
 │   └── version/           build metadata
@@ -559,7 +563,7 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 26,800 lines of Go and 32,400 lines of tests in 23 packages; 820 test functions, run with
+About 28,000 lines of Go and 35,400 lines of tests in 24 packages; 865 test functions, run with
 `-race` in CI.
 
 ---
@@ -576,7 +580,7 @@ About 26,800 lines of Go and 32,400 lines of tests in 23 packages; 820 test func
 | `IMAGE` / `VERSION` | `make docker` | Image tag and build version |
 
 Default limits live in `internal/ingest`: 100 MB and 1,000 pages. The server's defaults are
-`127.0.0.1:8080`, two converters, OCR on, validation on.
+`127.0.0.1:8080`, two worker processes, OCR on, validation on.
 
 ---
 

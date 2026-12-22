@@ -189,8 +189,11 @@ async function pollJob(id, initial) {
     }
 
     await delay(400);
+    if (cancelRequested) continue;
 
     const response = await fetch("/api/jobs/" + id, { cache: "no-store" });
+    // A canceled job is gone from the server; its 404 is not a failure.
+    if (cancelRequested) continue;
     if (!response.ok) {
       throw await conversionError(response);
     }
