@@ -158,8 +158,8 @@ func expectedItemPitch(prev Paragraph, pagePitch, pageBodySize float64) float64 
 //   - when the gap to next is clearly larger than the item's expected pitch
 //     (with slack larger than any descender difference), or
 //   - when the item is still one line (its text margin is unknown), the gap is
-//     normal, and next opens like a sentence on an indented line followed by a line returning
-//     to the local left margin.
+//     normal, and next opens like a sentence on an indented line followed by
+//     a line returning to the local left margin.
 //
 // Otherwise the line stays in the item. A wrapped item with a normal gap is
 // never cut.

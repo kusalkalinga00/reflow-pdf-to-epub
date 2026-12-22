@@ -1171,7 +1171,7 @@ func chapterXHTML(ch chapter, assets *assets, filename string, pageFile map[int]
 			continue
 		}
 
-		// A run of bulleted list items in one aside renders as one <ul>.
+		// A run of bulleted list items, in body text or one aside, is one <ul>.
 		// The run stops at a page or aside boundary or a section anchor so
 		// page anchors stay outside the list and no <span> is a direct child
 		// of <ul>.

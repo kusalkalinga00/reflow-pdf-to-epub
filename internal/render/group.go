@@ -78,7 +78,7 @@ type Paragraph struct {
 	// minListGap is the smallest line gap already accepted inside a list
 	// item. The list-exit guard uses it before any page-wide pitch.
 	minListGap float64
-	// columnLeft and columnRight are the page's text column bounds. The
+	// columnLeft and columnRight are the local text column's bounds. The
 	// list-exit guard uses them to tell a wrapped item continuation from an
 	// ordinary indented paragraph after the list.
 	columnLeft  float64
