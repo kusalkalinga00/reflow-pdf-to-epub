@@ -949,6 +949,572 @@ func TestRenderRegionsDPICapScales(t *testing.T) {
 	}
 }
 
+// openRegionPage opens pdf and returns its first page, registering cleanup.
+func openRegionPage(t *testing.T, e *PDFium, pdf []byte) requests.Page {
+	t.Helper()
+	doc, err := e.instance.OpenDocument(&requests.OpenDocument{
+		FileReader:     bytes.NewReader(pdf),
+		FileReaderSize: int64(len(pdf)),
+	})
+	if err != nil {
+		t.Fatalf("OpenDocument: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+	})
+	return requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: 0}}
+}
+
+func pageOversizedForPDF(t *testing.T, e *PDFium, pdf []byte) bool {
+	t.Helper()
+	page := openRegionPage(t, e, pdf)
+	return e.pageOversized(page, e.pageBox(page))
+}
+
+// renderRegionDirect renders one page region through PDFium without going
+// through RenderRegions, for ground truth comparisons.
+func renderRegionDirect(t *testing.T, e *PDFium, pdf []byte, dpi int, bbox idm.Rect) *image.RGBA {
+	t.Helper()
+	page := openRegionPage(t, e, pdf)
+	rotation, err := e.instance.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: page})
+	if err != nil {
+		t.Fatalf("FPDFPage_GetRotation: %v", err)
+	}
+	box := e.pageBox(page)
+	rendered, err := e.instance.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: dpi})
+	if err != nil {
+		t.Fatalf("RenderPageInDPI(%d): %v", dpi, err)
+	}
+	defer rendered.Cleanup()
+	img, ok := rendered.Result.RenderedImage.(*image.RGBA)
+	if !ok || img == nil {
+		t.Fatal("render is not RGBA")
+	}
+	crop := cropRegionAtDPI(img, box, rotation.PageRotation, bbox, dpi)
+	if crop == nil {
+		t.Fatalf("crop at %d DPI is nil", dpi)
+	}
+	return crop
+}
+
+// TestPageOversizedThreshold checks the 4x page-size detection threshold just
+// below and above it on all four sides, with a non-zero-origin page box and a
+// rotated page, plus an oversized form XObject.
+func TestPageOversizedThreshold(t *testing.T) {
+	const media = "[0 0 200 200]"
+	sides := []struct {
+		name string
+		path testpdf.Path
+		want bool
+	}{
+		{"left below", filledRect(-790, 50, -780, 150, regionRed), false},
+		{"left above", filledRect(-810, 50, -800, 150, regionRed), true},
+		{"right below", filledRect(980, 50, 990, 150, regionRed), false},
+		{"right above", filledRect(1000, 50, 1010, 150, regionRed), true},
+		{"bottom below", filledRect(50, -790, 150, -780, regionRed), false},
+		{"bottom above", filledRect(50, -810, 150, -800, regionRed), true},
+		{"top below", filledRect(50, 980, 150, 990, regionRed), false},
+		{"top above", filledRect(50, 1000, 150, 1010, regionRed), true},
+	}
+	for _, tt := range sides {
+		t.Run(tt.name, func(t *testing.T) {
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return media }),
+				testpdf.WithPaths(1, tt.path),
+			)
+			if got := pageOversizedForPDF(t, newRegionExtractor(t), pdf); got != tt.want {
+				t.Errorf("pageOversized = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("non-zero origin below", func(t *testing.T) {
+		// Box is 100..300 square; right 1050 is 750 beyond the box, below the
+		// 800 threshold, but would exceed it if the origin were assumed 0.
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[100 100 300 300]" }),
+			testpdf.WithPaths(1, filledRect(1040, 150, 1050, 250, regionRed)),
+		)
+		if pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = true for object 750 beyond box")
+		}
+	})
+	t.Run("non-zero origin above", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[100 100 300 300]" }),
+			testpdf.WithPaths(1, filledRect(1100, 150, 1110, 250, regionRed)),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for object 810 beyond box")
+		}
+	})
+
+	t.Run("rotated below", func(t *testing.T) {
+		// Unrotated 200x300 page rotated 90: height limit is 4*300 = 1200.
+		// Top 1200 is 900 beyond the box and must not trip the 800 width limit
+		// that the rotated 300x200 dimensions would give.
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[0 0 200 300]" }),
+			testpdf.WithRotate(1, 90),
+			testpdf.WithPaths(1, filledRect(50, 1190, 150, 1200, regionRed)),
+		)
+		if pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = true using rotated dimensions")
+		}
+	})
+	t.Run("rotated above", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return "[0 0 200 300]" }),
+			testpdf.WithRotate(1, 90),
+			testpdf.WithPaths(1, filledRect(-810, 50, -800, 150, regionRed)),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for object 810 beyond rotated page width")
+		}
+	})
+
+	t.Run("oversized form path", func(t *testing.T) {
+		pdf := testpdf.Build(1,
+			testpdf.WithMediaBox(func(int) string { return media }),
+			oversizedFormPath(),
+		)
+		if !pageOversizedForPDF(t, newRegionExtractor(t), pdf) {
+			t.Error("pageOversized = false for oversized form XObject path")
+		}
+	})
+}
+
+// oversizedFormPath draws an invisible white path inside a form XObject whose
+// placement matrix makes it extend 900pt past the page's left and bottom.
+func oversizedFormPath() testpdf.Option {
+	return testpdf.WithFormPaths(1, [6]float64{500, 0, 0, 500, -900, -900},
+		filledRect(0, 0, 1, 1, [3]float64{1, 1, 1}))
+}
+
+// TestRenderRegionsOversizedFormPathKeepsPixelSize checks that a page made
+// oversized by a form XObject path produces the same pixel dimensions as the
+// same page without the form.
+func TestRenderRegionsOversizedFormPathKeepsPixelSize(t *testing.T) {
+	base := []testpdf.Option{
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+	}
+	ordinary := testpdf.Build(1, base...)
+	oversized := testpdf.Build(1, append(base, oversizedFormPath())...)
+	e := newRegionExtractor(t)
+	if pageOversizedForPDF(t, e, ordinary) {
+		t.Fatal("ordinary fixture unexpectedly oversized")
+	}
+	if !pageOversizedForPDF(t, e, oversized) {
+		t.Fatal("oversized fixture not detected")
+	}
+
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	for _, dpi := range []int{144, 288} {
+		req := RegionRequest{Page: 1, BBox: bbox, DPI: dpi}
+		ord := renderRegionImages(t, e, ordinary, req)[0]
+		over := renderRegionImages(t, e, oversized, req)[0]
+		if ord == nil || over == nil {
+			t.Fatalf("%d DPI: nil image (ordinary %v, oversized %v)", dpi, ord, over)
+		}
+		if ord.PixelWidth != over.PixelWidth || ord.PixelHeight != over.PixelHeight {
+			t.Errorf("%d DPI: oversized size = %dx%d, ordinary = %dx%d",
+				dpi, over.PixelWidth, over.PixelHeight, ord.PixelWidth, ord.PixelHeight)
+		}
+	}
+}
+
+// darkExtent measures the left, top, right and bottom of a dark shape on white
+// from the centre and spread of its coverage: the edges of the even bar with
+// the same centre and spread. Antialiasing does not bias it, a shift moves both
+// sides and a stretch moves them apart.
+func darkExtent(img image.Image) (left, top, right, bottom float64, ok bool) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	cols := make([]float64, w)
+	rows := make([]float64, h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			luma := 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(bl>>8)
+			d := 255 - luma
+			if d < 0 {
+				d = 0
+			}
+			cols[x] += d
+			rows[y] += d
+		}
+	}
+	edges := func(profile []float64) (float64, float64, bool) {
+		var total, first, second float64
+		for i, v := range profile {
+			x := float64(i) + 0.5
+			total += v
+			first += x * v
+			second += x * x * v
+		}
+		if total <= 0 {
+			return 0, 0, false
+		}
+		center := first / total
+		half := math.Sqrt(3 * math.Max(0, second/total-center*center))
+		return center - half, center + half, true
+	}
+	l, r, okX := edges(cols)
+	t, bt, okY := edges(rows)
+	if !okX || !okY {
+		return 0, 0, 0, 0, false
+	}
+	return l, t, r, bt, true
+}
+
+// TestRenderRegionsOversizedEdgesMatchDirect288 compares many small boxes on
+// a non-zero-origin page at 288 DPI, for every rotation, against the same page
+// without the oversized form path (which renders directly at 288 DPI). Edges
+// measured by coverage may move by at most half an output pixel; the pixels must
+// still differ from the direct render, proving the 120 DPI cap was applied.
+func TestRenderRegionsOversizedEdgesMatchDirect288(t *testing.T) {
+	const mediaBox = "[100 100 460 460]"
+	// One dark shape at a fractional position, with 12 small crop boxes
+	// whose fractional margins vary the requested-DPI pixel origins.
+	tx := 60.02
+	x0, x1 := 100+tx*3/5, 100+(tx+42)*3/5
+	// Not square and off the diagonal, so mixed-up axes cannot go unnoticed.
+	y0, y1 := x0+90.37, x0+90.37+11.29
+	// Slanted sides: PDFium snaps upright rectangles to whole pixels of the
+	// bitmap it draws, which would hide or fake a shift.
+	paths := []testpdf.Path{{
+		Ops: []testpdf.PathOp{
+			{Op: "m", Args: []float64{x0, y0 + 3}},
+			{Op: "l", Args: []float64{x1 - 5, y0}},
+			{Op: "l", Args: []float64{x1, y1 - 2}},
+			{Op: "l", Args: []float64{x0 + 4, y1}},
+			{Op: "h"},
+		},
+		Fill: true,
+	}}
+	boxes := make([]idm.Rect, 0, 12)
+	for i := 0; i < 12; i++ {
+		fi := float64(i)
+		boxes = append(boxes, idm.Rect{
+			X0: x0 - (2.1 + fi*0.07),
+			Y0: y0 - (2.3 + fi*0.09),
+			X1: x1 + (2.6 + fi*0.05),
+			Y1: y1 + (2.8 + fi*0.04),
+		})
+	}
+	reqs := make([]RegionRequest, len(boxes))
+	for i, bbox := range boxes {
+		reqs[i] = RegionRequest{Page: 1, BBox: bbox, DPI: 288}
+	}
+	oversizedForm := testpdf.WithFormPaths(1, [6]float64{2000, 0, 0, 2000, -5000, -5000},
+		filledRect(0, 0, 1, 1, [3]float64{1, 1, 1}))
+	e := newRegionExtractor(t)
+	var globalMax, globalSum float64
+	var globalN int
+	for _, deg := range []int{0, 90, 180, 270} {
+		t.Run("rotate "+strconv.Itoa(deg), func(t *testing.T) {
+			base := []testpdf.Option{
+				testpdf.WithMediaBox(func(int) string { return mediaBox }),
+				testpdf.WithRotate(1, deg),
+				testpdf.WithPaths(1, paths...),
+			}
+			ordinary := testpdf.Build(1, base...)
+			oversized := testpdf.Build(1, append(base, oversizedForm)...)
+			refImages := renderRegionImages(t, e, ordinary, reqs...)
+			gotImages := renderRegionImages(t, e, oversized, reqs...)
+			var maxShift, sumShift float64
+			var count int
+			differing := 0
+			for i := range reqs {
+				ref, got := refImages[i], gotImages[i]
+				if ref == nil || got == nil {
+					t.Fatalf("box %d: nil image (ordinary %v, oversized %v)", i, ref, got)
+				}
+				if ref.PixelWidth != got.PixelWidth || ref.PixelHeight != got.PixelHeight {
+					t.Fatalf("box %d: size ordinary %dx%d, oversized %dx%d (%+v)",
+						i, ref.PixelWidth, ref.PixelHeight, got.PixelWidth, got.PixelHeight, reqs[i].BBox)
+				}
+				if !bytes.Equal(ref.Data, got.Data) {
+					differing++
+				}
+				rl, rt, rr, rb, rok := darkExtent(decodeRegion(t, ref))
+				gl, gt, gr, gb, gok := darkExtent(decodeRegion(t, got))
+				if !rok || !gok {
+					t.Fatalf("box %d: cannot measure the shape", i)
+				}
+				for _, d := range []float64{gl - rl, gt - rt, gr - rr, gb - rb} {
+					if math.Abs(d) > maxShift {
+						maxShift = math.Abs(d)
+					}
+					if math.Abs(d) > 0.5 {
+						t.Errorf("box %d %+v: edge moved by %.2f px (ordinary %.2f/%.2f/%.2f/%.2f, oversized %.2f/%.2f/%.2f/%.2f)",
+							i, reqs[i].BBox, d, rl, rt, rr, rb, gl, gt, gr, gb)
+					}
+					sumShift += math.Abs(d)
+					count++
+				}
+			}
+			t.Logf("rotate %d: largest edge shift %.3f px, mean %.3f px (%d edges), %d/%d images differ",
+				deg, maxShift, sumShift/float64(count), count, differing, len(reqs))
+			if differing == 0 {
+				t.Error("oversized output is byte-identical to the direct 288 DPI render; cap was not applied")
+			}
+			if maxShift > globalMax {
+				globalMax = maxShift
+			}
+			globalSum += sumShift
+			globalN += count
+		})
+	}
+	t.Logf("all rotations: largest edge shift %.3f px, mean %.3f px (%d edges)",
+		globalMax, globalSum/float64(globalN), globalN)
+}
+
+// TestRenderRegionsOversizedOffPageSliver checks a box barely past the right
+// crop edge still yields the one-pixel-wide image the requested DPI gives,
+// instead of failing because the lower-DPI crop would be empty.
+func TestRenderRegionsOversizedOffPageSliver(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 400 450]" }),
+		testpdf.WithCropBox(func(int) string { return "[120 70 330 380]" }),
+		testpdf.WithPaths(1, filledRect(120, 70, 330, 380, [3]float64{0, 0, 0})),
+		testpdf.WithFormPaths(1, [6]float64{2000, 0, 0, 2000, -5000, -5000},
+			filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+	)
+	req := RegionRequest{
+		Page: 1,
+		BBox: idm.Rect{X0: 330.001, Y0: 163, X1: 340.001, Y1: 287},
+		DPI:  200,
+	}
+	img := renderRegionImages(t, newRegionExtractor(t), pdf, req)[0]
+	if img == nil {
+		t.Fatal("off-page sliver image is nil")
+	}
+	if img.PixelWidth != 1 || img.PixelHeight != 345 {
+		t.Errorf("sliver size = %dx%d, want 1x345", img.PixelWidth, img.PixelHeight)
+	}
+	if c := decodeRegion(t, img).At(0, 170); !nearRGB(c, [3]uint8{0, 0, 0}, 20) {
+		t.Errorf("sliver pixel = %v, want the black page edge", c)
+	}
+}
+
+// TestRenderRegionsOversizedBordersMatchLargerBox cuts the same area with a
+// small and a taller box on one pixel grid. The shared pixels must be equal up
+// to the border of the small one, so scaling has to read past the box edge, and
+// further when the side cap shrinks the image.
+func TestRenderRegionsOversizedBordersMatchLargerBox(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width         float64
+		wantW, offset int // offset: rows of the taller image above the small one
+	}{
+		{"enlarged", 480, 960, 120},
+		{"shrunk by the cap", 4800, 1600, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stripes []testpdf.Path
+			for y := 50.0; y < 350; y += 7.3 {
+				stripes = append(stripes, testpdf.Path{
+					Ops: []testpdf.PathOp{
+						{Op: "m", Args: []float64{0, y}},
+						{Op: "l", Args: []float64{tc.width, y + 20}},
+						{Op: "l", Args: []float64{tc.width, y + 23}},
+						{Op: "l", Args: []float64{0, y + 3}},
+						{Op: "h"},
+					},
+					Fill: true,
+				})
+			}
+			pdf := testpdf.Build(1,
+				testpdf.WithMediaBox(func(int) string { return "[0 0 " + strconv.FormatFloat(tc.width, 'f', 0, 64) + " 400]" }),
+				testpdf.WithPaths(1, stripes...),
+				testpdf.WithFormPaths(1, [6]float64{60000, 0, 0, 60000, -70000, -70000},
+					filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+			)
+			images := renderRegionImages(t, newRegionExtractor(t), pdf,
+				RegionRequest{Page: 1, BBox: idm.Rect{X0: 0, Y0: 140, X1: tc.width, Y1: 260}, DPI: 144},
+				RegionRequest{Page: 1, BBox: idm.Rect{X0: 0, Y0: 80, X1: tc.width, Y1: 320}, DPI: 144},
+			)
+			if images[0] == nil || images[1] == nil {
+				t.Fatal("region image is nil")
+			}
+			small, tall := decodeRegion(t, images[0]), decodeRegion(t, images[1])
+			w, h := small.Bounds().Dx(), small.Bounds().Dy()
+			if w != tc.wantW || tall.Bounds().Dx() != w || tall.Bounds().Dy() != h+2*tc.offset {
+				t.Fatalf("sizes = %v and %v", small.Bounds(), tall.Bounds())
+			}
+			worst, row := 0, 0
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					a, _, _, _ := small.At(x, y).RGBA()
+					b, _, _, _ := tall.At(x, y+tc.offset).RGBA()
+					d := int(a>>8) - int(b>>8)
+					if d < 0 {
+						d = -d
+					}
+					if d > worst {
+						worst, row = d, y
+					}
+				}
+			}
+			if worst > 1 {
+				t.Errorf("row %d of %d differs by %d levels from the taller box", row, h, worst)
+			}
+		})
+	}
+}
+
+// TestRenderRegionsOversizedMixedDPIContent requests 144 and 288 DPI on one
+// oversized page and checks both sizes and marker colours land in the right
+// corners.
+func TestRenderRegionsOversizedMixedDPIContent(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(20, 20, 60, 60, regionRed),
+			filledRect(140, 140, 180, 180, regionBlue),
+		),
+		oversizedFormPath(),
+	)
+	bbox := idm.Rect{X0: 0, Y0: 0, X1: 200, Y1: 200}
+	reqs := []RegionRequest{
+		{Page: 1, BBox: bbox, DPI: 144},
+		{Page: 1, BBox: bbox, DPI: 288},
+	}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf, reqs...)
+	for i, want := range []struct {
+		w, h int
+	}{{400, 400}, {800, 800}} {
+		img := images[i]
+		if img == nil {
+			t.Fatalf("images[%d] is nil", i)
+		}
+		if img.PixelWidth != want.w || img.PixelHeight != want.h {
+			t.Errorf("images[%d] size = %dx%d, want %dx%d", i, img.PixelWidth, img.PixelHeight, want.w, want.h)
+		}
+		decoded := decodeRegion(t, img)
+		// User y 140..180 is displayed y 20..60 (top); user y 20..60 is
+		// displayed y 140..180 (bottom). x stays.
+		scale := float64(want.w) / 200
+		check := func(x, y float64, wantCol [3]uint8) {
+			px, py := int(x*scale), int(y*scale)
+			if !nearRGB(decoded.At(px, py), wantCol, 25) {
+				t.Errorf("images[%d] at (%d,%d) = %v, want %v", i, px, py, decoded.At(px, py), wantCol)
+			}
+		}
+		// Blue at user x 140..180, y 140..180 -> displayed y 20..60.
+		check(160, 40, [3]uint8{0, 0, 255})
+		// Red at user x 20..60, y 20..60 -> displayed y 140..180.
+		check(40, 160, [3]uint8{255, 0, 0})
+		// Empty centre stays white.
+		check(100, 100, [3]uint8{255, 255, 255})
+	}
+}
+
+// TestRenderRegionsOrdinaryPageBytesUnchanged checks an ordinary page renders
+// and encodes byte-for-byte like a direct PDFium crop at the requested DPI.
+func TestRenderRegionsOrdinaryPageBytesUnchanged(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+	)
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	e := newRegionExtractor(t)
+	for _, dpi := range []int{144, 288} {
+		for _, jpeg := range []bool{false, true} {
+			req := RegionRequest{Page: 1, BBox: bbox, DPI: dpi, JPEG: jpeg}
+			got := renderRegionImages(t, e, pdf, req)[0]
+			if got == nil {
+				t.Fatalf("%d DPI jpeg=%v: nil image", dpi, jpeg)
+			}
+			crop := renderRegionDirect(t, e, pdf, dpi, bbox)
+			crop = downscaleToMax(crop, maxSideForDPI(dpi))
+			want, ok := encodeRegion(crop, jpeg)
+			if !ok {
+				t.Fatal("encodeRegion failed")
+			}
+			if !bytes.Equal(got.Data, want.Data) {
+				t.Errorf("%d DPI jpeg=%v: image bytes differ from direct render (%d vs %d bytes)",
+					dpi, jpeg, len(got.Data), len(want.Data))
+			}
+		}
+	}
+}
+
+// TestRenderRegionsOversizedCapMatchesRequestedSize checks the long-side cap
+// still yields the exact dimensions a requested high DPI would, even though
+// the oversized page is only rendered at 120 DPI.
+func TestRenderRegionsOversizedCapMatchesRequestedSize(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 900 600]" }),
+		testpdf.WithPaths(1,
+			filledRect(0, 0, 450, 600, regionRed),
+			filledRect(450, 0, 900, 600, regionBlue),
+		),
+		testpdf.WithFormPaths(1, [6]float64{3000, 0, 0, 3000, -5000, -5000},
+			filledRect(0, 0, 1, 1, [3]float64{1, 1, 1})),
+	)
+	bbox := idm.Rect{X0: 0, Y0: 0, X1: 900, Y1: 600}
+	images := renderRegionImages(t, newRegionExtractor(t), pdf,
+		RegionRequest{Page: 1, BBox: bbox, DPI: 144},
+	)
+	img := images[0]
+	if img == nil {
+		t.Fatal("144 DPI region image is nil")
+	}
+	if img.PixelWidth != 1600 || img.PixelHeight != 1067 {
+		t.Errorf("144 DPI capped size = %dx%d, want 1600x1067", img.PixelWidth, img.PixelHeight)
+	}
+	decoded := decodeRegion(t, img)
+	if b := decoded.Bounds(); b.Dx() != 1600 || b.Dy() != 1067 {
+		t.Errorf("decoded capped size = %dx%d, want 1600x1067", b.Dx(), b.Dy())
+	}
+	if !nearRGB(decoded.At(400, 533), [3]uint8{255, 0, 0}, 20) {
+		t.Errorf("capped left half = %v, want red", decoded.At(400, 533))
+	}
+	if !nearRGB(decoded.At(1200, 533), [3]uint8{0, 0, 255}, 20) {
+		t.Errorf("capped right half = %v, want blue", decoded.At(1200, 533))
+	}
+}
+
+// TestRenderRegionsOversizedLowDPIUnchanged checks that requests at or below
+// 120 DPI on an oversized page are rendered directly at that DPI, matching a
+// direct PDFium crop byte for byte.
+func TestRenderRegionsOversizedLowDPIUnchanged(t *testing.T) {
+	pdf := testpdf.Build(1,
+		testpdf.WithMediaBox(func(int) string { return "[0 0 200 200]" }),
+		testpdf.WithPaths(1,
+			filledRect(40, 40, 90, 70, regionRed),
+			filledRect(140, 140, 190, 190, regionBlue),
+		),
+		oversizedFormPath(),
+	)
+	bbox := idm.Rect{X0: 20, Y0: 20, X1: 180, Y1: 180}
+	e := newRegionExtractor(t)
+	for _, dpi := range []int{72, 120} {
+		got := renderRegionImages(t, e, pdf, RegionRequest{Page: 1, BBox: bbox, DPI: dpi})[0]
+		if got == nil {
+			t.Fatalf("%d DPI: nil image", dpi)
+		}
+		crop := renderRegionDirect(t, e, pdf, dpi, bbox)
+		crop = downscaleToMax(crop, maxSideForDPI(dpi))
+		want, ok := encodeRegion(crop, false)
+		if !ok {
+			t.Fatal("encodeRegion failed")
+		}
+		if !bytes.Equal(got.Data, want.Data) {
+			t.Errorf("%d DPI: image bytes differ from direct render", dpi)
+		}
+	}
+}
+
 // renderFullPageRegion returns the PDFium full-page render at regionDPI with
 // transparency composited on white, so tests can use it as ground truth.
 func renderFullPageRegion(t *testing.T, e *PDFium, src io.ReaderAt, size int64, pageIndex int) *image.RGBA {
