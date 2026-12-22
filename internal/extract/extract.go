@@ -214,7 +214,8 @@ func (e *PDFium) extractPage(ctx context.Context, doc references.FPDF_DOCUMENT, 
 	}
 
 	metrics := loadPageMetrics(e.instance, page, text.Chars)
-	lines := buildLinesWithMetrics(text.Chars, metrics)
+	chars, metrics := recoverPageChars(e.instance, page, text.Chars, metrics)
+	lines := buildLinesWithMetrics(chars, metrics)
 	provenance := idm.ProvenanceDigital
 
 	if e.opts.Rules != nil {
