@@ -50,7 +50,7 @@ func markFootnotes(paras []Paragraph, pages []idm.Page) int {
 		return 0
 	}
 
-	fallback := bodySize(paras)
+	fallback := inkBodySize(paras)
 
 	byPage := make(map[int][]int, len(pages))
 	for i := range paras {

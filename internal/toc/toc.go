@@ -194,6 +194,7 @@ func Mark(doc idm.Document) idm.Document {
 				BBox:       e.bbox,
 				Confidence: e.confidence,
 				FontSize:   e.fontSize,
+				EmSize:     e.emSize,
 				Column:     e.column,
 				TOC:        toc,
 			}
@@ -234,6 +235,7 @@ type parsedEntry struct {
 	bbox       idm.Rect
 	column     int
 	fontSize   float64
+	emSize     float64
 	confidence float64
 	prefix     string
 	title      string
@@ -265,6 +267,7 @@ type pendingEntry struct {
 	bbox       idm.Rect
 	column     int
 	fontSize   float64
+	emSize     float64
 	confidence float64
 
 	prefix      string
@@ -294,6 +297,7 @@ func (rp *runParser) newPending(page int, src blockSource) *pendingEntry {
 		bbox:       b.BBox,
 		column:     b.Column,
 		fontSize:   b.FontSize,
+		emSize:     b.EmSize,
 		confidence: b.Confidence,
 		hadSpans:   src.hadSpans,
 		spansBad:   src.invalidSpans,
@@ -416,6 +420,7 @@ func (p *pendingEntry) finalize() *parsedEntry {
 		bbox:       p.bbox,
 		column:     p.column,
 		fontSize:   p.fontSize,
+		emSize:     p.emSize,
 		confidence: p.confidence,
 		prefix:     p.prefix,
 		title:      titleText,
@@ -458,6 +463,7 @@ func (p *pendingEntry) finalizeIncomplete() idm.Block {
 		BBox:       p.bbox,
 		Confidence: p.confidence,
 		FontSize:   p.fontSize,
+		EmSize:     p.emSize,
 		Column:     p.column,
 	}
 }
