@@ -38,8 +38,6 @@ func codeRowBox(pageNo int, r idm.Rect, filled bool) idm.Graphic {
 }
 
 func TestCodeRowsJoinPositiveCases(t *testing.T) {
-	// Every case has one single-fragment row above the split row, so the
-	// run's other rows are all single-fragment.
 	cases := []struct {
 		name   string
 		blocks []idm.Block
@@ -68,19 +66,39 @@ func TestCodeRowsJoinPositiveCases(t *testing.T) {
 			blocks: []idm.Block{
 				codeRowLine("row one", 72, 100, 6, 8),
 				codeRowLine("foo", 72, 82, 6, 8),
-				codeRowLine("bar", 138, 82, 6, 8),
-				codeRowLine("qux", 204, 82, 6, 8),
+				codeRowLine("# mid", 120, 82, 6, 8),
+				codeRowLine("# end", 168, 82, 6, 8),
 			},
-			want: "row one\nfoo        bar        qux",
+			want: "row one\nfoo     # mid   # end",
 		},
 		{
 			name: "joined row with leading indent",
 			blocks: []idm.Block{
 				codeRowLine("root", 72, 100, 6, 8),
 				codeRowLine("child", 84, 82, 6, 8),
-				codeRowLine("value", 162, 82, 6, 8),
+				codeRowLine("= value", 162, 82, 6, 8),
 			},
-			want: "root\n  child        value",
+			want: "root\n  child        = value",
+		},
+		{
+			name: "operator before final fragment",
+			blocks: []idm.Block{
+				codeRowLine("row one", 72, 100, 6, 8),
+				codeRowLine("ami", 72, 82, 6, 8),
+				codeRowLine("=", 120, 82, 6, 8),
+				codeRowLine(`"x"`, 168, 82, 6, 8),
+			},
+			want: "row one\nami     =       \"x\"",
+		},
+		{
+			name: "two-row listing",
+			blocks: []idm.Block{
+				codeRowLine("alpha", 72, 100, 6, 8),
+				codeRowLine("# one", 150, 100, 6, 8),
+				codeRowLine("beta", 72, 82, 6, 8),
+				codeRowLine("# two", 150, 82, 6, 8),
+			},
+			want: "alpha        # one\nbeta         # two",
 		},
 	}
 	for _, tc := range cases {
@@ -97,38 +115,184 @@ func TestCodeRowsJoinPositiveCases(t *testing.T) {
 	}
 }
 
-func TestCodeRowsRejectTwoCodeColumns(t *testing.T) {
-	// Two side-by-side code columns: every row has two fragments, so the
-	// other rows are not mostly single-fragment.
+func TestCodeRowsJoinCommentMarkers(t *testing.T) {
+	for _, marker := range []string{"# note", "// note", "/* note", "-- note", "; note"} {
+		t.Run(marker, func(t *testing.T) {
+			blocks := []idm.Block{
+				codeRowLine("start", 72, 100, 6, 8),
+				codeRowLine("alpha", 72, 82, 6, 8),
+				codeRowLine(marker, 150, 82, 6, 8),
+			}
+			got := codeRowTexts(GroupCode(document(1, blocks...)))
+			want := "start\nalpha        " + marker
+			if len(got) != 1 || got[0] != want {
+				t.Fatalf("code = %q, want [%q]", got, want)
+			}
+		})
+	}
+}
+
+func TestCodeRowsJoinAssignmentAndArrowMarkers(t *testing.T) {
+	for _, marker := range []string{"= value", ":= value", "-> target", "=> target"} {
+		t.Run(marker, func(t *testing.T) {
+			blocks := []idm.Block{
+				codeRowLine("start", 72, 100, 6, 8),
+				codeRowLine("alpha", 72, 82, 6, 8),
+				codeRowLine(marker, 150, 82, 6, 8),
+			}
+			got := codeRowTexts(GroupCode(document(1, blocks...)))
+			want := "start\nalpha        " + marker
+			if len(got) != 1 || got[0] != want {
+				t.Fatalf("code = %q, want [%q]", got, want)
+			}
+		})
+	}
+}
+
+func TestCodeRowsJoinTreeRowOnCellGrid(t *testing.T) {
+	// The left fragment is a narrow glyph: its ink X1 is 81.766 while its
+	// cell ends at 92.59. Grid columns put the branch at column 6, lining up
+	// with the unjoined row below.
+	left := codeRowLine("│", 80.29, 82, 12.3, 20.5)
+	left.BBox.X1 = 81.766
 	blocks := []idm.Block{
-		codeRowLine("left1", 72, 100, 6, 8),
-		codeRowLine("right1", 250, 100, 6, 8),
-		codeRowLine("left2", 72, 82, 6, 8),
-		codeRowLine("right2", 250, 82, 6, 8),
-		codeRowLine("left3", 72, 64, 6, 8),
-		codeRowLine("right3", 250, 64, 6, 8),
+		left,
+		codeRowLine("├── Step 1", 154.088, 82, 12.3, 20.5),
+		codeRowLine("└── Step 3", 154.088, 64, 12.3, 20.5),
+	}
+	out := GroupCode(document(1, blocks...))
+	if err := out.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	got := codeRowTexts(out)
+	want := "│     ├── Step 1\n      └── Step 3"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("code = %q, want [%q]", got, want)
+	}
+}
+
+func TestCodeRowsJoinOnPageWithLongProse(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("start", 72, 100, 6, 8),
+		codeRowLine("alpha", 72, 82, 6, 8),
+		codeRowLine("# note", 150, 82, 6, 8),
+	}
+	prose := strings.Repeat("prose ", 14) // 84 runes
+	for i := 0; i < 4; i++ {
+		p := block(prose, 1, 300, 100-float64(i*12), 560, 110-float64(i*12))
+		p.EmSize = 10
+		blocks = append(blocks, p)
 	}
 	out := GroupCode(document(1, blocks...))
 	got := codeRowTexts(out)
-	want := []string{"left1\n                              right1\nleft2\n                              right2\nleft3\n                              right3"}
+	want := []string{"start\nalpha        # note"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
 }
 
-func TestCodeRowsRejectTokenTable(t *testing.T) {
-	// A token table: several short fragments per row, so no row is single.
+func TestCodeRowsRejectSecondColumnBesideEightRows(t *testing.T) {
+	var blocks []idm.Block
+	for i := 0; i < 8; i++ {
+		blocks = append(blocks, codeRowLine("left"+string(rune('1'+i)), 72, 700-float64(i*18), 6, 8))
+	}
+	blocks = append(blocks,
+		codeRowLine("right1", 250, 700, 6, 8),
+		codeRowLine("right2", 250, 682, 6, 8),
+	)
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"left1\n                              right1\nleft2\n                              right2\nleft3\nleft4\nleft5\nleft6\nleft7\nleft8"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectTerminalOutput(t *testing.T) {
 	blocks := []idm.Block{
-		codeRowLine("tok1", 72, 100, 6, 8),
-		codeRowLine("tok2", 150, 100, 6, 8),
-		codeRowLine("tok3", 230, 100, 6, 8),
-		codeRowLine("tok4", 72, 82, 6, 8),
-		codeRowLine("tok5", 150, 82, 6, 8),
-		codeRowLine("tok6", 230, 82, 6, 8),
+		codeRowLine("error:", 72, 100, 6, 8),
+		codeRowLine("exit code 2", 150, 100, 6, 8),
+		codeRowLine("warning:", 72, 82, 6, 8),
+		codeRowLine("retry in 5s", 150, 82, 6, 8),
 	}
 	out := GroupCode(document(1, blocks...))
 	got := codeRowTexts(out)
-	want := []string{"tok1\n             tok2\n                          tok3\ntok4\n             tok5\n                          tok6"}
+	want := []string{"error:\n             exit code 2\nwarning:\n             retry in 5s"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectLegend(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("solid", 72, 100, 6, 8),
+		codeRowLine("line", 150, 100, 6, 8),
+		codeRowLine("dashed", 72, 82, 6, 8),
+		codeRowLine("line", 150, 82, 6, 8),
+		codeRowLine("dotted", 72, 64, 6, 8),
+		codeRowLine("dot", 150, 64, 6, 8),
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"solid\n             line\ndashed\n             line\ndotted\n             dot"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectKeyValueTable(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("name", 72, 100, 6, 8),
+		codeRowLine(": value", 150, 100, 6, 8),
+		codeRowLine("count", 72, 82, 6, 8),
+		codeRowLine(": 42", 150, 82, 6, 8),
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"name\n             : value\ncount\n             : 42"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectUnboxedLabels(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("Alpha", 72, 100, 6, 8),
+		codeRowLine("Beta", 200, 100, 6, 8),
+		codeRowLine("Gamma", 72, 82, 6, 8),
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"Alpha\n                     Beta\nGamma"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectTreeAfterNonTree(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("start", 72, 100, 6, 8),
+		codeRowLine("alpha", 72, 82, 6, 8),
+		codeRowLine("├── beta", 150, 82, 6, 8),
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"start\nalpha\n             ├── beta"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectOneCommentAndOneSecondColumn(t *testing.T) {
+	blocks := []idm.Block{
+		codeRowLine("alpha", 72, 100, 6, 8),
+		codeRowLine("# note", 150, 100, 6, 8),
+		codeRowLine("left", 72, 82, 6, 8),
+		codeRowLine("right", 150, 82, 6, 8),
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"alpha\n             # note\nleft\n             right"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
@@ -138,7 +302,7 @@ func TestCodeRowsRejectRuleBetweenFragments(t *testing.T) {
 	blocks := []idm.Block{
 		codeRowLine("start", 72, 100, 6, 8),
 		codeRowLine("alpha", 72, 82, 6, 8),
-		codeRowLine("beta", 150, 82, 6, 8),
+		codeRowLine("# beta", 150, 82, 6, 8),
 	}
 	doc := document(1, blocks...)
 	doc.Graphics = []idm.Graphic{{
@@ -147,7 +311,7 @@ func TestCodeRowsRejectRuleBetweenFragments(t *testing.T) {
 	}}
 	out := GroupCode(doc)
 	got := codeRowTexts(out)
-	want := []string{"start\nalpha\n             beta"}
+	want := []string{"start\nalpha\n             # beta"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
@@ -155,60 +319,37 @@ func TestCodeRowsRejectRuleBetweenFragments(t *testing.T) {
 
 func TestCodeRowsRejectDifferentPanels(t *testing.T) {
 	left := codeRowLine("alpha", 72, 82, 6, 8)
-	right := codeRowLine("beta", 150, 82, 6, 8)
+	right := codeRowLine("# beta", 150, 82, 6, 8)
 	blocks := []idm.Block{
 		codeRowLine("start", 72, 100, 6, 8),
 		left,
 		right,
 	}
 	doc := document(1, blocks...)
-	// Tight boxes keep their edges out of the open gap, so only the
-	// different-panel guard rejects the join.
 	doc.Graphics = []idm.Graphic{
 		codeRowBox(1, left.BBox, true),
 		codeRowBox(1, right.BBox, true),
 	}
 	out := GroupCode(doc)
 	got := codeRowTexts(out)
-	want := []string{"start\nalpha\n             beta"}
+	want := []string{"start\nalpha\n             # beta"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
 }
 
-func TestCodeRowsRejectSlightlyDifferentBaselines(t *testing.T) {
+func TestCodeRowsRejectOneBoxedAndOneUnboxedFragment(t *testing.T) {
 	left := codeRowLine("alpha", 72, 82, 6, 8)
-	right := codeRowLine("beta", 150, 80, 6, 8) // 2 pt lower baseline
-	blocks := []idm.Block{
+	right := codeRowLine("# note", 150, 82, 6, 8)
+	doc := document(1,
 		codeRowLine("start", 72, 100, 6, 8),
 		left,
 		right,
-	}
-	out := GroupCode(document(1, blocks...))
+	)
+	doc.Graphics = []idm.Graphic{codeRowBox(1, left.BBox, true)}
+	out := GroupCode(doc)
 	got := codeRowTexts(out)
-	want := []string{"start\n\nalpha\n             beta"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("code = %q, want %q", got, want)
-	}
-}
-
-func TestCodeRowsRejectProseBesideCode(t *testing.T) {
-	blocks := []idm.Block{
-		codeRowLine("start", 72, 100, 6, 8),
-		codeRowLine("alpha", 72, 82, 6, 8),
-		codeRowLine("beta", 150, 82, 6, 8),
-	}
-	// Long same-size prose beside the listing marks a book page, not a
-	// slide listing.
-	prose := strings.Repeat("prose ", 14) // 84 runes
-	for i := 0; i < 4; i++ {
-		p := block(prose, 1, 300, 100-float64(i*12), 560, 110-float64(i*12))
-		p.EmSize = 10
-		blocks = append(blocks, p)
-	}
-	out := GroupCode(document(1, blocks...))
-	got := codeRowTexts(out)
-	want := []string{"start\nalpha\n             beta"}
+	want := []string{"start\nalpha\n             # note"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
@@ -216,7 +357,7 @@ func TestCodeRowsRejectProseBesideCode(t *testing.T) {
 
 func TestCodeRowsRejectBoxedDiagramLabels(t *testing.T) {
 	alpha := codeRowLine("Alpha", 72, 100, 6, 8)
-	beta := codeRowLine("Beta", 200, 100, 6, 8)
+	beta := codeRowLine("# Beta", 200, 100, 6, 8)
 	blocks := []idm.Block{
 		alpha,
 		beta,
@@ -229,23 +370,37 @@ func TestCodeRowsRejectBoxedDiagramLabels(t *testing.T) {
 	}
 	out := GroupCode(doc)
 	got := codeRowTexts(out)
-	want := []string{"Alpha\n                     Beta\nGamma"}
+	want := []string{"Alpha\n                     # Beta\nGamma"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("code = %q, want %q", got, want)
+	}
+}
+
+func TestCodeRowsRejectSlightlyDifferentBaselines(t *testing.T) {
+	left := codeRowLine("alpha", 72, 82, 6, 8)
+	right := codeRowLine("# note", 150, 80, 6, 8) // 2 pt lower baseline
+	blocks := []idm.Block{
+		codeRowLine("start", 72, 100, 6, 8),
+		left,
+		right,
+	}
+	out := GroupCode(document(1, blocks...))
+	got := codeRowTexts(out)
+	want := []string{"start\n\nalpha\n             # note"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
 }
 
 func TestCodeRowsRejectNarrowGap(t *testing.T) {
-	// Separate runs closer than extract's 2x Em split threshold (the
-	// scattered dots in the corpus books) are not wide-gap split rows.
 	blocks := []idm.Block{
-		codeRowLine("start", 72, 100, 4.8, 8),
-		codeRowLine(".", 72, 82, 4.8, 8),
-		codeRowLine(".", 80.5, 82, 4.8, 8),
+		codeRowLine("start", 72, 100, 6, 8),
+		codeRowLine("alpha", 72, 82, 6, 8),
+		codeRowLine("# note", 108, 82, 6, 8), // 6 pt ink gap, under 2 em
 	}
 	out := GroupCode(document(1, blocks...))
 	got := codeRowTexts(out)
-	want := []string{"start\n.\n  ."}
+	want := []string{"start\nalpha\n      # note"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("code = %q, want %q", got, want)
 	}
@@ -322,7 +477,7 @@ func TestJoinedCodeRowKeepsAnnotationsFromBothFragments(t *testing.T) {
 	blocks := []idm.Block{
 		codeRowLine("start", 72, 100, 6, 8),
 		codeRowLine("alpha", 72, 82, 6, 8),
-		codeRowLine("beta", 150, 82, 6, 8),
+		codeRowLine("# beta", 150, 82, 6, 8),
 	}
 	doc := document(1, blocks...)
 	plan := codeAnnotationPlan{
@@ -336,7 +491,7 @@ func TestJoinedCodeRowKeepsAnnotationsFromBothFragments(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("got %d blocks, want 1: %+v", len(out), out)
 	}
-	if out[0].Text != "start\nalpha        beta" {
+	if out[0].Text != "start\nalpha        # beta" {
 		t.Fatalf("Text = %q", out[0].Text)
 	}
 	if len(out[0].Annotations) != 2 {
