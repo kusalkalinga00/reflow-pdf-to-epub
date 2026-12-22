@@ -1,6 +1,7 @@
 package render
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -71,6 +72,9 @@ type Paragraph struct {
 	listItem bool
 	// mono marks a paragraph containing monospace prose (not code kind).
 	mono bool
+	// emRunes counts the runes set at each trusted em size once pieces have
+	// been merged; nil while the paragraph is a single piece.
+	emRunes map[float64]int
 	// tailEmSize is the trusted rendered em size of the last source line.
 	tailEmSize float64
 	// tailFontSize is the ink-height FontSize of the last source line.
@@ -733,24 +737,36 @@ func paragraphTail(prev Paragraph) idm.Rect {
 	return prev.Box
 }
 
-// mergedEmSize keeps the em size of whichever side has more runes; an
-// em-less side never wins over a trusted one.
-func mergedEmSize(left float64, leftText string, right float64, rightText string) float64 {
-	if left <= 0 {
-		return right
+// emRuneCounts is the paragraph's rune count per trusted em size.
+func (p Paragraph) emRuneCounts() map[float64]int {
+	if p.emRunes != nil || p.EmSize <= 0 {
+		return p.emRunes
 	}
-	if right <= 0 {
-		return left
+	return map[float64]int{p.EmSize: len([]rune(strings.TrimSpace(p.Text)))}
+}
+
+// mergeEmSizes adds two pieces' rune counts and returns the em size that covers
+// the most runes, so the order pieces are merged in does not matter. Text with
+// no trusted em size is not counted, and a tie keeps the smaller size.
+func mergeEmSizes(a, b Paragraph) (float64, map[float64]int) {
+	counts := map[float64]int{}
+	maps.Copy(counts, a.emRuneCounts())
+	for em, n := range b.emRuneCounts() {
+		counts[em] += n
 	}
-	if len([]rune(rightText)) > len([]rune(leftText)) {
-		return right
+	var best float64
+	for em, n := range counts {
+		if best == 0 || n > counts[best] || (n == counts[best] && em < best) {
+			best = em
+		}
 	}
-	return left
+	return best, counts
 }
 
 func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
+	prev.EmSize, prev.emRunes = mergeEmSizes(prev, Paragraph{Text: next.Text, EmSize: next.EmSize})
 	tail := paragraphTail(prev)
 	size := geometrySize(prev, next)
 	touching := false
@@ -794,7 +810,6 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 	if next.FontSize > prev.FontSize {
 		prev.FontSize = next.FontSize
 	}
-	prev.EmSize = mergedEmSize(prev.EmSize, before, next.EmSize, nextText)
 	return prev
 }
 
@@ -919,9 +934,9 @@ func classifyHeadings(paras []Paragraph) {
 		// with the ink body size. An em-less paragraph on a page that has
 		// trusted em sizes is skipped: its ink height cannot be compared with
 		// an em body, and a word-based rescue was measured to re-admit false
-		// headings (3 on 2612.35074, 3 on mathbridge, 36 on forallx, 14 on
-		// mcs), so a heading whose own line lost its glyph metrics on such a
-		// page stays unclassified until glyph metrics are available.
+		// headings (3 to 36 per document on four maths PDFs). A heading whose
+		// own line lost its glyph metrics on such a page therefore stays
+		// unclassified.
 		var body, size float64
 		switch {
 		case p.EmSize > 0:

@@ -820,3 +820,20 @@ func TestGroupParagraphsPageWithoutTrustedEmKeepsInkHeadings(t *testing.T) {
 		t.Errorf("heading on page without trusted em was lost: %+v", paras)
 	}
 }
+
+func TestMergeEmSizeIgnoresPieceOrder(t *testing.T) {
+	pieces := []idm.Block{
+		{Text: "AA", EmSize: 20}, {Text: "BB", EmSize: 10}, {Text: "C", EmSize: 10}, {Text: "DDDD"},
+	}
+	orders := [][]int{{0, 1, 2, 3}, {1, 2, 0, 3}, {2, 0, 3, 1}, {3, 0, 1, 2}}
+	for _, order := range orders {
+		first := pieces[order[0]]
+		p := Paragraph{Text: first.Text, EmSize: first.EmSize}
+		for _, i := range order[1:] {
+			p = merge(p, pieces[i], nil)
+		}
+		if p.EmSize != 10 {
+			t.Errorf("order %v: EmSize = %v, want 10, which covers the most runes", order, p.EmSize)
+		}
+	}
+}
