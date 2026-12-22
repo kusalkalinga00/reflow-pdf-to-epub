@@ -45,6 +45,7 @@ func Synthetic() []Case {
 		boxedDiagramChain(),
 		panelListing(),
 		proseMarkers(),
+		codeRows(),
 	}
 	// The original text-only cases must stay figure-free. An unset expectation
 	// means zero in the built-in corpus; a loaded real book leaves it nil.
@@ -865,6 +866,27 @@ func proseMarkers() Case {
 			"A real invented item closes the page.",
 		},
 		WantListItems: count(1),
+	}
+}
+
+// codeRows is a listing with two trailing comments set far to the right. Each
+// visual line must stay one row, with the comments in one column.
+func codeRows() Case {
+	pdf := testpdf.Build(1, testpdf.WithLines(
+		line("A short page caption above the listing.", 12, 72, 760),
+		monoLine("start:", 10, 72, 720),
+		monoLine("alpha", 10, 90, 706),
+		monoLine("# first note", 10, 240, 706),
+		monoLine("beta 22", 10, 90, 692),
+		monoLine("# second note", 10, 240, 692),
+	))
+	const code = "start:\n   alpha                    # first note\n   beta 22                  # second note"
+
+	return Case{
+		Name:      "code-rows",
+		PDF:       pdf,
+		WantText:  "A short page caption above the listing. " + code,
+		WantOrder: []string{"A short page caption", code},
 	}
 }
 

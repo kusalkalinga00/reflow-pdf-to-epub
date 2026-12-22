@@ -63,6 +63,8 @@ What comes out:
 - **Code listings keep their margin notes**: notes beside a listing are attached to the one
   verbatim `<pre>` as `<aside class="listing-annotations"><ol><li>…` right after it instead of
   splitting the code into fragments.
+- **Code lines stay on one row**: a trailing comment, an assignment or a tree branch set far to the
+  right stays on its own code line with its gap restored in whole characters.
 - **Bulleted lists as real lists**: bullet lines in body text and summary boxes become nested
   `<ul class="bullets">` lists with one `<li>` per item instead of one paragraph of `•` separators;
   a hyphen or en dash item nests one level under the open item.
@@ -193,7 +195,7 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 | Ingest | `ingest` | Signature check, byte and page limits, encryption probe, metadata | Renamed archives and 10,000-page uploads reaching the parser |
 | Extract | `extract` | Chars with boxes, lines, drawn rules, images, lowered subscript runs, OCR for pages with no text | Trusting a text order that is really drawing order, or losing a subscript |
 | Normalize | `normalize` | Ligatures, Unicode forms, soft hyphens, control characters, Adobe Symbol private-use glyphs | "ﬁ" reaching the reader as a glyph that will not select, or a Symbol glyph arriving as tofu |
-| Layout | `layout` | Reading order, running headers, single-occurrence edge heads, listing margin annotations, and boxed monospaced diagram labels | Two columns read as one interleaved column, notes splitting one code listing, or diagram labels read in source order |
+| Layout | `layout` | Reading order, running headers, single-occurrence edge heads, listing margin annotations, code rows split by a wide gap, and boxed monospaced diagram labels | Two columns read as one interleaved column, notes splitting one code listing, or diagram labels read in source order |
 | Boxed diagrams | `layout` | Monospaced labels in small drawn boxes to one `<pre>` per label in grid order or along a connector chain | Diagram labels interleaved or read in the wrong order |
 | Tables | `tables` | Ruled regions to grids, content split when the rule is missing | A table flattened into a column of stray words |
 | Asides | `asides` | Pale boxes and inset `NOTE` runs to titled note, exercise, sidebar and summary asides | A sidebar title glued to its first paragraph |
@@ -286,8 +288,8 @@ break, a code listing, vector figures, flipped image tiles, a vector cover, list
 annotations, an inset note, inline maths, a printed contents page, an index page, a display
 equation, a boxed bullet list with wrapped items, a nested body list with prose after it, a tall
 boxed diagram grid read in columns, a boxed diagram read along a connector chain, a panel listing
-that must stay code, prose with dashes and mid-line bullet glyphs, and a scan. Twenty-three
-generated PDFs must pass under `make check`.
+that must stay code, prose with dashes and mid-line bullet glyphs, a listing with far-right
+comments, and a scan. Twenty-four generated PDFs must pass under `make check`.
 
 **Real books** (local, because real PDFs cannot be committed): drop a PDF into `corpus/private/`
 and, for truth, a `.txt` transcribed from the visible page. An optional `.expect.json` states what
@@ -557,7 +559,7 @@ converters, because a PDFium instance is single-threaded and sharing one would b
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 26,300 lines of Go and 31,800 lines of tests in 23 packages; 794 test functions, run with
+About 26,800 lines of Go and 32,400 lines of tests in 23 packages; 820 test functions, run with
 `-race` in CI.
 
 ---
@@ -634,6 +636,10 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   paths are cropped at 288 DPI into `<figure class="equation">` PNGs with `alt="Equation"`; the
   formula is not transcribed, so it cannot be searched or read as mathematics, and formulas that
   exist only in a scan or bitmap are not recovered as text.
+- **A code line split by a wide gap is joined only when the right part clearly belongs to it.** It
+  must open with a comment marker, an assignment or arrow, or a tree branch; anything else, such as
+  a second value column, keeps its own line. A second column made only of `# ` comments looks the
+  same as trailing comments and is joined.
 - **A bullet separated from its text by an icon stays on its own.** List items start only when a
   line opens with a bullet glyph followed directly by its text; when an icon sits between the
   bullet and the words, the bullet stays as its own paragraph rather than becoming a list item
