@@ -1379,10 +1379,10 @@ func TestRunnerInputWriteFailureWaitsForErrorFrame(t *testing.T) {
 	runner, modeFile := modeRunner(t, 1, Options{})
 	setMode(t, modeFile, "error-no-read")
 
-	// 8 MiB makes the parent's stdin writer hit EPIPE while the child is
-	// exiting, which used to race the child's error frame.
+	// 8 MiB is more than a pipe holds, so the parent is still writing when
+	// the child closes its input, and sees EPIPE before the error frame.
 	const size = 8 << 20
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 3; i++ {
 		_, err := runner.Run(context.Background(), zeroReaderAt{}, size, convert.DocOptions{Name: "book.pdf"})
 		if err == nil || err.Error() != "pdf requires a password: it is encrypted" {
 			t.Fatalf("run %d: error = %v, want the child's error frame", i, err)

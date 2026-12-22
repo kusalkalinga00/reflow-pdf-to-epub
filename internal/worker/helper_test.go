@@ -82,10 +82,15 @@ func TestHelperProcess(t *testing.T) {
 	case "barrier":
 		consumeRequest()
 		if release := os.Getenv("REFLOW_WORKER_RELEASE"); release != "" {
+			// Giving up must fail the job: a child that finished anyway would
+			// let two conversions run one after the other and still pass.
 			deadline := time.Now().Add(5 * time.Second)
-			for time.Now().Before(deadline) {
+			for {
 				if _, err := os.Stat(release); err == nil {
 					break
+				}
+				if time.Now().After(deadline) {
+					os.Exit(3)
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -96,6 +101,10 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "error-no-read":
+		// Close the input first and wait, so the parent's write fails well
+		// before the error frame arrives.
+		_ = os.Stdin.Close()
+		time.Sleep(100 * time.Millisecond)
 		payload, _ := json.Marshal(errorWire{
 			Kind:    kindEncrypted,
 			Message: "pdf requires a password: it is encrypted",
