@@ -15,6 +15,7 @@ import (
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
 	"golang.org/x/image/draw"
+	"golang.org/x/image/math/f64"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
 )
@@ -63,9 +64,10 @@ type RegionRequest struct {
 //
 // Oversized pages, where a top-level page object extends more than 4 page
 // widths or heights beyond the page box, are rendered at no more than 120 DPI
-// (once per page even for higher requested DPIs) and the crop is upscaled to
-// the requested DPI's exact pixel size. This bounds PDFium's memory and avoids
-// its dropped clipped shapes on such pages; pixel dimensions are unchanged.
+// (once per page even for higher requested DPIs) and the requested rectangle
+// is resampled directly from that bitmap to the requested DPI's exact pixel
+// size. This bounds PDFium's memory and avoids its dropped clipped shapes on
+// such pages; pixel dimensions are unchanged.
 //
 // A bad page, degenerate bounding box or render failure produces a nil entry
 // at that position; the error is non-nil only when the document cannot be
@@ -175,19 +177,19 @@ func (e *PDFium) renderRegionPage(doc references.FPDF_DOCUMENT, pageNum int, ind
 
 		maxSide := maxSideForDPI(dpi)
 		for _, idx := range byDPI[dpi] {
-			crop := cropRegionAtDPI(img, box, rotation.PageRotation, reqs[idx].BBox, dpi)
-			if crop == nil {
-				continue
-			}
 			requestedDPI := normalizeDPI(reqs[idx].DPI)
-			if requestedDPI != dpi {
-				w, h, ok := e.regionTargetSize(page, box, rotation.PageRotation, reqs[idx].BBox, requestedDPI)
-				if !ok {
+			var crop *image.RGBA
+			if requestedDPI == dpi {
+				crop = cropRegionAtDPI(img, box, rotation.PageRotation, reqs[idx].BBox, dpi)
+				if crop == nil {
 					continue
 				}
-				crop = upscaleRegion(crop, w, h)
-			} else {
 				crop = downscaleToMax(crop, maxSide)
+			} else {
+				crop = e.resampleRegion(img, page, box, rotation.PageRotation, reqs[idx].BBox, requestedDPI)
+				if crop == nil {
+					continue
+				}
 			}
 			if encoded, ok := encodeRegion(crop, reqs[idx].JPEG); ok {
 				out[idx] = encoded
@@ -233,29 +235,57 @@ func finite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// regionTargetSize returns the final pixel size the region would have if the
-// page were rendered at requestedDPI, cropped and capped exactly as usual.
-func (e *PDFium) regionTargetSize(page requests.Page, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, requestedDPI int) (int, int, bool) {
+// resampleRegion produces the requested region from a page bitmap rendered at
+// a lower DPI, mapping every output pixel straight back to the source bitmap
+// with one affine transform. The output rectangle and size come from the
+// requested DPI, so it is nil only when that rectangle is empty. Only the
+// needed source area, padded for the interpolation kernel and clamped to the
+// bitmap, is composited on white.
+func (e *PDFium) resampleRegion(img *image.RGBA, page requests.Page, box idm.Rect, rotation enums.FPDF_PAGE_ROTATION, bbox idm.Rect, requestedDPI int) *image.RGBA {
 	size, err := e.instance.GetPageSizeInPixels(&requests.GetPageSizeInPixels{Page: page, DPI: requestedDPI})
 	if err != nil {
-		return 0, 0, false
+		return nil
 	}
 	r, ok := regionPixelRect(image.Rect(0, 0, size.Width, size.Height), box, rotation, bbox, requestedDPI)
 	if !ok {
-		return 0, 0, false
+		return nil
 	}
-	w, h := fitMaxSide(r.Dx(), r.Dy(), maxSideForDPI(requestedDPI))
-	return w, h, true
-}
-
-// upscaleRegion resizes src to exactly dw x dh, used to restore the requested
-// pixel size after an oversized page was rendered at a lower DPI.
-func upscaleRegion(src *image.RGBA, dw, dh int) *image.RGBA {
-	if src.Bounds().Dx() == dw && src.Bounds().Dy() == dh {
-		return src
+	outW, outH := fitMaxSide(r.Dx(), r.Dy(), maxSideForDPI(requestedDPI))
+	srcW, srcH := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
+	reqW, reqH := float64(size.Width), float64(size.Height)
+	// Source (bitmap) pixels per output pixel and the bitmap coordinate of
+	// output pixel edge zero, for the same axis.
+	ax := float64(r.Dx()) * srcW / (float64(outW) * reqW)
+	ay := float64(r.Dy()) * srcH / (float64(outH) * reqH)
+	bx := float64(r.Min.X) * srcW / reqW
+	by := float64(r.Min.Y) * srcH / reqH
+	padX, padY := 3, 3
+	if ax > 1 {
+		padX = int(math.Ceil(2*ax)) + 2
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	if ay > 1 {
+		padY = int(math.Ceil(2*ay)) + 2
+	}
+	srcRect := image.Rect(
+		max(0, int(math.Floor(bx))-padX),
+		max(0, int(math.Floor(by))-padY),
+		min(int(srcW), int(math.Ceil(bx+ax*float64(outW)))+padX),
+		min(int(srcH), int(math.Ceil(by+ay*float64(outH)))+padY),
+	)
+	comp := compositeOnWhite(img, srcRect)
+	// draw.Transform maps source to destination in pixel-edge coordinates,
+	// so the padded subimage needs the bitmap rectangle's offset folded in.
+	// Pad three pixels (at least) so every destination pixel samples only
+	// inside the composited area except where it is clamped to the bitmap.
+	m := f64.Aff3{
+		reqW * float64(outW) / (srcW * float64(r.Dx())), 0, (float64(srcRect.Min.X) - bx) / ax,
+		0, reqH * float64(outH) / (srcH * float64(r.Dy())), (float64(srcRect.Min.Y) - by) / ay,
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, outW, outH))
+	for i := range dst.Pix {
+		dst.Pix[i] = 0xff
+	}
+	draw.CatmullRom.Transform(dst, m, comp, comp.Bounds(), draw.Src, nil)
 	return dst
 }
 
