@@ -502,6 +502,6 @@ func TestServeEndToEndWithWorkerProcesses(t *testing.T) {
 	waitGone(t, termPair[0], termPair[1])
 	_ = termID
 	if svc.out.hasLine("stopped") == false {
-		t.Logf("serve output after SIGTERM: %v", svc.out.snapshot())
+		t.Errorf("serve did not report a clean stop: %v", svc.out.snapshot())
 	}
 }
