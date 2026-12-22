@@ -237,14 +237,14 @@ func TestApplyOutlineHeadingsJoinsSplitHeading(t *testing.T) {
 	number := Paragraph{
 		Kind: idm.KindParagraph, Text: "2.2", Page: 1,
 		Box:      idm.Rect{X0: 72, Y0: 700, X1: 94, Y1: 712},
-		FontSize: 10,
-		Spans:    []idm.Span{{Text: "2.2", Bold: true}},
+		FontSize: 10, EmSize: 20,
+		Spans: []idm.Span{{Text: "2.2", Bold: true}},
 	}
 	title := Paragraph{
 		Kind: idm.KindParagraph, Text: "Tokenizing text", Page: 1,
 		Box:      idm.Rect{X0: 100, Y0: 699, X1: 260, Y1: 713},
-		FontSize: 10,
-		Spans:    []idm.Span{{Text: "Tokenizing text", Bold: true}},
+		FontSize: 10, EmSize: 16,
+		Spans: []idm.Span{{Text: "Tokenizing text", Bold: true}},
 	}
 	outline := []idm.OutlineEntry{{Title: "2.2 Tokenizing text", Page: 1, Level: 2, Y: 712}}
 
@@ -258,6 +258,9 @@ func TestApplyOutlineHeadingsJoinsSplitHeading(t *testing.T) {
 	}
 	if p.Text != "2.2 Tokenizing text" {
 		t.Errorf("text = %q, want %q", p.Text, "2.2 Tokenizing text")
+	}
+	if p.EmSize != 16 {
+		t.Errorf("EmSize = %v, want 16 from the longer title side, not max 20", p.EmSize)
 	}
 	wantBox := idm.Rect{X0: 72, Y0: 699, X1: 260, Y1: 713}
 	if p.Box != wantBox {

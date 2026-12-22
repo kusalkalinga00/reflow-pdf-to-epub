@@ -37,7 +37,7 @@ func ApplyOutlineHeadings(paras []Paragraph, outline []idm.OutlineEntry) []Parag
 	}
 	// Use the same body size grouping used, before any joins change the
 	// character weighting.
-	body := bodySize(paras)
+	body := inkBodySize(paras)
 
 	positioned, matched := 0, 0
 	for _, entry := range outline {
@@ -452,7 +452,7 @@ func joinSplitHeading(items []workItem, index, sibling int) []workItem {
 		Y1: math.Max(a.Box.Y1, b.Box.Y1),
 	}
 	merged.FontSize = math.Max(a.FontSize, b.FontSize)
-	merged.EmSize = math.Max(a.EmSize, b.EmSize)
+	merged.EmSize = mergedEmSize(first.EmSize, first.Text, second.EmSize, second.Text)
 
 	items[left] = workItem{p: merged, matched: true}
 	items[right] = workItem{p: items[right].p, removed: true}

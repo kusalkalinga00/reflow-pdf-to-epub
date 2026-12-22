@@ -176,3 +176,29 @@ func TestMarkFootnotesCountsWhatItClassifies(t *testing.T) {
 		t.Errorf("paragraph kind = %q, want footnote", paras[1].Kind)
 	}
 }
+
+func TestFootnoteKeepsInkBodySize(t *testing.T) {
+	// Body ink 8 at em 10, note ink 7.5 at em 9. The ink body threshold
+	// (8 * 0.92 = 7.36) rejects the note; using the em body would have
+	// accepted it (10 * 0.92 = 9.2).
+	bodyText := "The wand chooses the wizard, and the wizard learns to listen to it, " +
+		"which takes a great deal longer than buying one."
+	bodyBlock := line(bodyText+"1", 1, 640, 648, 8)
+	bodyBlock.EmSize = 10
+	bodyBlock.Spans = []idm.Span{{Text: bodyText}, {Text: "1", Super: true}}
+	note := line("1 Ollivander's shop, Diagon Alley, is described later on.", 1, 500, 507.5, 7.5)
+	note.EmSize = 9
+	doc := document([]idm.Block{
+		bodyBlock,
+		note,
+		line("The next page continues the story without a note.", 2, 700, 710, 10),
+	}, 2)
+
+	book, err := Render(doc, Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(book.Chapters[0].Body, "<aside") {
+		t.Errorf("note became a footnote using the em body size:\n%s", book.Chapters[0].Body)
+	}
+}

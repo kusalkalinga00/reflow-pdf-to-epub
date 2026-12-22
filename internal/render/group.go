@@ -733,6 +733,21 @@ func paragraphTail(prev Paragraph) idm.Rect {
 	return prev.Box
 }
 
+// mergedEmSize keeps the em size of whichever side has more runes; an
+// em-less side never wins over a trusted one.
+func mergedEmSize(left float64, leftText string, right float64, rightText string) float64 {
+	if left <= 0 {
+		return right
+	}
+	if right <= 0 {
+		return left
+	}
+	if len([]rune(rightText)) > len([]rune(leftText)) {
+		return right
+	}
+	return left
+}
+
 func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragraph {
 	before := prev.Text
 	nextText := strings.TrimSpace(next.Text)
@@ -779,9 +794,7 @@ func merge(prev Paragraph, next idm.Block, ev *normalize.HyphenEvidence) Paragra
 	if next.FontSize > prev.FontSize {
 		prev.FontSize = next.FontSize
 	}
-	if next.EmSize > prev.EmSize {
-		prev.EmSize = next.EmSize
-	}
+	prev.EmSize = mergedEmSize(prev.EmSize, before, next.EmSize, nextText)
 	return prev
 }
 
@@ -879,12 +892,9 @@ func classifyHeadings(paras []Paragraph) {
 	if len(paras) == 0 {
 		return
 	}
-
-	body := bodySize(paras)
-	if body <= 0 {
-		return
-	}
-	useEm := hasEmSize(paras)
+	emBody := emBodySize(paras)
+	inkBody := inkBodySize(paras)
+	pageEm := pagesWithEmSize(paras)
 
 	for i := range paras {
 		p := &paras[i]
@@ -900,20 +910,34 @@ func classifyHeadings(paras []Paragraph) {
 		if isTitleAside(p.Aside) {
 			continue
 		}
-		size := p.FontSize
-		if useEm {
-			size = p.EmSize
-		}
-		if size <= 0 || size < 1.2*body {
+		if len([]rune(p.Text)) > 120 {
 			continue
 		}
-		if len([]rune(p.Text)) > 120 {
+
+		// Em and ink sizes are different measures: a trusted em size is
+		// compared only with the em body size, and an ink-height FontSize only
+		// with the ink body size. An em-less paragraph on a page that has
+		// trusted em sizes is skipped: its ink height cannot be compared with
+		// an em body, and a word-based rescue was measured to re-admit false
+		// headings (3 on 2612.35074, 3 on mathbridge, 36 on forallx, 14 on
+		// mcs), so a heading whose own line lost its glyph metrics on such a
+		// page stays unclassified until glyph metrics are available.
+		var body, size float64
+		switch {
+		case p.EmSize > 0:
+			body, size = emBody, p.EmSize
+		case !pageEm[p.Page]:
+			body, size = inkBody, p.FontSize
+		default:
+			continue
+		}
+		if body <= 0 || size <= 0 || size < 1.2*body {
 			continue
 		}
 
 		p.Kind = idm.KindHeading
 		switch {
-		case size >= 1.8*body:
+		case size >= headingLevel1Ratio*body:
 			p.Level = 1
 		case size >= 1.4*body:
 			p.Level = 2
@@ -923,46 +947,21 @@ func classifyHeadings(paras []Paragraph) {
 	}
 }
 
-// hasEmSize reports whether any paragraph carries a trusted rendered em size.
-// Ink-height FontSize varies with brackets, fractions and operators, so when a
-// document has em sizes those are the only comparable measure for heading
-// promotion: a paragraph without one is left alone, because its FontSize is
-// ink height rather than an em size and cannot be compared with an em body
-// size. Documents with no em size at all (synthetic charts and older
-// producers) keep the plain FontSize fallback.
-func hasEmSize(paras []Paragraph) bool {
+// headingLevel1Ratio is the size ratio above which a heading is level 1.
+const headingLevel1Ratio = 1.8
+
+// pagesWithEmSize reports which pages carry any trusted rendered em size.
+// On a page with no trusted em size at all the old ink-height rule still
+// applies to its paragraphs; on a page that has trusted em sizes an em-less
+// paragraph is not compared with the em body size.
+func pagesWithEmSize(paras []Paragraph) map[int]bool {
+	pages := make(map[int]bool, 32)
 	for _, p := range paras {
-		if bodySizeKind(p.Kind) && p.EmSize > 0 {
-			return true
+		if p.Kind != idm.KindCode && p.EmSize > 0 {
+			pages[p.Page] = true
 		}
 	}
-	return false
-}
-
-// bodySizeKind reports whether paragraphs of kind k take part in the body-size
-// estimate and in deciding which size measure the document provides. Code,
-// figures, equations, tables and printed contents/index rows are separate
-// roles, not prose: their smaller type or missing em sizes must not move the
-// body size.
-func bodySizeKind(k idm.Kind) bool {
-	switch k {
-	case idm.KindCode, idm.KindFigure, idm.KindEquation, idm.KindTable,
-		idm.KindTOCEntry, idm.KindIndexEntry:
-		return false
-	}
-	return true
-}
-
-// paragraphSize returns the paragraph's rendered em size, falling back to the
-// ink-height FontSize when the source did not record one. This is used for
-// the character-weighted body-size estimate, where a single missing em size
-// (for example a block rewritten by the TOC stage) must not drop the
-// paragraph from the estimate.
-func paragraphSize(p Paragraph) float64 {
-	if p.EmSize > 0 {
-		return p.EmSize
-	}
-	return p.FontSize
+	return pages
 }
 
 // pageBodySizes estimates each page's body text size the same way bodySize
@@ -1011,40 +1010,51 @@ func pageBodySizes(blocks []idm.Block) map[int]float64 {
 	return out
 }
 
-// bodySize returns the size that most of the text is set in, weighted by
-// character count rather than paragraph count.
-//
-// A plain median over paragraphs is wrong on short documents: one 20pt title
-// and one 10pt paragraph give a median of 15, which makes the title look
-// ordinary. Weighting by characters answers the actual question - what size is
-// the body text - and stays stable as a book grows. Code is excluded: a
-// listing's small face is not prose and must not move the body size.
-func bodySize(paras []Paragraph) float64 {
+// emBodySize returns the trusted-em body size: the character-weighted median
+// of EmSize over non-code paragraphs that carry one. Paragraphs without a
+// trusted em size are ignored so the units are never mixed.
+func emBodySize(paras []Paragraph) float64 {
 	chars := make(map[float64]int, 8)
 	total := 0
-
 	for _, p := range paras {
-		if !bodySizeKind(p.Kind) {
-			continue
-		}
-		size := paragraphSize(p)
-		if size <= 0 {
+		if p.Kind == idm.KindCode || p.EmSize <= 0 {
 			continue
 		}
 		n := len([]rune(p.Text))
-		chars[size] += n
+		chars[p.EmSize] += n
 		total += n
 	}
+	return weightedMedianSize(chars, total)
+}
+
+// inkBodySize returns the body size measured from ink-height FontSize, the
+// original calculation. It skips code only and is kept separate from the em
+// body because the two measures are not comparable.
+func inkBodySize(paras []Paragraph) float64 {
+	chars := make(map[float64]int, 8)
+	total := 0
+	for _, p := range paras {
+		if p.Kind == idm.KindCode || p.FontSize <= 0 {
+			continue
+		}
+		n := len([]rune(p.Text))
+		chars[p.FontSize] += n
+		total += n
+	}
+	return weightedMedianSize(chars, total)
+}
+
+// weightedMedianSize returns the size at which half the weighted characters
+// are reached, or the largest size if the total is zero.
+func weightedMedianSize(chars map[float64]int, total int) float64 {
 	if total == 0 {
 		return 0
 	}
-
 	sizes := make([]float64, 0, len(chars))
 	for size := range chars {
 		sizes = append(sizes, size)
 	}
 	sort.Float64s(sizes)
-
 	seen := 0
 	for _, size := range sizes {
 		seen += chars[size]
