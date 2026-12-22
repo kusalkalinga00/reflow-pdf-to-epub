@@ -563,7 +563,7 @@ every job.
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 26,800 lines of Go and 32,400 lines of tests in 23 packages; 820 test functions, run with
+About 28,000 lines of Go and 35,400 lines of tests in 24 packages; 865 test functions, run with
 `-race` in CI.
 
 ---
