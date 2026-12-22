@@ -1385,3 +1385,27 @@ func TestGroupParagraphsSubscriptItemDoesNotSwallowNextParagraph(t *testing.T) {
 		t.Errorf("paragraph stuck to item: %v", texts(paras))
 	}
 }
+
+func TestGroupParagraphsWrappedItemKeepsLinkContinuation(t *testing.T) {
+	// FontSize is the cap height here, well below the em, as extract reports it.
+	line := func(text string, x0, x1, baseline, desc float64) idm.Block {
+		b := bodyLine(text, 1, baseline-desc, x0, x1, 8)
+		b.EmSize = 12
+		b.BBox.Y1 = baseline + 8
+		return b
+	}
+	paras := GroupParagraphs([]idm.Block{
+		line("An invented prose line sets the body page pitch.", 72, 360, 740, 1.2),
+		line("Another invented prose line keeps the page pitch.", 72, 360, 724.4, 1.2),
+		line("A third invented prose line does the same.", 72, 360, 708.8, 1.2),
+		line("A fourth invented prose line sets the column.", 72, 360, 693.2, 1.2),
+		line("• Configure the service using the options", 72, 360, 600, 2.4),
+		line("shown below:", 84, 180, 584.4, 0),
+		line("https://example.test/configuration/reference/options", 84, 360, 568.8, 2.4),
+		line("use it to check the settings.", 84, 360, 553.2, 2.4),
+	})
+	want := "• Configure the service using the options shown below: https://example.test/configuration/reference/options use it to check the settings."
+	if len(paras) != 2 || paras[1].ListItem == nil || paras[1].Text != want {
+		t.Errorf("item continuation was cut: %v", texts(paras))
+	}
+}

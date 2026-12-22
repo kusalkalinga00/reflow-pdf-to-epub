@@ -110,8 +110,9 @@ func listContinues(prev Paragraph, next idm.Block) bool {
 // synthetic fixtures use 1.2 line-height multiples.
 const itemLinePitchFactor = 1.2
 
-// listGapSlack is how far, in font sizes, a gap may exceed the expected pitch
-// before it ends an item. Descenders move a gap by up to 0.36x on llm.
+// listGapSlack is how far, in em sizes, a gap may exceed the expected pitch
+// before it ends an item. It must stay above the swing from a line without
+// descenders to a line with them, about 0.25 em.
 const listGapSlack = 0.4
 
 // fontSizesMatch reports whether two font sizes describe the same text role.
@@ -193,7 +194,8 @@ func indentedProseAfterList(prev Paragraph, next idm.Block, blocks []idm.Block, 
 	if expected <= 0 {
 		return false
 	}
-	maxGap := expected + math.Max(1.0, listGapSlack*size)
+	em := math.Max(size, math.Max(prev.tailEmSize, next.EmSize))
+	maxGap := expected + math.Max(1.0, listGapSlack*em)
 	if gap > maxGap {
 		return true
 	}
