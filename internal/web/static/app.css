@@ -8,7 +8,6 @@
   --stage: #ffd21f;
   --stage-ink: #17150f;
   --stage-soft: #4d420c;
-  --stage-line: #d9ae00;
   --stage-cell: #f0bf00;
   --fill: #17150f;
   --fill-ink: #ffffff;
@@ -30,7 +29,6 @@
     --stage: #2a2509;
     --stage-ink: #fbf4d4;
     --stage-soft: #c9bd86;
-    --stage-line: #5a4e12;
     --stage-cell: #453c10;
     --fill: #ffd21f;
     --fill-ink: #17150f;
@@ -208,11 +206,6 @@ h2 {
   background: transparent;
   border-color: currentColor;
   color: var(--stage-ink);
-}
-
-.btn svg {
-  width: 18px;
-  height: 18px;
 }
 
 .note {
