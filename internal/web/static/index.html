@@ -3,118 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Reflow — PDF to EPUB 3</title>
+  <title>Reflow: PDF to EPUB 3</title>
   <meta name="description" content="Turn a PDF into a reflowable EPUB 3 book, with a measured quality report.">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#14130f">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header class="topbar">
-    <span class="brand">Reflow</span>
-    <a class="icon-link" href="https://github.com/kusalkalinga00/reflow-pdf-to-epub" target="_blank" rel="noreferrer noopener" aria-label="Source on GitHub">
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M12 .5a11.5 11.5 0 0 0-3.63 22.42c.58.1.79-.25.79-.55v-2.1c-3.2.7-3.88-1.36-3.88-1.36-.53-1.33-1.29-1.69-1.29-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .3.21.66.8.55A11.5 11.5 0 0 0 12 .5z"/>
-      </svg>
-    </a>
-  </header>
+  <div class="app">
+    <header class="topbar">
+      <span class="brand">Reflow</span>
+      <a href="https://github.com/kusalkalinga00/reflow-pdf-to-epub" target="_blank" rel="noreferrer noopener">Source on GitHub</a>
+    </header>
 
-  <main class="page">
-    <section class="hero">
-      <h1>PDF to EPUB</h1>
-      <p>A reflowable EPUB 3 book with a measured quality report.</p>
-    </section>
+    <main class="stage" id="stage" data-view="idle">
+      <section class="view view-idle" id="view-idle" aria-labelledby="idle-title">
+        <div class="copy">
+          <h1 id="idle-title" tabindex="-1">Drop a PDF. Get a book that fits your screen.</h1>
+          <p class="lede">Reflow turns fixed pages into an EPUB 3 you can resize, search and read anywhere, and tells you what didn’t carry over.</p>
+          <div class="actions">
+            <button class="btn" type="button" data-choose>Choose a PDF</button>
+          </div>
+          <p class="note">Or drop it anywhere on this page. Up to 100 MB and 1,000 pages.</p>
+        </div>
+        <svg class="art" viewBox="0 0 520 460" aria-hidden="true">
+          <g transform="rotate(-5 180 220)"><path class="a-shade" d="M52 44h270v366H52z"/><path class="a-sheet" d="M36 28h270v366H36z"/>
+          <path class="a-ink" d="M62 58h150v14H62z"/><g class="a-print"><path d="M62 92h100v5H62zM62 104h100v5H62zM62 116h92v5H62zM62 128h100v5H62zM62 140h70v5H62zM62 250h100v5H62zM62 262h96v5H62zM62 274h100v5H62zM62 286h84v5H62zM62 298h100v5H62zM62 310h100v5H62zM62 322h60v5H62zM180 92h100v5H180zM180 104h88v5H180zM180 116h100v5H180zM180 128h100v5H180zM180 140h100v5H180zM180 152h76v5H180zM180 164h100v5H180zM180 176h100v5H180zM180 188h54v5H180zM180 212h100v5H180zM180 224h94v5H180zM180 236h100v5H180zM180 248h100v5H180z"/></g>
+          <path class="a-mark" d="M62 162h100v72H62z"/><path class="a-ink" d="M62 234l30-42 22 24 18-16 30 34z"/></g>
+          <rect class="a-shade" x="272" y="116" width="222" height="326" rx="22"/><rect class="a-device" x="256" y="100" width="222" height="326" rx="22"/><rect class="a-sheet" x="272" y="118" width="190" height="272" rx="5"/>
+          <path class="a-ink" d="M290 138h118v13H290z"/><g class="a-print"><path d="M290 168h154v8H290zM290 185h140v8H290zM290 202h154v8H290zM290 219h96v8H290zM290 330h154v8H290zM290 347h146v8H290zM290 364h110v8H290z"/></g>
+          <path class="a-mark" d="M290 240h154v76H290z"/><path class="a-ink" d="M290 316l46-46 34 26 28-18 46 38z"/>
+        </svg>
+      </section>
 
-    <form class="card" id="convert-form" novalidate>
-      <div class="drop" id="drop">
-        <input type="file" id="file" name="file" accept="application/pdf,.pdf">
-        <label for="file" class="drop-label">
-          <span class="drop-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 15V4"/>
-              <path d="M7.5 8.5 12 4l4.5 4.5"/>
-              <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>
+      <section class="view view-working" id="view-working" aria-labelledby="working-title" hidden>
+        <div class="copy">
+          <p class="file"><span id="working-file"></span> <span class="file-meta" id="working-size"></span></p>
+          <h2 id="working-title" tabindex="-1" class="num">Uploading…</h2>
+          <ol class="steps" id="steps" aria-label="Conversion steps">
+            <li data-step="upload" class="is-now" aria-current="step">Upload</li>
+            <li data-step="read">Read pages</li>
+            <li data-step="layout">Lay out</li>
+            <li data-step="write">Write EPUB</li>
+          </ol>
+          <p class="note num" id="elapsed">0:00 elapsed</p>
+          <div class="actions">
+            <button class="btn quiet" id="cancel" type="button">Cancel</button>
+          </div>
+        </div>
+        <div class="working-visual">
+          <div id="working-art">
+            <svg class="art" viewBox="0 0 520 460" aria-hidden="true">
+              <g transform="rotate(-5 180 220)"><path class="a-shade" d="M52 44h270v366H52z"/><path class="a-sheet" d="M36 28h270v366H36z"/>
+              <path class="a-ink" d="M62 58h150v14H62z"/><g class="a-print"><path d="M62 92h100v5H62zM62 104h100v5H62zM62 116h92v5H62zM62 128h100v5H62zM62 140h70v5H62zM62 250h100v5H62zM62 262h96v5H62zM62 274h100v5H62zM62 286h84v5H62zM62 298h100v5H62zM62 310h100v5H62zM62 322h60v5H62zM180 92h100v5H180zM180 104h88v5H180zM180 116h100v5H180zM180 128h100v5H180zM180 140h100v5H180zM180 152h76v5H180zM180 164h100v5H180zM180 176h100v5H180zM180 188h54v5H180zM180 212h100v5H180zM180 224h94v5H180zM180 236h100v5H180zM180 248h100v5H180z"/></g>
+              <path class="a-mark" d="M62 162h100v72H62z"/><path class="a-ink" d="M62 234l30-42 22 24 18-16 30 34z"/></g>
+              <rect class="a-shade" x="272" y="116" width="222" height="326" rx="22"/><rect class="a-device" x="256" y="100" width="222" height="326" rx="22"/><rect class="a-sheet" x="272" y="118" width="190" height="272" rx="5"/>
+              <path class="a-ink" d="M290 138h118v13H290z"/><g class="a-print"><path d="M290 168h154v8H290zM290 185h140v8H290zM290 202h154v8H290zM290 219h96v8H290zM290 330h154v8H290zM290 347h146v8H290zM290 364h110v8H290z"/></g>
+              <path class="a-mark" d="M290 240h154v76H290z"/><path class="a-ink" d="M290 316l46-46 34 26 28-18 46 38z"/>
             </svg>
-          </span>
-          <span class="drop-title">Drop a PDF, or <span class="link">browse</span></span>
-          <span class="drop-note">Up to 100 MB · 1,000 pages</span>
-        </label>
-        <p class="file-name" id="file-name" hidden></p>
-      </div>
-
-      <div class="password" id="password-row" hidden>
-        <label for="password">PDF password</label>
-        <input type="password" id="password" name="password" autocomplete="current-password" spellcheck="false">
-        <p class="hint">Reflow opens a PDF you can already read; it never removes DRM.</p>
-      </div>
-
-      <div class="settings">
-        <div class="row">
-          <span id="layout-label">Layout Target</span>
-          <div class="segmented" role="group" aria-labelledby="layout-label">
-            <span class="seg seg-active" aria-current="true">EPUB 3 Reflow</span>
-            <span class="seg seg-disabled" title="Fixed layout is not supported yet">Fixed Layout</span>
+          </div>
+          <div id="working-map" hidden>
+            <div class="pagemap" id="pagemap" aria-hidden="true"></div>
+            <progress id="progress" class="visually-hidden" max="1" aria-label="Pages converted"></progress>
           </div>
         </div>
-        <div class="row">
-          <div class="row-text">
-            <label for="report">Quality Analysis Report</label>
-            <span class="row-hint">Tier, score and any losses, in the result</span>
+      </section>
+
+      <section class="view view-password" id="view-password" aria-labelledby="password-title" hidden>
+        <div class="copy">
+          <p class="file"><span id="password-file"></span> <span class="file-meta" id="password-size"></span></p>
+          <h2 id="password-title" tabindex="-1">This PDF is locked</h2>
+          <p class="lede">Enter the password you open it with. Reflow only uses it to open this file.</p>
+          <form id="password-form" novalidate>
+            <div class="field">
+              <label for="password">PDF password</label>
+              <input id="password" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="password-message">
+              <p class="field-error" id="password-message" hidden></p>
+            </div>
+            <div class="actions">
+              <button class="btn" type="submit">Unlock and convert</button>
+              <button class="btn quiet" type="button" data-choose>Choose another PDF</button>
+            </div>
+          </form>
+        </div>
+        <svg class="art" viewBox="0 0 520 460" aria-hidden="true"><g transform="rotate(4 260 230)"><path class="a-shade" d="M141 46h270v366H141z"/><path class="a-sheet" d="M125 30h270v366H125z"/><g class="a-print"><path d="M151 62h140v12H151zM151 94h218v6H151zM151 108h200v6H151zM151 340h218v6H151zM151 354h160v6H151z"/></g><path d="M222 212v-30a38 38 0 0 1 76 0v30" fill="none" stroke="#17150f" stroke-width="16"/><rect class="a-ink" x="200" y="206" width="120" height="94" rx="14"/><path class="a-mark" d="M260 236a11 11 0 0 1 6 20l4 20h-20l4-20a11 11 0 0 1 6-20z"/></g></svg>
+      </section>
+
+      <section class="view view-failed" id="view-failed" aria-labelledby="failed-title" hidden>
+        <div class="copy">
+          <p class="file"><span id="failed-file"></span> <span class="file-meta" id="failed-size"></span></p>
+          <h2 id="failed-title" tabindex="-1">Conversion failed</h2>
+          <p class="lede" id="failed-hint"></p>
+          <div class="actions">
+            <button class="btn" type="button" data-choose>Choose another PDF</button>
+            <button class="btn quiet" id="retry" type="button" hidden>Try again</button>
           </div>
-          <span class="switch">
-            <input type="checkbox" id="report" checked>
-            <span class="track" aria-hidden="true"></span>
-          </span>
         </div>
-      </div>
+        <svg class="art" viewBox="0 0 520 460" aria-hidden="true"><g transform="rotate(-4 260 230)"><path class="a-shade" d="M141 46h270v366H141z"/><path class="a-sheet" d="M125 30h270v150l-46 24-44-26-48 30-44-28-44 26-44-20z"/><path class="a-sheet" d="M125 212l44 20 44-26 44 28 48-30 44 26 46-24v190H125z"/><g class="a-print"><path d="M151 62h140v12H151zM151 94h218v6H151zM151 108h200v6H151zM151 122h218v6H151zM151 270h218v6H151zM151 284h190v6H151zM151 298h218v6H151zM151 312h120v6H151z"/></g></g></svg>
+      </section>
 
-      <div class="actions">
-        <button type="submit" id="submit" disabled>
-          <span id="submit-label">Convert</span>
-          <kbd aria-hidden="true">↵ Enter</kbd>
-        </button>
-        <button type="button" id="cancel" class="ghost" hidden>Cancel</button>
-      </div>
-
-      <div class="progress" id="progress-wrap" hidden>
-        <div class="progress-head">
-          <span id="progress-label"></span>
+      <section class="view view-result" id="view-result" aria-labelledby="result-title" hidden>
+        <div class="copy">
+          <p class="file"><span id="result-file"></span> <span class="file-meta" id="result-size"></span></p>
+          <h2 id="result-title" tabindex="-1">Your book is ready</h2>
+          <dl class="facts num" id="facts"></dl>
+          <div class="actions">
+            <a class="btn" id="download" download>Download EPUB</a>
+            <button class="btn quiet" id="convert-another" type="button" data-choose>Convert another</button>
+          </div>
         </div>
-        <progress id="progress" max="100"></progress>
-      </div>
+        <section class="panel" aria-label="Quality report">
+          <div class="verdict">
+            <span class="score num" id="score"></span>
+            <p><strong id="tier"></strong>out of 100 for fidelity to the PDF</p>
+          </div>
+          <h3>Worth checking</h3>
+          <ul class="notes" id="warnings"></ul>
+          <div id="carried">
+            <h3>What carried over</h3>
+            <ul class="notes info" id="carried-list"></ul>
+          </div>
+        </section>
+      </section>
+    </main>
 
-      <p class="status" id="status" role="status" aria-live="polite"></p>
-    </form>
+    <footer class="foot"><p>Converted in memory. Nothing is saved.</p></footer>
+  </div>
 
-    <section class="result" id="result" hidden aria-labelledby="result-title">
-      <div class="result-head">
-        <span class="result-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M20 6L9 17l-5-5"/>
-          </svg>
-        </span>
-        <div>
-          <h2 id="result-title">Ready</h2>
-          <p class="stats" id="stats"></p>
-          <p class="quality" id="quality" hidden></p>
-        </div>
-      </div>
-      <ul class="issues" id="issues" aria-label="Conversion notes"></ul>
-      <a class="download" id="download" download>Download EPUB</a>
-    </section>
-  </main>
-
-  <footer class="bottom">
-    <p class="foot-left">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 3l7 3v5c0 4.6-3 8.1-7 9.5-4-1.4-7-4.9-7-9.5V6z"/>
-        <path d="m9 12 2 2 4-4"/>
-      </svg>
-      Converted in-memory, never stored. No accounts, no history.
-    </p>
-    <p class="foot-right">Zero server retention · Runs locally</p>
-  </footer>
-
+  <input type="file" id="file" class="visually-hidden" accept="application/pdf,.pdf" tabindex="-1">
+  <p class="visually-hidden" id="status" role="status" aria-live="polite"></p>
   <script src="/app.js" defer></script>
 </body>
 </html>

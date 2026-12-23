@@ -74,7 +74,14 @@ func TestIndexServesTheUI(t *testing.T) {
 	}
 
 	body, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"Reflow", "Drop a PDF", "Convert", "PDF to EPUB"} {
+	for _, want := range []string{
+		"Reflow",
+		"Drop a PDF. Get a book that fits your screen.",
+		"Choose a PDF",
+		"Source on GitHub",
+		"Converted in memory. Nothing is saved.",
+		"Reflow: PDF to EPUB 3",
+	} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("page is missing %q", want)
 		}
