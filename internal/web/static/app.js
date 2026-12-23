@@ -60,7 +60,6 @@ let runStep = 0;
 let runPhase = "uploading";
 let runHeading = "";
 let lastAnnouncedPhase = "";
-let runTotal = 0;
 let mapTotal = 0;
 let mapFilled = 0;
 let mapCells = [];
@@ -220,7 +219,6 @@ function clearMap() {
   mapTotal = 0;
   mapFilled = 0;
   pagemap.replaceChildren();
-  pagemap.classList.remove("is-dense");
   workingArt.hidden = false;
   workingMap.hidden = true;
   progress.max = 1;
@@ -230,6 +228,9 @@ function clearMap() {
 function buildMap(total) {
   mapCells = new Array(total);
   pagemap.replaceChildren();
+  // Short documents get larger pages, so the map never looks lost.
+  pagemap.classList.toggle("is-few", total <= 12);
+  pagemap.classList.toggle("is-some", total > 12 && total <= 60);
   pagemap.classList.toggle("is-dense", total > 400);
   const fragment = document.createDocumentFragment();
   for (let i = 0; i < total; i++) {
@@ -276,7 +277,6 @@ function resetRun() {
   runHeading = "";
   setWorkingHeading("Uploading…");
   lastAnnouncedPhase = "";
-  runTotal = 0;
   mapRestartedForRendering = false;
   elapsed.textContent = "0:00 elapsed";
 }
@@ -459,10 +459,7 @@ function renderWorkingStatus(status) {
 
   const total = Number(status.total) || 0;
   const done = Number(status.done) || 0;
-  if (total > 0) {
-    runTotal = total;
-    ensureMap(runTotal);
-  }
+  if (total > 0) ensureMap(total);
   if ((rawStage === "reading" || rawStage === "rendering") && total > 0) {
     setMapFilled(Math.max(mapFilled, Math.min(done, total)));
   }
@@ -605,6 +602,7 @@ function renderResult(status, blobSize) {
   const info = issues.filter((issue) => issue && issue.severity === "info");
 
   warningsList.replaceChildren();
+  warningsList.classList.toggle("is-clear", warnings.length === 0);
   if (warnings.length === 0) {
     appendNote(warningsList, "Nothing was flagged.");
   } else {
@@ -652,8 +650,10 @@ function showPassword(message, code) {
   passwordSize.textContent = currentFile ? formatSize(currentFile.size) : "";
   passwordInput.value = "";
   passwordMessage.textContent = text;
-  passwordMessage.hidden = false;
-  if (code === "password-too-long" || runAttemptedPassword) {
+  // The first prompt is not an error, and the view already says what to do.
+  const rejected = code === "password-too-long" || runAttemptedPassword;
+  passwordMessage.hidden = !rejected;
+  if (rejected) {
     passwordInput.setAttribute("aria-invalid", "true");
   } else {
     passwordInput.removeAttribute("aria-invalid");

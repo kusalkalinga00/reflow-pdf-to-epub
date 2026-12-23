@@ -356,6 +356,21 @@ h2 {
   background: var(--stage-ink);
 }
 
+.pagemap.is-few {
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 14px;
+}
+
+.pagemap.is-some {
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 9px;
+}
+
+.pagemap.is-few i,
+.pagemap.is-some i {
+  border-radius: 4px;
+}
+
 /* Above 400 pages, 40 columns keeps 1,000 cells inside the stage at 1280x800. */
 .pagemap.is-dense {
   grid-template-columns: repeat(auto-fill, minmax(8px, 1fr));
@@ -466,6 +481,14 @@ h2 {
   border-radius: 2px;
   background: var(--mark);
   box-shadow: inset 0 0 0 1px #0003;
+}
+
+.notes.is-clear li {
+  padding-left: 0;
+}
+
+.notes.is-clear li::before {
+  content: none;
 }
 
 .notes.info li {
