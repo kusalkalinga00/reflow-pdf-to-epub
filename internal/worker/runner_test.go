@@ -1145,6 +1145,37 @@ func TestRunnerCloseTwiceAndRunAfterClose(t *testing.T) {
 	}
 }
 
+// Close kills a child before the job's own context hears about it. The job must
+// still report a cancellation, not a crash.
+func TestRunnerCloseReportsCancelWhenJobContextLags(t *testing.T) {
+	restore := afterClose
+	afterClose = func(ctx context.Context, f func()) func() bool {
+		return func() bool { return true }
+	}
+	t.Cleanup(func() { afterClose = restore })
+
+	pidDir := t.TempDir()
+	t.Setenv("REFLOW_WORKER_PIDDIR", pidDir)
+	var logs strings.Builder
+	runner, modeFile := modeRunner(t, 1, Options{
+		Logf: func(format string, args ...any) { fmt.Fprintf(&logs, format, args...) },
+	})
+	setMode(t, modeFile, "hang")
+	pdf := simplePDF()
+	ch := goRun(runner, context.Background(), bytes.NewReader(pdf), int64(len(pdf)), convert.DocOptions{Name: "one.pdf"})
+	waitFor(t, "one child", func() bool { return len(mustReadDir(t, pidDir)) == 1 })
+
+	if err := runner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res := waitRun(t, ch); !errors.Is(res.err, context.Canceled) {
+		t.Errorf("Run error = %v, want context.Canceled", res.err)
+	}
+	if got := logs.String(); got != "" {
+		t.Errorf("Close logged a crash: %s", got)
+	}
+}
+
 func TestRunnerWaitingRunHonoursContextAndAtMostNChildren(t *testing.T) {
 	pidDir := t.TempDir()
 	t.Setenv("REFLOW_WORKER_PIDDIR", pidDir)
