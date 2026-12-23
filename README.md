@@ -9,6 +9,21 @@ It is built and calibrated against five real books — a 299-page technical book
 deck, a 250-page novel, a CV and an invoice — and two of those are transcribed to ground truth:
 **100.0% character recall on the invoice and 0.0% word error rate on the CV**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-app-dark.png">
+  <img src="docs/screenshots/web-app.png" alt="The Reflow start screen: a yellow stage headed 'Drop a PDF. Get a book that fits your screen.' with a Choose a PDF button and a paper-to-tablet illustration">
+</picture>
+
+Try it with Docker, then open <http://localhost:8080> and drop in a PDF:
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  ghcr.io/kusalkalinga00/reflow-pdf-to-epub:latest
+```
+
+Prefer a terminal? `reflow convert book.pdf -o book.epub` does the same job. See
+[Install and run](#install-and-run) for building from source.
+
 ---
 
 ## Contents
@@ -382,8 +397,9 @@ cd reflow-pdf-to-epub
 docker compose up -d --build
 ```
 
-Then open <http://localhost:8080>, drop in a PDF, press **Convert**, and the EPUB downloads with
-its quality report. `docker compose logs -f` shows progress; `docker compose down` stops it.
+Then open <http://localhost:8080>, drop in a PDF or choose one, and it starts converting at once;
+download the EPUB with its quality report. `docker compose logs -f` shows progress;
+`docker compose down` stops it.
 
 A prebuilt multi-arch image is published, so you can skip the build entirely:
 
@@ -403,7 +419,7 @@ better spent on the test suite.
 
 ### Running it safely
 
-Reflow has **no accounts and no authentication**. It converts whatever it is
+Reflow has **no accounts, and no password by default**. It converts whatever it is
 given and serves the result to whoever asks. So:
 
 - the compose file publishes the port on `127.0.0.1` only — keep it there, or
@@ -436,7 +452,7 @@ use it behind TLS, never over plain HTTP on a network you do not control.
 Uploads are converted in memory and the finished EPUB is served back; nothing
 is written to disk except temporary files the OS cleans up. The job list lives
 in memory, so restarting the container discards results. Files bigger than the
-ingest limit (200 MB by default) are refused before parsing.
+ingest limit (100 MB by default) are refused before parsing.
 
 ### From source
 
@@ -466,11 +482,11 @@ archives are produced by `.github/workflows/release.yml` on a `v*` tag.
 
 | Command | What it does |
 |---|---|
-| `reflow convert [-o file.epub] [-password pass] [-ocr] [-validate] <file.pdf>` | Convert a document |
+| `reflow convert [-o file.epub] [-q] [-password pass] [-ocr] [-validate] <file.pdf>` | Convert a document |
 | `reflow inspect [-json] <file.pdf>` | Pages, version, size, title/author, encryption, tagging, outlines |
 | `reflow extract [-json] [-o file] [-layout] <file.pdf>` | The intermediate document model, for debugging extraction |
 | `reflow corpus [-dir folder] [-json] [-no-expect] [-reference]` | Run the quality corpus and print metrics |
-| `reflow serve [-addr host:port] [-jobs n] [-max-mb n] [-ocr] [-validate]` | The local web app |
+| `reflow serve [-addr host:port] [-jobs n] [-max-mb n] [-ocr] [-validate] [-user name] [-password pass]` | The local web app |
 | `reflow version` | Build metadata |
 
 `inspect` is the cheap first look:
@@ -499,27 +515,43 @@ reflow serve
 # reflow is listening on http://127.0.0.1:8080
 ```
 
-A single page: drop a PDF, watch it convert, download the EPUB with its score and warnings.
+A single page: choose a PDF or drop it anywhere and it converts at once — no settings, no Convert
+button. Watch the page map fill, cancel if you change your mind, and download the EPUB with its
+score, warnings and what carried over.
+
+**While it converts**, the page map fills in one cell per page:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-app-dark.png">
-  <img src="docs/screenshots/web-app.png" alt="The Reflow web app: one drop zone and a measured result card">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-converting-dark.png">
+  <img src="docs/screenshots/web-converting.png" alt="The Reflow converting screen: field-guide.pdf, Reading page 148 of 299, four steps with Read pages active, a Cancel button, and a page map about half filled">
 </picture>
 
-Two endpoints, for two kinds of client:
+**When it is done**, the score and everything worth checking sit beside the download:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-result-dark.png">
+  <img src="docs/screenshots/web-result.png" alt="The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 112 figures, 2 tables, 169 links, 94 out of 100 Structured, one warning under Worth checking and four notes under What carried over">
+</picture>
+
+The same server has an API: one request that waits for the book, or a job you can poll and cancel
+(the page uses jobs):
 
 | | |
 |---|---|
 | `POST /api/convert` | multipart `file` (+ optional `password`) → the EPUB in the response |
-| `POST /api/jobs` | same upload → `202 {"id": ...}`; the page polls this one |
+| `POST /api/jobs` | same upload → `202 {"id": ...}` |
 | `GET /api/jobs/{id}` | state, stage, page progress, score, error code |
 | `GET /api/jobs/{id}/epub` | the finished book; `409` until ready |
 | `DELETE /api/jobs/{id}` | cancel a running conversion |
 
-A job reports real progress — `reading` with pages done and total, then `laying out`, `writing`,
-`validating`, `done` — and the page shows a determinate bar once the page count is known, an
-indeterminate one before. An encrypted upload answers `422` with `{"code":"password"}`, the page
-reveals a password field, and a wrong password says it did not open the file.
+A job reports real progress — `reading` with pages done and total (plus `rendering` for page-image
+books), then `laying out`, `writing`, `validating`, `done`. While pages are read, the page map
+fills one cell per page, larger for short books, beside the stage steps and an elapsed clock;
+Cancel returns to the start. An encrypted PDF comes back with code `password` (`422` from
+`/api/convert`), and the page asks for the password; a wrong one says it did not open the file.
+A failure says what to do and offers Try again when that can help. The result shows the download,
+the counts, the score out of 100 with its tier, every warning under "Worth checking" and the rest
+under "What carried over". Light and dark follow the system.
 
 There is no history and nothing on disk: jobs hold their bytes in memory, at most 16 exist at
 once, and a finished job expires after 15 minutes. Conversions run in a pool of `-jobs`
@@ -546,6 +578,7 @@ every job.
 │   ├── toc/               printed contents pages → linked entries
 │   ├── index/             back-of-book index pages → entries with depth
 │   ├── equations/         vector display formulas → cropped PNGs with alt
+│   ├── figures/           captioned diagrams and artwork → images with alt
 │   ├── render/            paragraphs, chapters, sections, lists, equations, anchors
 │   ├── epub/              EPUB 3 writer: container, OPF, nav, NCX, archive, a11y
 │   ├── score/             signals → tier, score, named issues
@@ -555,7 +588,7 @@ every job.
 │   ├── ocr/               Tesseract subprocess
 │   ├── convert/           the pipeline
 │   ├── worker/            per-conversion child process and framed protocol
-│   ├── web/               local server, job API, upload page
+│   ├── web/               local server, job API, single-page UI
 │   ├── testpdf/           deterministic PDF fixtures
 │   └── version/           build metadata
 ├── corpus/private/        real books and their truth (gitignored)
@@ -564,7 +597,7 @@ every job.
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 28,000 lines of Go and 35,400 lines of tests in 24 packages; 865 test functions, run with
+About 28,600 lines of Go and 36,900 lines of tests in 24 packages; 904 test functions, run with
 `-race` in CI.
 
 ---
@@ -577,6 +610,7 @@ About 28,000 lines of Go and 35,400 lines of tests in 24 packages; 865 test func
 | `EPUBCHECK_JAR` | run | The EPUBCheck jar; without it validation is disabled and logged |
 | `EPUBCHECK_DIR` / `EPUBCHECK_VERSION` | build | Where `make deps` installs EPUBCheck, and which version |
 | `PDFIUM_DIR` / `PDFIUM_TAG` / `PDFIUM_VERSION` | build | Pinned PDFium (`chromium/8152`, `159.0.8152.0`) |
+| `REFLOW_USER` / `REFLOW_PASSWORD` | `serve` | HTTP Basic login for the web app and API; off until a password is set |
 | `REFLOW_PDFTOTEXT` | corpus | An alternative `pdftotext` for `-reference` mode |
 | `IMAGE` / `VERSION` | `make docker` | Image tag and build version |
 
@@ -690,8 +724,8 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   needs a Chrome that is not present; the accessibility contract is enforced in the writer instead.
 - **Windows is not built.** PDFium exists for Windows, but the Tesseract and EPUBCheck paths have
   never been exercised there.
-- **No authentication, no history, no queue.** `serve` is a local, single-user tool; the job store
-  is in memory and expires.
+- **No accounts and no history.** `serve` is a local, single-user tool with one optional shared
+  password; the job store is in memory and expires.
 
 ---
 

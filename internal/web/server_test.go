@@ -11,6 +11,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,9 +76,112 @@ func TestIndexServesTheUI(t *testing.T) {
 	}
 
 	body, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"Reflow", "Drop a PDF", "Convert", "PDF to EPUB"} {
+	for _, want := range []string{
+		"Reflow",
+		"Drop a PDF. Get a book that fits your screen.",
+		"Choose a PDF",
+		"Source on GitHub",
+		"Converted in memory. Nothing is saved.",
+		"Reflow: PDF to EPUB 3",
+	} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("page is missing %q", want)
+		}
+	}
+}
+
+func servedFile(t *testing.T, srv *httptest.Server, path string) string {
+	t.Helper()
+
+	resp, err := http.Get(srv.URL + path)
+	if err != nil {
+		t.Fatalf("get %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get %s = %d, want 200", path, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(body)
+}
+
+func TestAppScriptIDsExistInIndex(t *testing.T) {
+	srv := newServer(t, web.Options{})
+	index := servedFile(t, srv, "/")
+	script := servedFile(t, srv, "/app.js")
+
+	lookup := regexp.MustCompile(`getElementById\("([^"]+)"\)`)
+	matches := lookup.FindAllStringSubmatch(script, -1)
+	if len(matches) == 0 {
+		t.Fatal("app.js has no getElementById lookups")
+	}
+	for _, match := range matches {
+		id := match[1]
+		if !strings.Contains(index, `id="`+id+`"`) {
+			t.Errorf("app.js looks up #%s, but index.html has no such id", id)
+		}
+	}
+}
+
+func TestIndexHasNoInlineStyleOrScript(t *testing.T) {
+	srv := newServer(t, web.Options{})
+	index := servedFile(t, srv, "/")
+	lower := strings.ToLower(index)
+
+	if strings.Contains(lower, "<style") {
+		t.Error("index.html has a <style> element")
+	}
+	if regexp.MustCompile(`\sstyle\s*=`).MatchString(lower) {
+		t.Error("index.html has a style attribute")
+	}
+	if regexp.MustCompile(`\son[a-z]+\s*=`).MatchString(lower) {
+		t.Error("index.html has an inline event handler")
+	}
+	if strings.Contains(lower, "javascript:") {
+		t.Error("index.html has a javascript: URL")
+	}
+
+	scriptTag := regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	tags := scriptTag.FindAllStringSubmatch(index, -1)
+	if len(tags) == 0 {
+		t.Fatal("index.html does not load a script")
+	}
+	for _, tag := range tags {
+		if !strings.Contains(strings.ToLower(tag[1]), "src=") {
+			t.Errorf("script tag has no src: %q", tag[0])
+		}
+		if strings.TrimSpace(tag[2]) != "" {
+			t.Errorf("script tag has inline content: %q", tag[0])
+		}
+	}
+}
+
+func TestEveryServerErrorCodeIsHandledInAppJS(t *testing.T) {
+	srv := newServer(t, web.Options{})
+	script := servedFile(t, srv, "/app.js")
+
+	// Read the codes from the handlers, so a new one cannot be forgotten here.
+	sent := regexp.MustCompile(`writeError\(w, [^,]+, "([a-z-]+)"|return "([a-z-]+)"`)
+	codes := map[string]bool{}
+	for _, name := range []string{"server.go", "jobs.go"} {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range sent.FindAllStringSubmatch(string(source), -1) {
+			codes[match[1]+match[2]] = true
+		}
+	}
+	if len(codes) < 14 {
+		t.Fatalf("found only %d error codes in the handlers: %v", len(codes), codes)
+	}
+	for code := range codes {
+		if !strings.Contains(script, `"`+code+`"`) {
+			t.Errorf("app.js does not handle error code %q", code)
 		}
 	}
 }
