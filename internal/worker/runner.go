@@ -46,6 +46,9 @@ var (
 // killGroup is a variable so tests can observe group signals.
 var killGroup = func(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
+// afterClose is a variable so tests can delay the hop from Close to a job.
+var afterClose = context.AfterFunc
+
 // Runner starts at most n child conversions at once and returns one result
 // per call. Each child owns one converter for exactly one request.
 type Runner struct {
@@ -180,7 +183,7 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 
 	jobCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopAfter := context.AfterFunc(r.ctx, cancel)
+	stopAfter := afterClose(r.ctx, cancel)
 	defer stopAfter()
 
 	r.mu.Lock()
@@ -245,7 +248,7 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 			abnormal = true
 			inputTimerC = nil
 		case <-jobCtx.Done():
-			failure = jobContextError(ctx, jobCtx)
+			failure = jobContextError(ctx, r.ctx)
 		}
 	}
 	if inputTimer != nil {
@@ -260,7 +263,7 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 		case outcome.errFrame != nil:
 			failure = outcome.errFrame
 		case outcome.eof:
-			clean, failure, abnormal = j.waitAfterEOF(ctx, jobCtx)
+			clean, failure, abnormal = j.waitAfterEOF(ctx, jobCtx, r.ctx)
 			if clean {
 				result = fromWire(*outcome.result)
 				result.EPUB = outcome.epub
@@ -274,7 +277,7 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 	if clean {
 		// A cancellation seen after a successful Wait returns ctx.Err without
 		// signalling the reaped child.
-		if err := jobContextError(ctx, jobCtx); err != nil {
+		if err := jobContextError(ctx, r.ctx); err != nil {
 			return convert.Result{}, err
 		}
 		return result, nil
@@ -284,7 +287,8 @@ func (r *Runner) Run(ctx context.Context, src io.ReaderAt, size int64, doc conve
 		failure = errStoppedUnexpectedly
 		abnormal = true
 	}
-	if err := jobContextError(ctx, jobCtx); err != nil {
+	if err := jobContextError(ctx, r.ctx); err != nil {
+		abnormal = false
 		return convert.Result{}, err
 	}
 	return convert.Result{}, failure
@@ -296,11 +300,15 @@ func runProgress(fn func(convert.Progress), p convert.Progress) (panicked any) {
 	return nil
 }
 
-func jobContextError(ctx, jobCtx context.Context) error {
+// jobContextError reports why a job was cancelled, or nil if it was not. It
+// asks the runner's context rather than the job's: Close cancels the runner
+// before it kills the children, but the job's context follows on another
+// goroutine and can still be live when the child's death is seen.
+func jobContextError(ctx, runnerCtx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return jobCtx.Err()
+	return runnerCtx.Err()
 }
 
 // logTail reports an abnormal death. A killed child writes nothing, so the
@@ -453,7 +461,7 @@ func (j *job) closeStop() {
 // is the one place where kill can overlap Wait: the gap between the kernel
 // reaping the child and waitProc recording it is accepted, because os/exec has
 // no portable way to wait without reaping.
-func (j *job) waitAfterEOF(ctx, jobCtx context.Context) (clean bool, failure error, abnormal bool) {
+func (j *job) waitAfterEOF(ctx, jobCtx, runnerCtx context.Context) (clean bool, failure error, abnormal bool) {
 	done := make(chan error, 1)
 	go func() { done <- j.waitProc() }()
 	timer := time.NewTimer(successExitGrace)
@@ -472,7 +480,7 @@ func (j *job) waitAfterEOF(ctx, jobCtx context.Context) (clean bool, failure err
 	case <-jobCtx.Done():
 		j.kill()
 		<-done
-		return false, jobContextError(ctx, jobCtx), false
+		return false, jobContextError(ctx, runnerCtx), false
 	case <-timer.C:
 		select {
 		case err := <-done:
