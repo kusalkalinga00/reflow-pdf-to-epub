@@ -290,6 +290,7 @@ h2 {
 .file .file-meta {
   font-weight: 400;
   color: var(--stage-soft);
+  white-space: nowrap;
 }
 
 .num {
