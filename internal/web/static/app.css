@@ -160,6 +160,7 @@ h2 {
   margin: 0;
   font-weight: 750;
   letter-spacing: -0.04em;
+  word-spacing: 0.06em;
   line-height: 1.02;
   text-wrap: balance;
   overflow-wrap: anywhere;
