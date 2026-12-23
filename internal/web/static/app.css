@@ -507,6 +507,12 @@ h2 {
   outline-offset: 3px;
 }
 
+/* Headings receive focus only so a new view is announced; they are not controls. */
+h1:focus,
+h2:focus {
+  outline: none;
+}
+
 .topbar a:focus-visible,
 .panel :focus-visible {
   outline-color: var(--ink);
