@@ -382,8 +382,9 @@ cd reflow-pdf-to-epub
 docker compose up -d --build
 ```
 
-Then open <http://localhost:8080>, drop in a PDF, press **Convert**, and the EPUB downloads with
-its quality report. `docker compose logs -f` shows progress; `docker compose down` stops it.
+Then open <http://localhost:8080>, drop in a PDF or choose one, and it starts converting at once;
+download the EPUB with its quality report. `docker compose logs -f` shows progress;
+`docker compose down` stops it.
 
 A prebuilt multi-arch image is published, so you can skip the build entirely:
 
@@ -499,12 +500,16 @@ reflow serve
 # reflow is listening on http://127.0.0.1:8080
 ```
 
-A single page: drop a PDF, watch it convert, download the EPUB with its score and warnings.
+A single page: choose a PDF or drop it anywhere and it converts at once — no settings, no Convert
+button. Watch the page map fill, cancel if you change your mind, and download the EPUB with its
+score, warnings and what carried over.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-app-dark.png">
-  <img src="docs/screenshots/web-app.png" alt="The Reflow web app: one drop zone and a measured result card">
+  <img src="docs/screenshots/web-app.png" alt="The Reflow start screen: a yellow stage headed 'Drop a PDF. Get a book that fits your screen.' with a Choose a PDF button and a paper-to-tablet illustration">
 </picture>
+
+![The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 112 figures, 2 tables, 169 links, 94 out of 100 Structured, one warning under Worth checking and four notes under What carried over](docs/screenshots/web-result.png)
 
 Two endpoints, for two kinds of client:
 
@@ -516,10 +521,14 @@ Two endpoints, for two kinds of client:
 | `GET /api/jobs/{id}/epub` | the finished book; `409` until ready |
 | `DELETE /api/jobs/{id}` | cancel a running conversion |
 
-A job reports real progress — `reading` with pages done and total, then `laying out`, `writing`,
-`validating`, `done` — and the page shows a determinate bar once the page count is known, an
-indeterminate one before. An encrypted upload answers `422` with `{"code":"password"}`, the page
-reveals a password field, and a wrong password says it did not open the file.
+A job reports real progress — `reading` with pages done and total (plus `rendering` for page-image
+books), then `laying out`, `writing`, `validating`, `done`. While pages are read, the page map
+fills one cell per page, larger for short books, beside the stage steps and an elapsed clock;
+Cancel returns to the start. An encrypted PDF comes back with code `password` (`422` from
+`/api/convert`), and the page asks for the password; a wrong one says it did not open the file.
+A failure says what to do and offers Try again when that can help. The result shows the download,
+the counts, the score out of 100 with its tier, every warning under "Worth checking" and the rest
+under "What carried over". Light and dark follow the system.
 
 There is no history and nothing on disk: jobs hold their bytes in memory, at most 16 exist at
 once, and a finished job expires after 15 minutes. Conversions run in a pool of `-jobs`
