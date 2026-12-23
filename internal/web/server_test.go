@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -163,24 +164,22 @@ func TestEveryServerErrorCodeIsHandledInAppJS(t *testing.T) {
 	srv := newServer(t, web.Options{})
 	script := servedFile(t, srv, "/app.js")
 
-	// The JSON error codes the job API and its upload parser can send.
-	codes := []string{
-		"password",
-		"password-too-long",
-		"too-large",
-		"too-many-pages",
-		"invalid",
-		"no-text",
-		"timeout",
-		"internal",
-		"busy",
-		"not-found",
-		"not-ready",
-		"upload",
-		"no-file",
-		"method",
+	// Read the codes from the handlers, so a new one cannot be forgotten here.
+	sent := regexp.MustCompile(`writeError\(w, [^,]+, "([a-z-]+)"|return "([a-z-]+)"`)
+	codes := map[string]bool{}
+	for _, name := range []string{"server.go", "jobs.go"} {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range sent.FindAllStringSubmatch(string(source), -1) {
+			codes[match[1]+match[2]] = true
+		}
 	}
-	for _, code := range codes {
+	if len(codes) < 14 {
+		t.Fatalf("found only %d error codes in the handlers: %v", len(codes), codes)
+	}
+	for code := range codes {
 		if !strings.Contains(script, `"`+code+`"`) {
 			t.Errorf("app.js does not handle error code %q", code)
 		}
