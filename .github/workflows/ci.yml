@@ -116,10 +116,9 @@ jobs:
           tags: reflow:ci
           build-args: VERSION=ci
           cache-from: type=gha
-          # mode=min keeps only the layers the final image needs. mode=max
-          # also stores intermediate stages, which is faster but counts
-          # against the same storage quota as the image itself.
-          cache-to: type=gha,mode=min
+          # mode=max also stores the build stage, where the time goes: the
+          # compiled dependencies are a layer there, not in the final image.
+          cache-to: type=gha,mode=max
 
       - name: Smoke test the image
         run: |
