@@ -1,0 +1,38 @@
+name: Set up Go and PDFium
+description: Installs Go, the pinned PDFium and a Go build cache that belongs to one job.
+
+inputs:
+  cache-name:
+    description: Names the job's own cache. Jobs compile different things, so they must not share one.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      with:
+        go-version-file: go.mod
+        # Cached below. setup-go gives every job the same key, so the job
+        # that finishes first saves its own small build cache for all of them.
+        cache: false
+
+    # Everything that can change a compiled dependency is in the key: the C
+    # compiler, the module versions, the PDFium headers and the workflow's flags.
+    - name: Go cache key
+      shell: bash
+      run: echo "GO_CACHE_PREFIX=go-$ImageOS-$(gcc -dumpfullversion)" >> "$GITHUB_ENV"
+
+    - name: Cache Go modules and build output
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ env.GO_CACHE_PREFIX }}-${{ inputs.cache-name }}-${{ hashFiles('go.mod', 'go.sum', 'scripts/pdfium.sh', '.github/workflows/ci.yml', '.github/actions/setup-go/action.yml') }}
+
+    - name: Install PDFium
+      shell: bash
+      run: |
+        ./scripts/pdfium.sh
+        echo "PKG_CONFIG_PATH=$PWD/.pdfium/lib/pkgconfig" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$PWD/.pdfium/lib" >> "$GITHUB_ENV"

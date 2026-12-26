@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run for the old commit. Runs on
+# main are each in their own group, so none of them is ever cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # The pinned PDFium exports its experimental API; the tag binds it (see Makefile).
   GOFLAGS: -tags=pdfium_experimental
@@ -39,7 +45,22 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
-          cache: true
+          # Cached below. setup-go gives every job the same key, so the job
+          # that finishes first saves its own small build cache for all of them.
+          cache: false
+
+      # Everything that can change a compiled dependency is in the key: the C
+      # compiler, the module versions, the PDFium headers and this file's flags.
+      - name: Go cache key
+        run: echo "GO_CACHE_PREFIX=go-$ImageOS-$(gcc -dumpfullversion)" >> "$GITHUB_ENV"
+
+      - name: Cache Go modules and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ env.GO_CACHE_PREFIX }}-codeql-${{ hashFiles('go.mod', 'go.sum', 'scripts/pdfium.sh', '.github/workflows/codeql.yml') }}
 
       - uses: github/codeql-action/init@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.5
         with:
