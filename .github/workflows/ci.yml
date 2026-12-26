@@ -19,34 +19,18 @@ env:
   GOFLAGS: -tags=pdfium_experimental
 
 jobs:
-  build:
-    name: build and test
+  lint:
+    name: lint and build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install PDFium
-        run: |
-          ./scripts/pdfium.sh
-          echo "PKG_CONFIG_PATH=$PWD/.pdfium/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$PWD/.pdfium/lib" >> "$GITHUB_ENV"
-
-      - name: Install EPUBCheck
-        run: |
-          ./scripts/epubcheck.sh
-          echo "EPUBCHECK_JAR=$PWD/.epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
-
-      - name: Install Tesseract
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tesseract-ocr
+          cache-name: lint
 
       - name: Check formatting
         run: |
@@ -63,17 +47,69 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Build
+        run: go build -trimpath ./...
+
+  gosec:
+    name: gosec
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go
+        with:
+          cache-name: gosec
+
       # High-severity gosec only: the lower tiers are dominated by unchecked
       # error writes to HTTP responses, which is noise here. The rules that can
       # bite (command injection, path traversal, integer overflow) are high.
       - name: gosec
         run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -severity high -confidence high ./...
 
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go
+        with:
+          cache-name: test
+
+      - name: Install EPUBCheck
+        run: |
+          ./scripts/epubcheck.sh
+          echo "EPUBCHECK_JAR=$PWD/.epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
+
+      - name: Install Tesseract
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr
+
       - name: Test
         run: go test -race -count=1 ./...
 
-      - name: Build
-        run: go build -trimpath ./...
+  # Branch protection requires this check by name. It passes only when every job
+  # above passed: a skipped or cancelled job fails it too.
+  build:
+    name: build and test
+    needs: [lint, gosec, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "lint, gosec, test: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
 
   vulnerabilities:
     name: known vulnerabilities
@@ -84,18 +120,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
       # govulncheck loads the real build graph, and that graph contains cgo.
       # Without PDFium it fails to load go-pdfium instead of analysing it.
-      - name: Install PDFium
-        run: |
-          ./scripts/pdfium.sh
-          echo "PKG_CONFIG_PATH=$PWD/.pdfium/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$PWD/.pdfium/lib" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-go
+        with:
+          cache-name: vuln
 
       # govulncheck is the Go team's database of reachable vulnerabilities:
       # it reports a CVE only when the vulnerable code is actually called.
@@ -122,10 +151,9 @@ jobs:
           tags: reflow:ci
           build-args: VERSION=ci
           cache-from: type=gha
-          # mode=min keeps only the layers the final image needs. mode=max
-          # also stores intermediate stages, which is faster but counts
-          # against the same storage quota as the image itself.
-          cache-to: type=gha,mode=min
+          # mode=max also stores the build stage, where the time goes: the
+          # compiled dependencies are a layer there, not in the final image.
+          cache-to: type=gha,mode=max
 
       - name: Smoke test the image
         run: |
