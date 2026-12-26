@@ -114,6 +114,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          # The image digests are artifacts of this run too.
+          pattern: release-*
           merge-multiple: true
 
       - name: Publish
@@ -124,18 +126,31 @@ jobs:
             dist/*.sha256
           generate_release_notes: true
 
-  image:
+  # Builds beside the binaries. It pushes by digest only, so no tag moves until
+  # the job below has seen both succeed.
+  image-build:
     name: container image
-    needs: binaries
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+    uses: ./.github/workflows/image-build.yml
+    with:
+      version: ${{ github.ref_name }}
 
-      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+  image:
+    name: tag the image
+    needs: [binaries, image-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
 
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
@@ -145,15 +160,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ github.ref_name }}
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Tag the two architectures as one image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/digests"
+          digests=(*)
+          # Never publish an image with an architecture missing.
+          [ "${#digests[@]}" -eq 2 ]
+          docker buildx imagetools create \
+            -t "$IMAGE:$GITHUB_REF_NAME" \
+            -t "$IMAGE:latest" \
+            "${digests[@]/#/$IMAGE@sha256:}"
