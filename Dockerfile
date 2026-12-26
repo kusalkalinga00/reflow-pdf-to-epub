@@ -23,19 +23,29 @@ ENV PKG_CONFIG_PATH=/src/.pdfium/lib/pkgconfig
 # The pinned PDFium exports its experimental API; the tag binds it (see Makefile).
 ENV GOFLAGS=-tags=pdfium_experimental
 
-COPY go.mod go.sum ./
-RUN go mod download
-
-COPY . .
-
 # Both downloads are pinned by the scripts, so the image does not drift.
 # EPUBCheck is copied to a stable path here so the runtime stage can take it
 # in one layer instead of copying the versioned directory and renaming it.
+COPY scripts/pdfium.sh scripts/epubcheck.sh ./scripts/
 RUN ./scripts/pdfium.sh \
 	&& ./scripts/epubcheck.sh \
 	&& mkdir -p /out/epubcheck \
-	&& cp -R "$(dirname "$(find .epubcheck -name epubcheck.jar | head -1)")/." /out/epubcheck/ \
-	&& CGO_ENABLED=1 go build -trimpath \
+	&& cp -R "$(dirname "$(find .epubcheck -name epubcheck.jar | head -1)")/." /out/epubcheck/
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Compile the heavy dependencies (the PDFium cgo binding above all) before the
+# source is copied, so a source change reuses this layer. The list only warms
+# the build cache: a package missing from it is compiled in the real build.
+RUN CGO_ENABLED=1 go build -trimpath \
+		github.com/klippa-app/go-pdfium/single_threaded \
+		github.com/pdfcpu/pdfcpu/pkg/api \
+		net/http
+
+COPY . .
+
+RUN CGO_ENABLED=1 go build -trimpath \
 		-ldflags "-s -w -X github.com/kusalkalinga00/reflow-pdf-to-epub/internal/version.Version=${VERSION}" \
 		-o /out/reflow ./cmd/reflow
 
