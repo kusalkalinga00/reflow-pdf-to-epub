@@ -42,3 +42,13 @@ test("pdfhost resets the cached DataView when PDFium memory grows", () => {
 	assert.equal(host._pdfViewData, null);
 	assert.equal(host._pdfView().buffer, host.exports.memory.buffer);
 });
+
+test("pdfhost lookup bounds failure is a trap, not a missing export", () => {
+	const host = newHost();
+	assert.throws(
+		() => host.importLookup(host._goLength - 1, 4),
+		/Go memory access out of bounds/,
+	);
+	assert.equal(host.poisoned, true);
+	assert.equal(host.importLookup(0, 1), -1);
+});

@@ -228,11 +228,7 @@ export class PdfHost {
 		const p = ptr >>> 0;
 		const n = length >>> 0;
 		this._goRefresh();
-		try {
-			this._checkGo(p, n);
-		} catch {
-			return -1;
-		}
+		this._checkGo(p, n);
 		const name = decoder.decode(this._goBytes.subarray(p, p + n));
 		const fn = this.exports[name];
 		if (typeof fn !== "function") return -1;
