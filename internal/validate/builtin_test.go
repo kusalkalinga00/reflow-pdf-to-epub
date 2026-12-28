@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"hash/crc32"
 	"io"
 	"strings"
@@ -769,5 +770,44 @@ func TestBuiltinAcceptsLargeStreamedMember(t *testing.T) {
 	}
 	if !report.OK() {
 		t.Fatalf("large streamed member was refused: %s", checker.Summary(report))
+	}
+}
+
+func TestBuiltinReturnsContextErrorWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	report, err := validate.Builtin{}.CheckBook(ctx, goodBook(t))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if report.OK() {
+		t.Fatal("a cancelled check reported OK")
+	}
+}
+
+type cancelAfterContext struct {
+	context.Context
+	remaining int
+}
+
+func (c *cancelAfterContext) Err() error {
+	if c.remaining <= 0 {
+		return context.Canceled
+	}
+	c.remaining--
+	return nil
+}
+
+func TestBuiltinChecksContextInsideLoops(t *testing.T) {
+	// Cancellation starts after the first few checks, so only a checker that
+	// calls ctx.Err() throughout its loops can notice it.
+	ctx := &cancelAfterContext{Context: context.Background(), remaining: 6}
+	report, err := validate.Builtin{}.CheckBook(ctx, goodBook(t))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if report.OK() {
+		t.Fatal("a cancelled check reported OK")
 	}
 }

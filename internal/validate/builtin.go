@@ -44,6 +44,7 @@ const (
 	idSizeLimit         = "RFL-025" // decompressed size stays bounded
 	idPackage           = "RFL-026" // package document has its required sections
 	idDuplicateMember   = "RFL-027" // archive member names are unique
+	idCancelled         = "RFL-028" // validation context was cancelled
 )
 
 const (
@@ -72,9 +73,6 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return Report{}, err
-	}
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -85,6 +83,7 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 	}()
 
 	checker := &bookChecker{
+		ctx:         ctx,
 		data:        book,
 		byName:      make(map[string]*zip.File),
 		readNames:   make(map[string]bool),
@@ -92,8 +91,7 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 		itemsByID:   make(map[string]*manifestItem),
 		manifestSet: make(map[string]bool),
 	}
-	report = checker.run(ctx)
-	return report, nil
+	return checker.run()
 }
 
 // Summary describes a built-in report with this checker's own name.
@@ -127,7 +125,9 @@ type parsedDoc struct {
 
 // bookChecker holds the state of one CheckBook call.
 type bookChecker struct {
-	data []byte
+	ctx       context.Context
+	cancelErr error
+	data      []byte
 	// files keeps the ZIP directory's raw order.
 	files []*zip.File
 
@@ -153,16 +153,40 @@ func (s *bookChecker) errorf(id, member, format string, args ...any) {
 	s.report.add(id, member, format, args...)
 }
 
-func (s *bookChecker) run(ctx context.Context) Report {
+// stop records a context cancellation once. Callers check it at the top of
+// every loop so a cancelled check returns quickly and never looks successful.
+func (s *bookChecker) stop() bool {
+	if s.cancelErr != nil {
+		return true
+	}
+	if s.ctx == nil {
+		return false
+	}
+	if err := s.ctx.Err(); err != nil {
+		s.cancelErr = err
+		s.errorf(idCancelled, "", "validation was cancelled: %v", err)
+		return true
+	}
+	return false
+}
+
+func (s *bookChecker) run() (Report, error) {
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
+
 	zr, err := zip.NewReader(bytes.NewReader(s.data), int64(len(s.data)))
 	if err != nil {
 		s.errorf(idArchive, "", "the file is not a readable ZIP archive: %v", err)
-		return s.report
+		return s.report, nil
 	}
 	s.files = zr.File
 
 	duplicates := make(map[string]bool)
 	for _, f := range zr.File {
+		if s.stop() {
+			return s.report, s.cancelErr
+		}
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
@@ -181,40 +205,66 @@ func (s *bookChecker) run(ctx context.Context) Report {
 	}
 
 	s.checkMimetype(zr)
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 
 	opfPath, ok := s.checkContainer()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	if !ok {
-		return s.report
+		return s.report, nil
 	}
 	s.opfPath = opfPath
 
-	if ctx.Err() != nil {
-		return s.report
-	}
-
 	opfData, ok := s.readDocument(opfPath)
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	if !ok {
-		return s.report
+		return s.report, nil
 	}
 	opfRoot, err := parseXML(opfData)
 	opfData = nil
 	if err != nil {
 		s.errorf(idWellFormed, opfPath, "package document is not well-formed XML: %v", err)
-		return s.report
+		return s.report, nil
 	}
 	s.checkPackage(opfRoot)
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	s.indexDoc(opfPath, opfRoot)
 	opfRoot = nil
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 
 	s.checkUnlistedMembers()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	s.checkDocuments()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	s.checkReferences()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 	s.checkStreamedMembers()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
 
-	return s.report
+	return s.report, nil
 }
 
 func (s *bookChecker) checkMimetype(zr *zip.Reader) {
+	if s.stop() {
+		return
+	}
 	if len(zr.File) == 0 {
 		s.errorf(idMimetype, "mimetype", "archive has no mimetype entry")
 		return
@@ -222,6 +272,9 @@ func (s *bookChecker) checkMimetype(zr *zip.Reader) {
 
 	var found *zip.File
 	for _, f := range zr.File {
+		if s.stop() {
+			return
+		}
 		if f.Name != "mimetype" {
 			continue
 		}
@@ -255,6 +308,9 @@ func (s *bookChecker) checkMimetype(zr *zip.Reader) {
 }
 
 func (s *bookChecker) checkContainer() (string, bool) {
+	if s.stop() {
+		return "", false
+	}
 	const container = "META-INF/container.xml"
 	if s.byName[container] == nil {
 		s.errorf(idContainer, container, "archive has no %s", container)
@@ -297,6 +353,9 @@ func (s *bookChecker) checkContainer() (string, bool) {
 
 // checkPackage reads the package metadata, manifest and spine.
 func (s *bookChecker) checkPackage(root *etree.Element) {
+	if s.stop() {
+		return
+	}
 	if localName(root.Tag) != "package" {
 		s.errorf(idPackage, s.opfPath, "package document root is %q, want package", root.Tag)
 		return
@@ -330,6 +389,9 @@ func (s *bookChecker) checkManifest(manifest *etree.Element) {
 	navCount := 0
 	navMediaType := ""
 	for _, el := range directChildren(manifest, "item") {
+		if s.stop() {
+			return
+		}
 		item := &manifestItem{
 			id:        attrByLocal(el, "id"),
 			href:      attrByLocal(el, "href"),
@@ -387,6 +449,9 @@ func (s *bookChecker) checkManifest(manifest *etree.Element) {
 
 func (s *bookChecker) checkSpine(spine *etree.Element) {
 	for _, ref := range directChildren(spine, "itemref") {
+		if s.stop() {
+			return
+		}
 		idref := attrByLocal(ref, "idref")
 		item := s.itemsByID[idref]
 		if idref == "" || item == nil {
@@ -412,12 +477,18 @@ func (s *bookChecker) checkSpine(spine *etree.Element) {
 }
 
 func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
+	if s.stop() {
+		return
+	}
 	uniqueID := attrByLocal(root, "unique-identifier")
 	if strings.TrimSpace(uniqueID) == "" {
 		s.errorf(idIdentifier, s.opfPath, "package has no unique-identifier")
 	} else {
 		found, nonEmpty := false, false
 		for _, el := range directChildren(metadata, "identifier") {
+			if s.stop() {
+				return
+			}
 			if attrByLocal(el, "id") != uniqueID {
 				continue
 			}
@@ -444,6 +515,9 @@ func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
 	modifiedCount := 0
 	modifiedRaw := ""
 	for _, meta := range descendants(metadata, "meta") {
+		if s.stop() {
+			return
+		}
 		if attrByLocal(meta, "property") != "dcterms:modified" || attrByLocal(meta, "refines") != "" {
 			continue
 		}
@@ -475,6 +549,9 @@ func validModified(raw string) bool {
 
 func (s *bookChecker) checkUnlistedMembers() {
 	for _, f := range s.files {
+		if s.stop() {
+			return
+		}
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
@@ -501,6 +578,9 @@ func (s *bookChecker) checkDocuments() {
 	}
 
 	for _, f := range s.files {
+		if s.stop() {
+			return
+		}
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
@@ -527,6 +607,9 @@ func (s *bookChecker) checkDocuments() {
 		}
 		s.indexDoc(name, root)
 		root = nil
+		if s.stop() {
+			return
+		}
 	}
 }
 
@@ -544,6 +627,9 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 
 	var walk func(*etree.Element)
 	walk = func(el *etree.Element) {
+		if s.stop() {
+			return
+		}
 		for _, attr := range el.Attr {
 			switch localName(attr.Key) {
 			case "id":
@@ -577,6 +663,9 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 		}
 	}
 	walk(root)
+	if s.stop() {
+		return
+	}
 
 	s.docs[name] = &parsedDoc{anchors: anchors, refs: refs}
 	s.docOrder = append(s.docOrder, name)
@@ -587,6 +676,9 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 func (s *bookChecker) checkStreamedMembers() {
 	buf := make([]byte, 32<<10)
 	for _, f := range s.files {
+		if s.stop() {
+			return
+		}
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
@@ -608,6 +700,10 @@ func (s *bookChecker) checkStreamedMembers() {
 			continue
 		}
 		for {
+			if s.stop() {
+				_ = rc.Close()
+				return
+			}
 			n, rerr := rc.Read(buf)
 			if n > 0 {
 				s.totalRead += int64(n)
@@ -634,8 +730,14 @@ func (s *bookChecker) checkStreamedMembers() {
 
 func (s *bookChecker) checkReferences() {
 	for _, name := range s.docOrder {
+		if s.stop() {
+			return
+		}
 		doc := s.docs[name]
 		for _, ref := range doc.refs {
+			if s.stop() {
+				return
+			}
 			s.checkReference(name, ref)
 		}
 	}
@@ -687,6 +789,9 @@ func (s *bookChecker) checkReference(from, raw string) {
 // limit and never cached beyond the caller's use. It reports archive read
 // failures and limit hits itself; a missing member is reported by the caller.
 func (s *bookChecker) readDocument(name string) ([]byte, bool) {
+	if s.stop() {
+		return nil, false
+	}
 	name = cleanPath(name)
 	f := s.byName[name]
 	if f == nil {
