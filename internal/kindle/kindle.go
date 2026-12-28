@@ -51,14 +51,14 @@ func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
 
 	dir, err := os.MkdirTemp("", "reflow-kindle-")
 	if err != nil {
-		return nil, fmt.Errorf("kindle: create temporary directory: %w", err)
+		return nil, fmt.Errorf("kindle: create temporary directory: %s", pathlessError(err))
 	}
 	defer os.RemoveAll(dir)
 
 	inputPath := filepath.Join(dir, "book.epub")
 	outputPath := filepath.Join(dir, "book.azw3")
 	if err := os.WriteFile(inputPath, inputData, 0o600); err != nil {
-		return nil, fmt.Errorf("kindle: write input: %w", err)
+		return nil, fmt.Errorf("kindle: write input: %s", string(scrubTempPaths([]byte(err.Error()), dir)))
 	}
 
 	args := []string{
@@ -146,9 +146,37 @@ func withTail(err error, output, dir string) error {
 	return fmt.Errorf("%w: %s", err, tail)
 }
 
+// tempPathVariants returns the temporary directory path as created and, when
+// it exists, its symlink-resolved form (macOS reports /var while EvalSymlinks
+// gives /private/var).
+func tempPathVariants(dir string) []string {
+	variants := []string{dir}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
+		variants = append(variants, resolved)
+	}
+	return variants
+}
+
+func scrubTempPaths(text []byte, dir string) []byte {
+	s := string(text)
+	for _, variant := range tempPathVariants(dir) {
+		s = strings.ReplaceAll(s, variant+string(os.PathSeparator), "")
+		s = strings.ReplaceAll(s, variant, "")
+	}
+	return []byte(s)
+}
+
+// pathlessError describes an OS error without the file path it carries.
+func pathlessError(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Sprintf("%s: %v", pathErr.Op, pathErr.Err)
+	}
+	return err.Error()
+}
+
 func outputTail(output, dir string) string {
-	output = strings.ReplaceAll(output, dir+string(os.PathSeparator), "")
-	output = strings.ReplaceAll(output, dir, "")
+	output = string(scrubTempPaths([]byte(output), dir))
 	lines := strings.Split(output, "\n")
 	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 		lines = lines[:len(lines)-1]
