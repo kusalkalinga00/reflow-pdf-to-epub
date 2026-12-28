@@ -615,6 +615,7 @@ func hasMessage(report validate.Report, id string) bool {
 }
 
 func TestBuiltinRejectsBrokenBooks(t *testing.T) {
+	t.Parallel()
 	epubChecker, err := validate.NewEpubCheck()
 	haveEpubCheck := err == nil
 	if !haveEpubCheck {
@@ -624,7 +625,9 @@ func TestBuiltinRejectsBrokenBooks(t *testing.T) {
 	good := goodBook(t)
 	checker := validate.Builtin{}
 	for _, tc := range mutations() {
+		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			broken := tc.apply(t, good)
 			report, err := checker.CheckBook(context.Background(), broken)
 			if err != nil {
@@ -646,7 +649,9 @@ func TestBuiltinRejectsBrokenBooks(t *testing.T) {
 			}
 
 			if tc.epubcheck && haveEpubCheck {
+				release := acquireEpubCheck()
 				external, err := epubChecker.Check(context.Background(), writeTemp(t, broken))
+				release()
 				if err != nil {
 					t.Fatalf("EPUBCheck: %v", err)
 				}

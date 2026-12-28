@@ -23,6 +23,14 @@ func newValidator(t *testing.T) *validate.EpubCheck {
 	return checker
 }
 
+// epubCheckGate caps concurrent EPUBCheck JVMs at four across all tests.
+var epubCheckGate = make(chan struct{}, 4)
+
+func acquireEpubCheck() func() {
+	epubCheckGate <- struct{}{}
+	return func() { <-epubCheckGate }
+}
+
 func writeTemp(t *testing.T, data []byte) string {
 	t.Helper()
 
@@ -53,6 +61,7 @@ func sampleBook() epub.Book {
 }
 
 func TestEpubCheckAcceptsOurOutput(t *testing.T) {
+	t.Parallel()
 	checker := newValidator(t)
 
 	data, err := epub.WriteBytes(sampleBook())
@@ -60,7 +69,9 @@ func TestEpubCheckAcceptsOurOutput(t *testing.T) {
 		t.Fatalf("WriteBytes: %v", err)
 	}
 
+	release := acquireEpubCheck()
 	report, err := checker.Check(context.Background(), writeTemp(t, data))
+	release()
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -74,6 +85,7 @@ func TestEpubCheckAcceptsOurOutput(t *testing.T) {
 }
 
 func TestEpubCheckCheckBookAcceptsOurOutput(t *testing.T) {
+	t.Parallel()
 	checker := newValidator(t)
 
 	data, err := epub.WriteBytes(sampleBook())
@@ -81,7 +93,9 @@ func TestEpubCheckCheckBookAcceptsOurOutput(t *testing.T) {
 		t.Fatalf("WriteBytes: %v", err)
 	}
 
+	release := acquireEpubCheck()
 	report, err := checker.CheckBook(context.Background(), data)
+	release()
 	if err != nil {
 		t.Fatalf("CheckBook: %v", err)
 	}
@@ -91,6 +105,7 @@ func TestEpubCheckCheckBookAcceptsOurOutput(t *testing.T) {
 }
 
 func TestEpubCheckRejectsABrokenArchive(t *testing.T) {
+	t.Parallel()
 	checker := newValidator(t)
 
 	// A ZIP with the right name and none of the required files.
@@ -103,7 +118,9 @@ func TestEpubCheckRejectsABrokenArchive(t *testing.T) {
 	w.Write([]byte("application/epub+zip"))
 	zw.Close()
 
+	release := acquireEpubCheck()
 	report, err := checker.Check(context.Background(), writeTemp(t, buf.Bytes()))
+	release()
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
