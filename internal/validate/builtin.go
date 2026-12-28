@@ -1,0 +1,869 @@
+package validate
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/beevik/etree"
+)
+
+// Rule identifiers for Invalid findings. They are this package's own, not
+// EPUBCheck's, so a caller can tell which checker produced a report.
+const (
+	idArchive           = "RFL-001" // archive is readable
+	idMimetype          = "RFL-002" // mimetype is present and first
+	idMimetypeEncoding  = "RFL-003" // mimetype is stored with no extra field
+	idMimetypeContent   = "RFL-004" // mimetype has the exact EPUB content
+	idContainer         = "RFL-005" // container.xml names a rootfile
+	idOPF               = "RFL-006" // container points at an existing OPF
+	idManifestItem      = "RFL-007" // manifest item has id, href and media type
+	idManifestHref      = "RFL-008" // manifest href exists in the archive
+	idUnlistedMember    = "RFL-009" // every archive file is in the manifest
+	idDuplicateManifest = "RFL-010" // manifest ids are unique
+	idDuplicateHref     = "RFL-011" // manifest hrefs are unique
+	idMediaType         = "RFL-012" // media type matches the file extension
+	idSpine             = "RFL-013" // spine idrefs resolve to XHTML items
+	idNav               = "RFL-014" // exactly one nav item
+	idNCX               = "RFL-015" // spine toc names an existing NCX
+	idIdentifier        = "RFL-016" // identifier matches unique-identifier
+	idTitle             = "RFL-017" // title is present
+	idLanguage          = "RFL-018" // language is present
+	idModified          = "RFL-019" // dcterms:modified is present and valid
+	idWellFormed        = "RFL-020" // XHTML, NCX and OPF are well-formed XML
+	idDuplicateID       = "RFL-021" // ids are unique within a document
+	idReference         = "RFL-022" // internal href/src targets exist
+	idFragment          = "RFL-023" // internal fragments resolve to an id
+	idImageAlt          = "RFL-024" // every img has alt text
+	idSizeLimit         = "RFL-025" // decompressed size stays bounded
+	idPackage           = "RFL-026" // package document has its required sections
+	idDuplicateMember   = "RFL-027" // archive member names are unique
+)
+
+const (
+	mediaTypeEPUB  = "application/epub+zip"
+	mediaTypeOPF   = "application/oebps-package+xml"
+	mediaTypeXHTML = "application/xhtml+xml"
+	mediaTypeNCX   = "application/x-dtbncx+xml"
+	mediaTypeCSS   = "text/css"
+
+	// Untrusted input bounds. A book that needs more than this is not one this
+	// checker is willing to hold in memory.
+	maxMemberBytes  = 64 << 20
+	maxArchiveBytes = 256 << 20
+)
+
+// Builtin runs structural EPUB checks in pure Go. It needs no process or
+// filesystem, so it works in the browser build. The zero value is ready.
+type Builtin struct{}
+
+// CheckBook checks a finished EPUB held in memory.
+//
+// Every finding has severity ERROR and an RFL- identifier. External URLs are
+// skipped; only references inside the archive are resolved.
+func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			report = Report{source: "builtin"}
+			report.add(idArchive, "", "the book could not be checked: %v", r)
+			err = nil
+		}
+	}()
+
+	checker := &bookChecker{
+		data:        book,
+		byName:      make(map[string]*zip.File),
+		cache:       make(map[string][]byte),
+		docs:        make(map[string]*parsedDoc),
+		itemsByID:   make(map[string]*manifestItem),
+		manifestSet: make(map[string]bool),
+		report:      Report{source: "builtin"},
+	}
+	report = checker.run(ctx)
+	return report, nil
+}
+
+// report accumulates findings for one book.
+func (r *Report) add(id, member, format string, args ...any) {
+	r.Errors++
+	r.Messages = append(r.Messages, Message{
+		Severity: "ERROR",
+		ID:       id,
+		Message:  fmt.Sprintf(format, args...),
+		Path:     member,
+	})
+}
+
+type manifestItem struct {
+	id        string
+	href      string
+	mediaType string
+	props     string
+	resolved  string
+}
+
+type parsedDoc struct {
+	root    *etree.Element
+	anchors map[string]bool
+}
+
+// bookChecker holds the state of one CheckBook call.
+type bookChecker struct {
+	data []byte
+	// files keeps the ZIP directory's raw order.
+	files []*zip.File
+
+	byName map[string]*zip.File
+	cache  map[string][]byte
+
+	totalRead int64
+	limitHit  bool
+
+	opfPath string
+
+	items       []*manifestItem
+	itemsByID   map[string]*manifestItem
+	manifestSet map[string]bool
+
+	docs     map[string]*parsedDoc
+	docOrder []string
+
+	report Report
+}
+
+func (s *bookChecker) errorf(id, member, format string, args ...any) {
+	s.report.add(id, member, format, args...)
+}
+
+func (s *bookChecker) run(ctx context.Context) Report {
+	zr, err := zip.NewReader(bytes.NewReader(s.data), int64(len(s.data)))
+	if err != nil {
+		s.errorf(idArchive, "", "the file is not a readable ZIP archive: %v", err)
+		return s.report
+	}
+	s.files = zr.File
+
+	duplicates := make(map[string]bool)
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		name := cleanPath(f.Name)
+		if name == "" {
+			continue
+		}
+		if _, exists := s.byName[name]; exists {
+			if !duplicates[name] {
+				s.errorf(idDuplicateMember, name, "archive contains more than one member named %q", name)
+				duplicates[name] = true
+			}
+			continue
+		}
+		s.byName[name] = f
+	}
+
+	s.checkMimetype(zr)
+
+	opfPath, ok := s.checkContainer()
+	if !ok {
+		return s.report
+	}
+	s.opfPath = opfPath
+
+	if ctx.Err() != nil {
+		return s.report
+	}
+
+	opfData, ok := s.readFile(opfPath)
+	if !ok {
+		return s.report
+	}
+	opfRoot, err := parseXML(opfData)
+	if err != nil {
+		s.errorf(idWellFormed, opfPath, "package document is not well-formed XML: %v", err)
+		return s.report
+	}
+	s.indexDoc(opfPath, opfRoot)
+
+	s.checkPackage(opfRoot)
+	s.checkUnlistedMembers()
+	s.checkDocuments()
+	s.checkReferences()
+
+	return s.report
+}
+
+func (s *bookChecker) checkMimetype(zr *zip.Reader) {
+	if len(zr.File) == 0 {
+		s.errorf(idMimetype, "mimetype", "archive has no mimetype entry")
+		return
+	}
+
+	var found *zip.File
+	for _, f := range zr.File {
+		if f.Name != "mimetype" {
+			continue
+		}
+		if found != nil {
+			s.errorf(idMimetype, "mimetype", "archive contains more than one mimetype entry")
+			return
+		}
+		found = f
+	}
+	if found == nil {
+		s.errorf(idMimetype, "mimetype", "archive has no mimetype entry")
+		return
+	}
+	if zr.File[0] != found {
+		s.errorf(idMimetype, "mimetype", "mimetype is not the first archive entry")
+	}
+	if found.Method != zip.Store {
+		s.errorf(idMimetypeEncoding, "mimetype", "mimetype must be stored without compression")
+	}
+	if len(found.Extra) != 0 {
+		s.errorf(idMimetypeEncoding, "mimetype", "mimetype entry carries an extra field")
+	}
+
+	data, ok := s.readFile("mimetype")
+	if !ok {
+		return
+	}
+	if string(data) != mediaTypeEPUB {
+		s.errorf(idMimetypeContent, "mimetype", "mimetype is %q, want %q", string(data), mediaTypeEPUB)
+	}
+}
+
+func (s *bookChecker) checkContainer() (string, bool) {
+	const container = "META-INF/container.xml"
+	if s.byName[container] == nil {
+		s.errorf(idContainer, container, "archive has no %s", container)
+		return "", false
+	}
+	data, ok := s.readFile(container)
+	if !ok {
+		return "", false
+	}
+	root, err := parseXML(data)
+	if err != nil {
+		s.errorf(idWellFormed, container, "container document is not well-formed XML: %v", err)
+		return "", false
+	}
+
+	rootfile := findFirst(root, "rootfile")
+	if rootfile == nil {
+		s.errorf(idContainer, container, "container document names no rootfile")
+		return "", false
+	}
+	full := strings.TrimSpace(attrByLocal(rootfile, "full-path"))
+	if full == "" {
+		s.errorf(idContainer, container, "rootfile has no full-path")
+		return "", false
+	}
+	if decoded, err := url.PathUnescape(full); err == nil {
+		full = decoded
+	}
+	opfPath := cleanPath(full)
+	if opfPath == "" {
+		s.errorf(idOPF, full, "rootfile path is empty")
+		return "", false
+	}
+	if s.byName[opfPath] == nil {
+		s.errorf(idOPF, opfPath, "rootfile points at missing file %q", opfPath)
+		return "", false
+	}
+	return opfPath, true
+}
+
+// checkPackage reads the package metadata, manifest and spine.
+func (s *bookChecker) checkPackage(root *etree.Element) {
+	if localName(root.Tag) != "package" {
+		s.errorf(idPackage, s.opfPath, "package document root is %q, want package", root.Tag)
+		return
+	}
+
+	metadata := directChild(root, "metadata")
+	manifest := directChild(root, "manifest")
+	spine := directChild(root, "spine")
+	if manifest == nil {
+		s.errorf(idPackage, s.opfPath, "package document has no manifest")
+	}
+	if spine == nil {
+		s.errorf(idPackage, s.opfPath, "package document has no spine")
+	}
+	if metadata == nil {
+		s.errorf(idPackage, s.opfPath, "package document has no metadata")
+	}
+
+	if manifest != nil {
+		s.checkManifest(manifest)
+	}
+	if spine != nil {
+		s.checkSpine(spine)
+	}
+	if metadata != nil {
+		s.checkMetadata(root, metadata)
+	}
+}
+
+func (s *bookChecker) checkManifest(manifest *etree.Element) {
+	navCount := 0
+	navMediaType := ""
+	for _, el := range directChildren(manifest, "item") {
+		item := &manifestItem{
+			id:        attrByLocal(el, "id"),
+			href:      attrByLocal(el, "href"),
+			mediaType: attrByLocal(el, "media-type"),
+			props:     attrByLocal(el, "properties"),
+		}
+		if item.id == "" || item.href == "" || item.mediaType == "" {
+			s.errorf(idManifestItem, s.opfPath, "manifest item is missing id, href or media-type (id=%q href=%q media-type=%q)", item.id, item.href, item.mediaType)
+		} else {
+			s.items = append(s.items, item)
+		}
+
+		if item.id != "" {
+			if _, exists := s.itemsByID[item.id]; exists {
+				s.errorf(idDuplicateManifest, s.opfPath, "manifest id %q is used more than once", item.id)
+			} else if item.href != "" && item.mediaType != "" {
+				s.itemsByID[item.id] = item
+			}
+		}
+
+		if item.href != "" {
+			resolved, err := resolvePath(s.opfPath, item.href)
+			if err != nil {
+				s.errorf(idManifestItem, s.opfPath, "manifest item %q has an invalid href: %v", item.id, err)
+			} else {
+				item.resolved = resolved
+				if s.manifestSet[resolved] {
+					s.errorf(idDuplicateHref, s.opfPath, "manifest href %q is used more than once", item.href)
+				}
+				s.manifestSet[resolved] = true
+				if s.byName[resolved] == nil {
+					s.errorf(idManifestHref, resolved, "manifest item %q points at missing file %q", item.id, resolved)
+				}
+			}
+		}
+
+		if item.mediaType != "" && item.resolved != "" {
+			if want := expectedMediaType(item.resolved); want != "" && item.mediaType != want {
+				s.errorf(idMediaType, item.resolved, "manifest item %q has media-type %q, want %q", item.id, item.mediaType, want)
+			}
+		}
+
+		if hasToken(item.props, "nav") {
+			navCount++
+			navMediaType = item.mediaType
+		}
+	}
+
+	if navCount != 1 {
+		s.errorf(idNav, s.opfPath, "manifest has %d nav items, want exactly 1", navCount)
+	} else if navMediaType != "" && navMediaType != mediaTypeXHTML {
+		s.errorf(idNav, s.opfPath, "navigation item has media-type %q, want %q", navMediaType, mediaTypeXHTML)
+	}
+}
+
+func (s *bookChecker) checkSpine(spine *etree.Element) {
+	for _, ref := range directChildren(spine, "itemref") {
+		idref := attrByLocal(ref, "idref")
+		item := s.itemsByID[idref]
+		if idref == "" || item == nil {
+			s.errorf(idSpine, s.opfPath, "spine references unknown manifest item %q", idref)
+			continue
+		}
+		if item.mediaType != mediaTypeXHTML {
+			s.errorf(idSpine, item.resolved, "spine item %q has media-type %q, want %q", idref, item.mediaType, mediaTypeXHTML)
+		}
+	}
+
+	if toc := attrByLocal(spine, "toc"); toc != "" {
+		item := s.itemsByID[toc]
+		switch {
+		case item == nil:
+			s.errorf(idNCX, s.opfPath, "spine toc names unknown manifest item %q", toc)
+		case item.mediaType != mediaTypeNCX:
+			s.errorf(idNCX, item.resolved, "spine toc item %q has media-type %q, want %q", toc, item.mediaType, mediaTypeNCX)
+		}
+	}
+}
+
+func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
+	uniqueID := attrByLocal(root, "unique-identifier")
+	if strings.TrimSpace(uniqueID) == "" {
+		s.errorf(idIdentifier, s.opfPath, "package has no unique-identifier")
+	} else {
+		found, nonEmpty := false, false
+		for _, el := range directChildren(metadata, "identifier") {
+			if attrByLocal(el, "id") != uniqueID {
+				continue
+			}
+			found = true
+			if strings.TrimSpace(collectText(el)) != "" {
+				nonEmpty = true
+			}
+		}
+		switch {
+		case !found:
+			s.errorf(idIdentifier, s.opfPath, "unique-identifier %q does not match any identifier", uniqueID)
+		case !nonEmpty:
+			s.errorf(idIdentifier, s.opfPath, "identifier %q is empty", uniqueID)
+		}
+	}
+
+	if !hasNonEmptyChild(metadata, "title") {
+		s.errorf(idTitle, s.opfPath, "metadata has no title")
+	}
+	if !hasNonEmptyChild(metadata, "language") {
+		s.errorf(idLanguage, s.opfPath, "metadata has no language")
+	}
+
+	foundModified, validModified := false, false
+	for _, meta := range descendants(metadata, "meta") {
+		if attrByLocal(meta, "property") != "dcterms:modified" {
+			continue
+		}
+		foundModified = true
+		if _, err := time.Parse(time.RFC3339, strings.TrimSpace(collectText(meta))); err == nil {
+			validModified = true
+			break
+		}
+	}
+	switch {
+	case !foundModified:
+		s.errorf(idModified, s.opfPath, "metadata has no dcterms:modified")
+	case !validModified:
+		s.errorf(idModified, s.opfPath, "dcterms:modified is not an RFC 3339 timestamp")
+	}
+}
+
+func (s *bookChecker) checkUnlistedMembers() {
+	for _, f := range s.files {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		name := cleanPath(f.Name)
+		if name == "" || name == "mimetype" || name == s.opfPath || strings.HasPrefix(name, "META-INF/") {
+			continue
+		}
+		if !s.manifestSet[name] {
+			s.errorf(idUnlistedMember, name, "archive member %q is not in the manifest", name)
+		}
+	}
+}
+
+func (s *bookChecker) checkDocuments() {
+	for _, f := range s.files {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		name := cleanPath(f.Name)
+		if name == "" || s.docs[name] != nil {
+			continue
+		}
+		switch strings.ToLower(path.Ext(name)) {
+		case ".xhtml", ".html", ".ncx", ".opf":
+		default:
+			continue
+		}
+		data, ok := s.readFile(name)
+		if !ok {
+			continue
+		}
+		root, err := parseXML(data)
+		if err != nil {
+			s.errorf(idWellFormed, name, "%s is not well-formed XML: %v", name, err)
+			continue
+		}
+		s.indexDoc(name, root)
+	}
+}
+
+// indexDoc parses one XML document for ids, image alt text and link targets.
+func (s *bookChecker) indexDoc(name string, root *etree.Element) {
+	if s.docs[name] != nil {
+		return
+	}
+	anchors := make(map[string]bool)
+	ids := make(map[string]bool)
+	duplicates := make(map[string]bool)
+
+	var walk func(*etree.Element)
+	walk = func(el *etree.Element) {
+		for _, attr := range el.Attr {
+			if localName(attr.Key) != "id" {
+				continue
+			}
+			id := attr.Value
+			if id == "" {
+				continue
+			}
+			if ids[id] {
+				if !duplicates[id] {
+					s.errorf(idDuplicateID, name, "document has duplicate id %q", id)
+					duplicates[id] = true
+				}
+				continue
+			}
+			ids[id] = true
+			anchors[id] = true
+		}
+		if localName(el.Tag) == "a" {
+			if anchor := attrByLocal(el, "name"); anchor != "" {
+				anchors[anchor] = true
+			}
+		}
+		if localName(el.Tag) == "img" && !hasAttr(el, "alt") {
+			s.errorf(idImageAlt, name, "image is missing alt text")
+		}
+		for _, child := range el.ChildElements() {
+			walk(child)
+		}
+	}
+	walk(root)
+
+	s.docs[name] = &parsedDoc{root: root, anchors: anchors}
+	s.docOrder = append(s.docOrder, name)
+}
+
+func (s *bookChecker) checkReferences() {
+	for _, name := range s.docOrder {
+		doc := s.docs[name]
+		var walk func(*etree.Element)
+		walk = func(el *etree.Element) {
+			for _, attr := range el.Attr {
+				switch localName(attr.Key) {
+				case "href", "src":
+					s.checkReference(name, attr.Value)
+				}
+			}
+			for _, child := range el.ChildElements() {
+				walk(child)
+			}
+		}
+		walk(doc.root)
+	}
+}
+
+func (s *bookChecker) checkReference(from, raw string) {
+	ref := strings.TrimSpace(raw)
+	if ref == "" {
+		s.errorf(idReference, from, "empty reference in %s", from)
+		return
+	}
+	if isExternalRef(ref) {
+		return
+	}
+
+	filePart, fragment, hasFragment := strings.Cut(ref, "#")
+	if q := strings.IndexByte(filePart, '?'); q >= 0 {
+		filePart = filePart[:q]
+	}
+
+	target := from
+	if filePart != "" {
+		var err error
+		target, err = resolvePath(from, filePart)
+		if err != nil {
+			s.errorf(idReference, from, "reference %q in %s is invalid: %v", ref, from, err)
+			return
+		}
+	}
+	if s.byName[target] == nil {
+		s.errorf(idReference, from, "reference %q in %s points at missing file %q", ref, from, target)
+		return
+	}
+	if !hasFragment || fragment == "" {
+		return
+	}
+
+	decoded := fragment
+	if v, err := url.PathUnescape(fragment); err == nil {
+		decoded = v
+	}
+	targetDoc := s.docs[target]
+	if targetDoc == nil || !targetDoc.anchors[decoded] {
+		s.errorf(idFragment, from, "reference %q in %s targets missing fragment %q in %s", ref, from, decoded, target)
+	}
+}
+
+// readFile returns a member's bytes, cached and bounded. It reports archive
+// read failures and size-limit hits itself; a missing member is reported by
+// the caller because each rule names it differently.
+func (s *bookChecker) readFile(name string) ([]byte, bool) {
+	name = cleanPath(name)
+	if data, ok := s.cache[name]; ok {
+		return data, true
+	}
+	f := s.byName[name]
+	if f == nil {
+		return nil, false
+	}
+	if s.limitHit {
+		return nil, false
+	}
+	if f.UncompressedSize64 > maxMemberBytes {
+		s.reportLimit(name)
+		return nil, false
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		s.errorf(idArchive, name, "archive member %q cannot be opened: %v", name, err)
+		return nil, false
+	}
+	limited := &io.LimitedReader{R: rc, N: maxMemberBytes + 1}
+	data, err := io.ReadAll(limited)
+	closeErr := rc.Close()
+	if err != nil {
+		s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, err)
+		return nil, false
+	}
+	if closeErr != nil {
+		s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, closeErr)
+		return nil, false
+	}
+	if int64(len(data)) > maxMemberBytes {
+		s.reportLimit(name)
+		return nil, false
+	}
+	s.totalRead += int64(len(data))
+	if s.totalRead > maxArchiveBytes {
+		s.reportLimit(name)
+		return nil, false
+	}
+	s.cache[name] = data
+	return data, true
+}
+
+func (s *bookChecker) reportLimit(name string) {
+	if s.limitHit {
+		return
+	}
+	s.limitHit = true
+	s.errorf(idSizeLimit, name, "decompressed book exceeds the %d MB limit", maxArchiveBytes>>20)
+}
+
+func parseXML(data []byte) (*etree.Element, error) {
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(data); err != nil {
+		return nil, err
+	}
+	root := doc.Root()
+	if root == nil {
+		return nil, fmt.Errorf("document has no root element")
+	}
+	return root, nil
+}
+
+func cleanPath(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	return path.Clean(name)
+}
+
+func resolvePath(baseDoc, ref string) (string, error) {
+	if i := strings.IndexByte(ref, '#'); i >= 0 {
+		ref = ref[:i]
+	}
+	if i := strings.IndexByte(ref, '?'); i >= 0 {
+		ref = ref[:i]
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return cleanPath(baseDoc), nil
+	}
+	decoded, err := url.PathUnescape(ref)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(decoded, "/") {
+		return cleanPath(strings.TrimLeft(decoded, "/")), nil
+	}
+	return cleanPath(path.Join(path.Dir(baseDoc), decoded)), nil
+}
+
+func expectedMediaType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".xhtml", ".html", ".htm":
+		return mediaTypeXHTML
+	case ".ncx":
+		return mediaTypeNCX
+	case ".opf":
+		return mediaTypeOPF
+	case ".css":
+		return mediaTypeCSS
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
+	case ".ttf":
+		return "font/ttf"
+	case ".otf":
+		return "font/otf"
+	case ".woff":
+		return "font/woff"
+	case ".woff2":
+		return "font/woff2"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".mp4":
+		return "video/mp4"
+	default:
+		return ""
+	}
+}
+
+func isExternalRef(ref string) bool {
+	if strings.HasPrefix(ref, "//") {
+		return true
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if c == ':' {
+			return i > 0
+		}
+		if i == 0 {
+			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') {
+				return false
+			}
+			continue
+		}
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return false
+}
+
+func hasToken(field, token string) bool {
+	for _, f := range strings.Fields(field) {
+		if f == token {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAttr(el *etree.Element, name string) bool {
+	for _, attr := range el.Attr {
+		if localName(attr.Key) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyChild(parent *etree.Element, name string) bool {
+	for _, child := range directChildren(parent, name) {
+		if strings.TrimSpace(collectText(child)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func localName(name string) string {
+	if i := strings.LastIndexByte(name, ':'); i >= 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+func findFirst(root *etree.Element, name string) *etree.Element {
+	if root == nil {
+		return nil
+	}
+	if localName(root.Tag) == name {
+		return root
+	}
+	for _, child := range root.ChildElements() {
+		if found := findFirst(child, name); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func descendants(root *etree.Element, name string) []*etree.Element {
+	var out []*etree.Element
+	var walk func(*etree.Element)
+	walk = func(el *etree.Element) {
+		for _, child := range el.ChildElements() {
+			if localName(child.Tag) == name {
+				out = append(out, child)
+			}
+			walk(child)
+		}
+	}
+	if root != nil {
+		walk(root)
+	}
+	return out
+}
+
+func directChildren(parent *etree.Element, name string) []*etree.Element {
+	var out []*etree.Element
+	for _, child := range parent.ChildElements() {
+		if localName(child.Tag) == name {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
+func directChild(parent *etree.Element, name string) *etree.Element {
+	for _, child := range parent.ChildElements() {
+		if localName(child.Tag) == name {
+			return child
+		}
+	}
+	return nil
+}
+
+func attrByLocal(el *etree.Element, name string) string {
+	for _, attr := range el.Attr {
+		if localName(attr.Key) == name {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func collectText(el *etree.Element) string {
+	var b strings.Builder
+	var walk func(*etree.Element)
+	walk = func(e *etree.Element) {
+		for _, tok := range e.Child {
+			switch t := tok.(type) {
+			case *etree.CharData:
+				b.WriteString(t.Data)
+			case *etree.Element:
+				walk(t)
+			}
+		}
+	}
+	walk(el)
+	return b.String()
+}
