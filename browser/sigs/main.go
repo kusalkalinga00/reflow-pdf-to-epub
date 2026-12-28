@@ -297,6 +297,9 @@ func parseSignatures(data []byte) (map[string]Signature, error) {
 					return nil, fmt.Errorf("duplicate function export %q", name)
 				}
 				t := types[typeIndex]
+				if len(t.results) > 1 {
+					return nil, fmt.Errorf("export %q has %d results; at most one is supported", name, len(t.results))
+				}
 				signatures[name] = Signature{
 					Params:  append([]byte(nil), t.params...),
 					Results: append([]byte(nil), t.results...),

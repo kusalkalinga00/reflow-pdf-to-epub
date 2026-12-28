@@ -61,7 +61,7 @@ func testWasm() []byte {
 		funcType([]byte{0x7f, 0x7e}, []byte{0x7f}),
 		funcType(nil, nil),
 		funcType([]byte{0x7d}, []byte{0x7c}),
-		funcType(nil, []byte{0x7f, 0x7e}),
+		funcType(nil, []byte{0x7f}),
 	))
 	imports := section(2,
 		uleb(5),
@@ -101,7 +101,7 @@ func TestParseSignatures(t *testing.T) {
 		"alpha":    {Params: []byte{0x7d}, Results: []byte{0x7c}},
 		"imported": {Params: []byte{0x7f, 0x7e}, Results: []byte{0x7f}},
 		"gamma":    {Params: nil, Results: nil},
-		"quad":     {Params: nil, Results: []byte{0x7f, 0x7e}},
+		"quad":     {Params: nil, Results: []byte{0x7f}},
 	}
 	if len(sigs) != len(want) {
 		t.Fatalf("got %d signatures, want %d: %#v", len(sigs), len(want), sigs)
@@ -143,7 +143,7 @@ func TestWriteModule(t *testing.T) {
 		`"alpha": { params: [125], results: [124] },`,
 		`"gamma": { params: [], results: [] },`,
 		`"imported": { params: [127,126], results: [127] },`,
-		`"quad": { params: [], results: [127,126] },`,
+		`"quad": { params: [], results: [127] },`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
@@ -168,6 +168,23 @@ func TestParseSignaturesErrors(t *testing.T) {
 				t.Fatalf("expected an error")
 			}
 		})
+	}
+}
+
+func TestParseSignaturesRejectsMultiResultExport(t *testing.T) {
+	types := section(1, vec(
+		funcType(nil, []byte{0x7f, 0x7e}),
+	))
+	functions := section(3, vec(uleb(0)))
+	exports := section(7, uleb(1), append(name("multi"), 0x00), uleb(0))
+	var data []byte
+	data = append(data, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
+	data = append(data, types...)
+	data = append(data, functions...)
+	data = append(data, exports...)
+
+	if _, err := parseSignatures(data); err == nil {
+		t.Fatal("expected a multi-result export to be rejected")
 	}
 }
 
