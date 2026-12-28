@@ -33,7 +33,15 @@ type httpResult struct {
 }
 
 func fetchAZW3(srv *httptest.Server, id string) httpResult {
-	resp, err := http.Get(srv.URL + "/api/jobs/" + id + "/azw3")
+	return fetchAZW3Query(srv, id, "")
+}
+
+func fetchAZW3Query(srv *httptest.Server, id, query string) httpResult {
+	url := srv.URL + "/api/jobs/" + id + "/azw3"
+	if query != "" {
+		url += "?" + query
+	}
+	resp, err := http.Get(url)
 	if err != nil {
 		return httpResult{err: err}
 	}
@@ -579,7 +587,13 @@ func TestKindleBuildsOneAtATimePerServer(t *testing.T) {
 	var mu sync.Mutex
 	active, maxActive := 0, 0
 	firstStarted := make(chan struct{})
+	secondCalled := make(chan struct{})
 	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+	t.Cleanup(release)
+
+	var secondOnce sync.Once
 	builder := kindleFunc(func(ctx context.Context, epub []byte) ([]byte, error) {
 		n := calls.Add(1)
 		mu.Lock()
@@ -600,6 +614,8 @@ func TestKindleBuildsOneAtATimePerServer(t *testing.T) {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+		} else if n == 2 {
+			secondOnce.Do(func() { close(secondCalled) })
 		}
 		return []byte("azw3 bytes"), nil
 	})
@@ -610,7 +626,15 @@ func TestKindleBuildsOneAtATimePerServer(t *testing.T) {
 		Chapters: []string{"One"},
 		Quality:  score.Report{Score: 80, Tier: score.TierStructured},
 	}}
-	srv := httptest.NewServer(web.New(stub, web.Options{Kindle: builder}).Handler())
+	entered := make(chan string, 4)
+	inner := web.New(stub, web.Options{Kindle: builder}).Handler()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if who := r.URL.Query().Get("who"); who != "" && strings.HasSuffix(r.URL.Path, "/azw3") {
+			entered <- who
+		}
+		inner.ServeHTTP(w, r)
+	})
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
 	idA, idB := finishedJob(t, srv), finishedJob(t, srv)
@@ -623,8 +647,31 @@ func TestKindleBuildsOneAtATimePerServer(t *testing.T) {
 	}
 
 	second := make(chan httpResult, 1)
-	go func() { second <- fetchAZW3(srv, idB) }()
-	close(releaseFirst)
+	go func() { second <- fetchAZW3Query(srv, idB, "who=second") }()
+	select {
+	case who := <-entered:
+		if who != "second" {
+			t.Fatalf("unexpected request tagged %q", who)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second request never reached the server")
+	}
+
+	// The first build is held while the second request is in flight: its
+	// builder must not be called until the server's single build slot frees.
+	select {
+	case <-secondCalled:
+		release()
+		t.Fatal("second job's builder ran while the first build still held the server slot")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-secondCalled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second builder never ran after the first build was released")
+	}
 
 	gotA := <-first
 	gotB := <-second
