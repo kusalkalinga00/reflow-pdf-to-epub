@@ -185,8 +185,18 @@ func newJobStore(ttl time.Duration, max int) *jobStore {
 // slot holds a live conversion.
 func (s *jobStore) add(j *job) bool {
 	s.mu.Lock()
+	dropped, added := s.addLocked(j)
+	s.mu.Unlock()
+	for _, old := range dropped {
+		old.cancelKindleBuild()
+	}
+	return added
+}
+
+// addLocked mutates the store; the caller holds s.mu and cancels dropped jobs
+// after unlocking.
+func (s *jobStore) addLocked(j *job) (dropped []*job, added bool) {
 	now := time.Now()
-	var dropped []*job
 	for id, old := range s.jobs {
 		if finished, ok := old.finishedAt(); ok && now.Sub(finished) > s.ttl {
 			delete(s.jobs, id)
@@ -206,25 +216,15 @@ func (s *jobStore) add(j *job) bool {
 				oldest, oldestAt = old, finished
 			}
 		}
-		if oldest != nil {
-			delete(s.jobs, oldest.id)
-			dropped = append(dropped, oldest)
-		}
 		if oldest == nil {
-			s.mu.Unlock()
-			for _, old := range dropped {
-				old.cancelKindleBuild()
-			}
-			return false
+			return dropped, false
 		}
+		delete(s.jobs, oldest.id)
+		dropped = append(dropped, oldest)
 	}
 
 	s.jobs[j.id] = j
-	s.mu.Unlock()
-	for _, old := range dropped {
-		old.cancelKindleBuild()
-	}
-	return true
+	return dropped, true
 }
 
 func (s *jobStore) get(id string) (*job, bool) {
