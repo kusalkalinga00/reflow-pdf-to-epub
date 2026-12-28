@@ -126,13 +126,10 @@ jobs:
       - name: Build site
         run: make site
 
-      - name: Test page engines and browser worker
-        run: node --test browser/site/test/*.test.mjs
-
-      - name: Test browser/native parity
+      - name: Test browser site
         env:
           REFLOW_REQUIRE_SITE: '1'
-        run: node --test browser/site/test/parity.test.mjs
+        run: node --test browser/site/test/*.test.mjs
 
       - name: Upload site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
