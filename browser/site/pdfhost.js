@@ -6,124 +6,7 @@ const VALTYPE_I32 = 0x7f;
 const VALTYPE_I64 = 0x7e;
 const VALTYPE_F32 = 0x7d;
 const VALTYPE_F64 = 0x7c;
-
-function isValueType(t) {
-	return t === VALTYPE_I32 || t === VALTYPE_I64 || t === VALTYPE_F32 || t === VALTYPE_F64;
-}
-
-// readExportSignatures parses the wasm binary's type, import, function and
-// export sections to recover each function export's parameter and result
-// types. WebAssembly.Module does not expose function signatures, and the host
-// must marshal Go stack slots with the exact typed values PDFium expects.
-export function readExportSignatures(bytes) {
-	const decoder = new TextDecoder("utf-8");
-	const state = { pos: 0 };
-	const u32 = () => {
-		let result = 0;
-		let shift = 0;
-		for (;;) {
-			if (state.pos >= bytes.length) throw new Error("truncated wasm LEB128");
-			const b = bytes[state.pos++];
-			result += (b & 0x7f) * 2 ** shift;
-			if ((b & 0x80) === 0) return result;
-			shift += 7;
-			if (shift > 35) throw new Error("invalid wasm LEB128");
-		}
-	};
-	const u8 = () => {
-		if (state.pos >= bytes.length) throw new Error("truncated wasm binary");
-		return bytes[state.pos++];
-	};
-	const str = () => {
-		const n = u32();
-		if (state.pos + n > bytes.length) throw new Error("truncated wasm string");
-		const s = decoder.decode(bytes.subarray(state.pos, state.pos + n));
-		state.pos += n;
-		return s;
-	};
-	const valueTypes = () => {
-		const n = u32();
-		const out = new Array(n);
-		for (let i = 0; i < n; i++) {
-			const t = u8();
-			if (!isValueType(t)) throw new Error(`unsupported wasm value type 0x${t.toString(16)}`);
-			out[i] = t;
-		}
-		return out;
-	};
-	const limits = () => {
-		const flags = u32();
-		u32(); // min
-		if (flags & 0x01) u32(); // max
-	};
-
-	if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
-		throw new Error("not a wasm binary");
-	}
-	state.pos = 8;
-
-	const types = [];
-	const importedTypes = [];
-	const functionTypes = [];
-	const signatures = {};
-
-	while (state.pos < bytes.length) {
-		const id = u8();
-		const size = u32();
-		const end = state.pos + size;
-		if (end > bytes.length) throw new Error("truncated wasm section");
-		if (id === 1) {
-			const count = u32();
-			for (let i = 0; i < count; i++) {
-				if (u8() !== 0x60) throw new Error("unsupported wasm type form");
-				const params = valueTypes();
-				const results = valueTypes();
-				types.push({ params, results });
-			}
-		} else if (id === 2) {
-			const count = u32();
-			for (let i = 0; i < count; i++) {
-				str(); // module
-				str(); // name
-				const kind = u8();
-				if (kind === 0) {
-					importedTypes.push(u32());
-				} else if (kind === 1) {
-					u8(); // element type
-					limits();
-				} else if (kind === 2) {
-					limits();
-				} else if (kind === 3) {
-					u8(); // value type
-					u8(); // mutability
-				} else if (kind === 4) {
-					u8(); // attribute
-					u32(); // type index
-				} else {
-					throw new Error(`unsupported wasm import kind ${kind}`);
-				}
-			}
-		} else if (id === 3) {
-			const count = u32();
-			for (let i = 0; i < count; i++) functionTypes.push(u32());
-		} else if (id === 7) {
-			const count = u32();
-			for (let i = 0; i < count; i++) {
-				const name = str();
-				const kind = u8();
-				const index = u32();
-				if (kind === 0) {
-					const typeIndex = index < importedTypes.length ? importedTypes[index] : functionTypes[index - importedTypes.length];
-					const type = types[typeIndex];
-					if (!type) throw new Error(`missing type for export ${name}`);
-					signatures[name] = { params: type.params.slice(), results: type.results.slice() };
-				}
-			}
-		}
-		state.pos = end;
-	}
-	return signatures;
-}
+const decoder = new TextDecoder("utf-8");
 
 function errnoWasI(name) {
 	switch (name) {
@@ -143,7 +26,6 @@ function errnoWasI(name) {
 	case "environ_sizes_get":
 	case "clock_time_get":
 	case "proc_exit":
-	case "emscripten_notify_memory_growth":
 		throw new Error(`internal WASI import reached helper: ${name}`);
 	default:
 		// fd_read, fd_write, fd_fdstat_get, fd_filestat_get, fd_fdstat_set_size,
@@ -154,19 +36,22 @@ function errnoWasI(name) {
 }
 
 export class PdfHost {
-	constructor(wasmBytes, module) {
-		if (!(wasmBytes instanceof Uint8Array)) throw new TypeError("pdfhost: wasm bytes must be a Uint8Array");
-		this.module = module ?? new WebAssembly.Module(wasmBytes);
-		if (!(this.module instanceof WebAssembly.Module)) {
+	constructor(signatures, module) {
+		if (!signatures || typeof signatures !== "object") {
+			throw new TypeError("pdfhost: signatures must be an object");
+		}
+		if (!(module instanceof WebAssembly.Module)) {
 			throw new TypeError("pdfhost: module must be a WebAssembly.Module");
 		}
-
-		this.signatures = readExportSignatures(wasmBytes);
+		this.signatures = signatures;
+		this.module = module;
+		this._args = [];
 		this.poisoned = false;
 		this.trap = null;
 		this.functions = [];
 		this.functionIndexes = new Map();
 		this.goExports = null;
+		this._goMemory = null;
 
 		this._goBuffer = null;
 		this._goView = null;
@@ -183,6 +68,7 @@ export class PdfHost {
 		if (!(this.exports.memory instanceof WebAssembly.Memory)) {
 			throw new Error("pdfhost: pdfium module does not export memory");
 		}
+		this._pdfMemory = this.exports.memory;
 		this._pdfRefresh();
 	}
 
@@ -193,6 +79,7 @@ export class PdfHost {
 			throw new Error("pdfhost: Go application does not export memory as mem");
 		}
 		this.goExports = goExports;
+		this._goMemory = goExports.mem;
 		this._goBuffer = null;
 		this._goView = null;
 		this._goBytes = null;
@@ -201,7 +88,7 @@ export class PdfHost {
 	}
 
 	_goRefresh() {
-		const buffer = this.goExports.mem.buffer;
+		const buffer = this._goMemory.buffer;
 		if (buffer !== this._goBuffer) {
 			this._goBuffer = buffer;
 			this._goView = new DataView(buffer);
@@ -211,7 +98,7 @@ export class PdfHost {
 	}
 
 	_pdfRefresh() {
-		const buffer = this.exports.memory.buffer;
+		const buffer = this._pdfMemory.buffer;
 		if (buffer !== this._pdfBuffer) {
 			this._pdfBuffer = buffer;
 			this._pdfBytes = new Uint8Array(buffer);
@@ -322,7 +209,7 @@ export class PdfHost {
 	}
 
 	_checkGo(offset, length) {
-		if (!this.goExports || offset + length > this._goLength) {
+		if (!this._goMemory || offset + length > this._goLength) {
 			const err = new RangeError("pdfhost: Go memory access out of bounds");
 			this.markPoisoned(err);
 			throw err;
@@ -342,7 +229,7 @@ export class PdfHost {
 		} catch {
 			return -1;
 		}
-		const name = new TextDecoder("utf-8").decode(this._goBytes.subarray(p, p + n));
+		const name = decoder.decode(this._goBytes.subarray(p, p + n));
 		const fn = this.exports[name];
 		if (typeof fn !== "function") return -1;
 		const signature = this.signatures[name];
@@ -358,7 +245,7 @@ export class PdfHost {
 
 	importParams(index) {
 		if (this.poisoned) return -1;
-		if (!Number.isInteger(index) || index < 0 || index >= this.functions.length) {
+		if (index < 0 || index >= this.functions.length) {
 			const err = new Error(`pdfhost: unknown function index ${index}`);
 			this.markPoisoned(err);
 			throw err;
@@ -374,37 +261,41 @@ export class PdfHost {
 
 	importCall(index, stackPtr) {
 		if (this.poisoned) return 1;
-		if (!Number.isInteger(index) || index < 0 || index >= this.functions.length) {
+		if (index < 0 || index >= this.functions.length) {
 			this.markPoisoned(new Error(`pdfhost: unknown function index ${index}`));
 			return 1;
 		}
-		const { fn, params, results } = this.functions[index];
+		const entry = this.functions[index];
+		const fn = entry.fn;
+		const params = entry.params;
+		const results = entry.results;
 		const p = stackPtr >>> 0;
 
-		this._goRefresh();
-		if (p + 8 * params.length > this._goLength) {
+		let buffer = this._goMemory.buffer;
+		if (buffer !== this._goBuffer) {
+			this._goBuffer = buffer;
+			this._goView = new DataView(buffer);
+			this._goBytes = new Uint8Array(buffer);
+			this._goLength = buffer.byteLength;
+		}
+		if (p + (params.length << 3) > this._goLength) {
 			this.markPoisoned(new RangeError("pdfhost: argument stack out of bounds"));
 			return 1;
 		}
 
 		const view = this._goView;
-		const args = new Array(params.length);
+		const args = this._args;
+		args.length = params.length;
 		for (let k = 0; k < params.length; k++) {
-			const off = p + 8 * k;
-			switch (params[k]) {
-			case VALTYPE_I32:
-				args[k] = view.getInt32(off, true);
-				break;
-			case VALTYPE_I64:
-				args[k] = view.getBigInt64(off, true);
-				break;
-			case VALTYPE_F32:
-				args[k] = view.getFloat32(off, true);
-				break;
-			case VALTYPE_F64:
-				args[k] = view.getFloat64(off, true);
-				break;
-			}
+			const off = p + (k << 3);
+			const type = params[k];
+			args[k] = type === VALTYPE_I32
+				? view.getInt32(off, true)
+				: type === VALTYPE_I64
+					? view.getBigInt64(off, true)
+					: type === VALTYPE_F32
+						? view.getFloat32(off, true)
+						: view.getFloat64(off, true);
 		}
 
 		let result;
@@ -415,19 +306,38 @@ export class PdfHost {
 			return 1;
 		}
 
-		// A PDFium call can grow its memory, and a callback can grow Go's
-		// memory. Refresh both views before touching the result stack.
-		this._goRefresh();
-		this._pdfRefresh();
-		if (p + 8 * Math.max(results.length, 1) > this._goLength) {
+		// A PDFium call can grow its memory; views are refreshed lazily before
+		// any later access. Go memory must be refreshed before writing results.
+		buffer = this._goMemory.buffer;
+		if (buffer !== this._goBuffer) {
+			this._goBuffer = buffer;
+			this._goView = new DataView(buffer);
+			this._goBytes = new Uint8Array(buffer);
+			this._goLength = buffer.byteLength;
+		}
+		if (results.length === 0) return 0;
+		if (p + (results.length << 3) > this._goLength) {
 			this.markPoisoned(new RangeError("pdfhost: result stack out of bounds"));
 			return 1;
 		}
 		const out = this._goView;
-		if (results.length === 0) return 0;
+		if (results.length === 1) {
+			const type = results[0];
+			if (type === VALTYPE_I32) {
+				out.setUint32(p, result >>> 0, true);
+				out.setUint32(p + 4, 0, true);
+			} else if (type === VALTYPE_I64) {
+				out.setBigInt64(p, result, true);
+			} else if (type === VALTYPE_F32) {
+				out.setFloat32(p, result, true);
+				out.setUint32(p + 4, 0, true);
+			} else if (type === VALTYPE_F64) {
+				out.setFloat64(p, result, true);
+			}
+			return 0;
+		}
 		for (let k = 0; k < results.length; k++) {
-			const value = results.length === 1 ? result : result[k];
-			this._writeResult(out, p + 8 * k, results[k], value);
+			this._writeResult(out, p + (k << 3), results[k], result[k]);
 		}
 		return 0;
 	}
@@ -456,14 +366,31 @@ export class PdfHost {
 		const o = pdfOffset >>> 0;
 		const p = goPtr >>> 0;
 		const n = length >>> 0;
-		this._pdfRefresh();
-		this._goRefresh();
+		let buffer = this._pdfMemory.buffer;
+		if (buffer !== this._pdfBuffer) {
+			this._pdfBuffer = buffer;
+			this._pdfBytes = new Uint8Array(buffer);
+			this._pdfLength = buffer.byteLength;
+		}
+		buffer = this._goMemory.buffer;
+		if (buffer !== this._goBuffer) {
+			this._goBuffer = buffer;
+			this._goView = new DataView(buffer);
+			this._goBytes = new Uint8Array(buffer);
+			this._goLength = buffer.byteLength;
+		}
 		if (o + n > this._pdfLength || p + n > this._goLength) {
 			this.markPoisoned(new RangeError("pdfhost: read out of bounds"));
 			return 1;
 		}
-		if (n !== 0) {
-			this._goBytes.set(this._pdfBytes.subarray(o, o + n), p);
+		const go = this._goBytes;
+		const pdf = this._pdfBytes;
+		// Small reads dominate PDFium boundary traffic; a byte loop avoids the
+		// subarray allocation and was faster than set() up to 32 bytes.
+		if (n <= 32) {
+			for (let k = 0; k < n; k++) go[p + k] = pdf[o + k];
+		} else {
+			go.set(pdf.subarray(o, o + n), p);
 		}
 		return 0;
 	}
@@ -473,22 +400,38 @@ export class PdfHost {
 		const o = pdfOffset >>> 0;
 		const p = goPtr >>> 0;
 		const n = length >>> 0;
-		this._pdfRefresh();
-		this._goRefresh();
+		let buffer = this._pdfMemory.buffer;
+		if (buffer !== this._pdfBuffer) {
+			this._pdfBuffer = buffer;
+			this._pdfBytes = new Uint8Array(buffer);
+			this._pdfLength = buffer.byteLength;
+		}
+		buffer = this._goMemory.buffer;
+		if (buffer !== this._goBuffer) {
+			this._goBuffer = buffer;
+			this._goView = new DataView(buffer);
+			this._goBytes = new Uint8Array(buffer);
+			this._goLength = buffer.byteLength;
+		}
 		if (o + n > this._pdfLength || p + n > this._goLength) {
 			this.markPoisoned(new RangeError("pdfhost: write out of bounds"));
 			return 1;
 		}
-		if (n !== 0) {
-			this._pdfBytes.set(this._goBytes.subarray(p, p + n), o);
+		const go = this._goBytes;
+		const pdf = this._pdfBytes;
+		// Same small-copy fast path as importRead.
+		if (n <= 32) {
+			for (let k = 0; k < n; k++) pdf[o + k] = go[p + k];
+		} else {
+			pdf.set(go.subarray(p, p + n), o);
 		}
 		return 0;
 	}
 }
 
 // createPdfHost builds the pdfhost object and its import table in one step.
-export function createPdfHost(wasmBytes, module) {
-	const host = new PdfHost(wasmBytes, module);
+export function createPdfHost(signatures, module) {
+	const host = new PdfHost(signatures, module);
 	host.imports.pdfhost = {
 		lookup: (p, n) => host.importLookup(p, n),
 		params: (i) => host.importParams(i),

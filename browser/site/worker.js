@@ -3,6 +3,7 @@
 // worker answers with progress events and exactly one terminal message.
 
 import "./wasm_exec.js";
+import pdfiumSignatures from "./pdfium-signatures.js";
 import { createPdfHost } from "./pdfhost.js";
 
 const STOPPED = "The converter stopped unexpectedly.";
@@ -35,6 +36,10 @@ self.addEventListener("message", (event) => {
 		.catch(() => sendTerminalError("internal", STOPPED));
 });
 
+// The page can tell a downloaded worker script from a crashed one because this
+// arrives before any conversion work. It is not a terminal message.
+self.postMessage({ type: "ready" });
+
 async function convert(msg) {
 	const name = typeof msg?.name === "string" ? msg.name : "";
 	const password = typeof msg?.password === "string" ? msg.password : "";
@@ -47,13 +52,9 @@ async function convert(msg) {
 		return;
 	}
 
-	// WebAssembly.Module hides the export signatures, which the host needs to
-	// marshal typed arguments. Read the sibling pdfium.wasm bytes; this is the
-	// same file the page already fetched, served from the browser cache.
-	const response = await fetch(new URL("./pdfium.wasm", import.meta.url));
-	if (!response.ok) throw new Error(`pdfium.wasm: HTTP ${response.status}`);
-	const pdfiumBytes = new Uint8Array(await response.arrayBuffer());
-	const host = createPdfHost(pdfiumBytes, modules.pdfium);
+	// Export signatures were generated from the pinned pdfium.wasm at build
+	// time, so the worker downloads nothing the page already compiled.
+	const host = createPdfHost(pdfiumSignatures, modules.pdfium);
 
 	const input = new Uint8Array(pdf);
 	let lastStage = "";
@@ -67,7 +68,10 @@ async function convert(msg) {
 			const d = Number(done) || 0;
 			const t = Number(total) || 0;
 			const now = performance.now();
-			if (s === lastStage && t === lastTotal && now - lastTime < PROGRESS_INTERVAL_MS) return;
+			const stageChanged = s !== lastStage;
+			const totalChanged = t !== lastTotal;
+			const lastPage = t > 0 && d === t;
+			if (!stageChanged && !totalChanged && !lastPage && now - lastTime < PROGRESS_INTERVAL_MS) return;
 			lastStage = s;
 			lastTotal = t;
 			lastTime = now;
