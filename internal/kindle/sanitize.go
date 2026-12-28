@@ -7,7 +7,6 @@ import (
 	"io"
 	"path"
 	"strings"
-	"time"
 )
 
 // prepareKindlingEPUB returns the EPUB bytes kindling should see.
@@ -24,55 +23,39 @@ func prepareKindlingEPUB(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("EPUB is not a valid archive")
 	}
-	type entry struct {
-		name     string
-		method   uint16
-		modified time.Time
-		content  []byte
-	}
-	entries := make([]entry, 0, len(zr.File))
-	changed := false
+	prepared := make(map[*zip.File][]byte)
 	for _, f := range zr.File {
-		rc, err := f.Open()
+		if !isXHTMLName(f.Name) {
+			continue
+		}
+		content, err := readMember(f)
 		if err != nil {
-			return nil, fmt.Errorf("EPUB member cannot be read")
+			return nil, err
 		}
-		content, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("EPUB member is truncated")
+		if clean := sanitizeXHTML(content); !bytes.Equal(clean, content) {
+			prepared[f] = clean
 		}
-		if isXHTMLName(f.Name) {
-			clean := sanitizeXHTML(content)
-			if !bytes.Equal(clean, content) {
-				content = clean
-				changed = true
-			}
-		}
-		entries = append(entries, entry{
-			name:     f.Name,
-			method:   f.Method,
-			modified: f.Modified,
-			content:  content,
-		})
 	}
-	if !changed {
+	if len(prepared) == 0 {
 		return data, nil
 	}
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, e := range entries {
-		hdr := &zip.FileHeader{
-			Name:     e.name,
-			Method:   e.method,
-			Modified: e.modified,
+	for _, f := range zr.File {
+		clean, ok := prepared[f]
+		if !ok {
+			// Copy keeps the compressed bytes, so images are never unpacked.
+			if err := zw.Copy(f); err != nil {
+				return nil, fmt.Errorf("cannot rewrite EPUB")
+			}
+			continue
 		}
-		w, err := zw.CreateHeader(hdr)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: f.Method})
 		if err != nil {
 			return nil, fmt.Errorf("cannot rewrite EPUB")
 		}
-		if _, err := w.Write(e.content); err != nil {
+		if _, err := w.Write(clean); err != nil {
 			return nil, fmt.Errorf("cannot rewrite EPUB")
 		}
 	}
@@ -80,6 +63,19 @@ func prepareKindlingEPUB(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("cannot rewrite EPUB")
 	}
 	return buf.Bytes(), nil
+}
+
+func readMember(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("EPUB member cannot be read")
+	}
+	defer rc.Close()
+	content, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("EPUB member is truncated")
+	}
+	return content, nil
 }
 
 func isXHTMLName(name string) bool {

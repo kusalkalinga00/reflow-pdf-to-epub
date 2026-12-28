@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
-	"io"
 	"math"
 	"net/url"
 	"path"
@@ -154,16 +153,7 @@ func readEPUBFile(files map[string]*zip.File, name string) ([]byte, error) {
 	if f == nil {
 		return nil, fmt.Errorf("EPUB is missing %s", path.Base(name))
 	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, fmt.Errorf("EPUB member cannot be read")
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return nil, fmt.Errorf("EPUB member is truncated")
-	}
-	return data, nil
+	return readMember(f)
 }
 
 func containerRootfile(files map[string]*zip.File) (string, error) {
@@ -341,6 +331,9 @@ func expectedOutline(docs []spineDoc, points []navPoint) []outlineEntry {
 		if len(pts) == 0 {
 			continue
 		}
+		// Search the bytes kindling searches: code text such as id="sec-01"
+		// is an anchor in the original but not in the prepared copy.
+		content := sanitizeXHTML(doc.content)
 		first := pts[0]
 		nodes = append(nodes, node{depth: first.depth, label: first.label})
 
@@ -354,7 +347,7 @@ func expectedOutline(docs []spineDoc, points []navPoint) []outlineEntry {
 			if p.label == "" || p.fragment == "" {
 				continue
 			}
-			pos, ok := findAnchorOffset(doc.content, p.fragment)
+			pos, ok := findAnchorOffset(content, p.fragment)
 			if !ok {
 				continue
 			}

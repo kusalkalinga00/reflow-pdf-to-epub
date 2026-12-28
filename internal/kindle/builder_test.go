@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/epub"
 )
 
 func newTempRoot(t *testing.T) string {
@@ -509,4 +511,28 @@ exec sleep 30`)
 		}
 		assertTempDirEmpty(t, root)
 	})
+}
+
+// Code that shows a section's own id must not be taken for the section.
+func TestBuildIgnoresAnchorsShownAsCode(t *testing.T) {
+	book := simpleBook()
+	book.Chapters = []epub.Chapter{{
+		Title: "Anchors",
+		Body: `<h1>Anchors</h1><pre>span id="sec-02" here</pre>` +
+			`<span id="sec-01"></span><h2>First</h2><p>One.</p>` +
+			`<span id="sec-02"></span><h2>Second</h2><p>Two.</p>`,
+		Sections: []epub.Section{
+			{Title: "First", Href: "text/chapter-001.xhtml#sec-01", Level: 2},
+			{Title: "Second", Href: "text/chapter-001.xhtml#sec-02", Level: 2},
+		},
+	}}
+	book.PageList = nil
+
+	var buf bytes.Buffer
+	if err := epub.Write(&buf, book); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := requireKindling(t).Build(context.Background(), buf.Bytes()); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
 }
