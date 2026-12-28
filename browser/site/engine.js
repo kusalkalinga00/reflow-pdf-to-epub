@@ -95,7 +95,7 @@
 
   const SAFE_MESSAGES = {
     "too-large": "This PDF is larger than the 100 MB limit",
-    "too-many-pages": "This PDF has more than the 1,000 page limit.",
+    "too-many-pages": "This PDF has more than the 1000 page limit.",
     invalid: "This file is not a readable PDF.",
     "no-text": "This PDF has no extractable text. It looks like a scan, and OCR is not available yet.",
     "invalid-output": "The book didn’t pass our checks",

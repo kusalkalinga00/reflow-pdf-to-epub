@@ -664,3 +664,26 @@ test("browser engine rejects a file over 100 MB before reading it", async () => 
   assert.equal(read, false);
   assert.equal(env.workers.length, 0);
 });
+
+
+test("browser engine keeps the server wording for too-many-pages and invalid", async () => {
+  const env = makeEnv();
+  await flush();
+  const { file } = makeFile();
+
+  const tooManyStatuses = [];
+  env.engine.start(file, "", (status) => tooManyStatuses.push(status));
+  await flush();
+  env.workers[0].send({ type: "error", code: "too-many-pages", message: "raw page detail" });
+  assert.equal(tooManyStatuses.at(-1).state, "error");
+  assert.equal(tooManyStatuses.at(-1).code, "too-many-pages");
+  assert.equal(tooManyStatuses.at(-1).error, "This PDF has more than the 1000 page limit.");
+
+  const invalidStatuses = [];
+  env.engine.start(file, "", (status) => invalidStatuses.push(status));
+  await flush();
+  env.workers[1].send({ type: "error", code: "invalid", message: "raw parse detail" });
+  assert.equal(invalidStatuses.at(-1).state, "error");
+  assert.equal(invalidStatuses.at(-1).code, "invalid");
+  assert.equal(invalidStatuses.at(-1).error, "This file is not a readable PDF.");
+});
