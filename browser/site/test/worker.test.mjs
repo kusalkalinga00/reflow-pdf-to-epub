@@ -193,6 +193,46 @@ test("browser worker contract", { skip: skip ? `dist/site is missing ${missing.j
 		assert.ok(!messages.some((m) => m.type === "done"), "no partial book was sent");
 	});
 
+	await t.test("malloc returning null mid-conversion gives one internal error and no book", async () => {
+		const { messages, terminal } = await runConversion({
+			workerURL,
+			modules,
+			name: "single-column.pdf",
+			pdfBytes: singlePDF,
+			tamper: {
+				// Fail a non-zero allocation after the conversion has started;
+				// the allocation calls live in sections extraction skips on error.
+				malloc: { onCall: 20, nonZeroArg: 0 },
+			},
+		});
+		assertReady(messages, "malloc failure");
+		assertOneTerminal(messages, terminal, "error");
+		assert.equal(terminal.code, "internal");
+		assert.equal(terminal.message, STOPPED);
+		assert.ok(messages.some((m) => m.type === "progress"), "malloc failed during conversion");
+		assert.ok(!messages.some((m) => m.type === "done"), "no partial book was sent");
+	});
+
+	await t.test("bitmap creation returning null gives one internal error and no book", async () => {
+		const vectorPDF = await readFile(path.join(fixturesDir, "vector-figure.pdf"));
+		const { messages, terminal } = await runConversion({
+			workerURL,
+			modules,
+			name: "vector-figure.pdf",
+			pdfBytes: vectorPDF,
+			tamper: {
+				FPDFBitmap_Create: { onCall: 1 },
+				FPDFBitmap_CreateEx: { onCall: 1 },
+			},
+		});
+		assertReady(messages, "bitmap failure");
+		assertOneTerminal(messages, terminal, "error");
+		assert.equal(terminal.code, "internal");
+		assert.equal(terminal.message, STOPPED);
+		assert.ok(messages.some((m) => m.type === "progress"), "bitmap creation failed during conversion");
+		assert.ok(!messages.some((m) => m.type === "done"), "no partial book was sent");
+	});
+
 	await t.test("an early Go exit gives one internal error", async () => {
 		const { messages, terminal } = await runConversion({
 			workerURL,

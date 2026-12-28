@@ -4,11 +4,11 @@ import { Worker } from "node:worker_threads";
 
 const harnessURL = new URL("./worker-harness.mjs", import.meta.url);
 
-export function runConversion({ workerURL, modules, name, password = "", pdfBytes, onMessage }) {
+export function runConversion({ workerURL, modules, name, password = "", pdfBytes, onMessage, tamper }) {
 	return new Promise((resolve, reject) => {
 		const messages = [];
 		const worker = new Worker(harnessURL, {
-			workerData: { workerURL: workerURL.href },
+			workerData: { workerURL: workerURL.href, tamper },
 		});
 
 		let settled = false;

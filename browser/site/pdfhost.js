@@ -237,7 +237,29 @@ export class PdfHost {
 		let index = this.functionIndexes.get(name);
 		if (index === undefined) {
 			index = this.functions.length;
-			this.functions.push({ fn, params: signature.params, results: signature.results });
+			let zeroCheck = 0;
+			switch (name) {
+			case "malloc":
+				zeroCheck = 1;
+				break;
+			case "calloc":
+				zeroCheck = 2;
+				break;
+			case "realloc":
+				zeroCheck = 3;
+				break;
+			case "FPDFBitmap_Create":
+			case "FPDFBitmap_CreateEx":
+				zeroCheck = 4;
+				break;
+			}
+			this.functions.push({
+				name,
+				fn,
+				params: signature.params,
+				results: signature.results,
+				zeroCheck,
+			});
 			this.functionIndexes.set(name, index);
 		}
 		return index;
@@ -269,6 +291,7 @@ export class PdfHost {
 		const fn = entry.fn;
 		const params = entry.params;
 		const results = entry.results;
+		const zeroCheck = entry.zeroCheck;
 		const p = stackPtr >>> 0;
 
 		let buffer = this._goMemory.buffer;
@@ -304,6 +327,23 @@ export class PdfHost {
 		} catch (err) {
 			this.markPoisoned(err);
 			return 1;
+		}
+
+		if (zeroCheck !== 0 && result === 0) {
+			let failed;
+			if (zeroCheck === 4) {
+				failed = true;
+			} else if (zeroCheck === 1) {
+				failed = args[0] !== 0;
+			} else if (zeroCheck === 2) {
+				failed = args[0] !== 0 && args[1] !== 0;
+			} else {
+				failed = args[1] !== 0;
+			}
+			if (failed) {
+				this.markPoisoned(new Error(`pdfhost: PDFium ${entry.name} returned null`));
+				return 1;
+			}
 		}
 
 		// A PDFium call can grow its memory; views are refreshed lazily before

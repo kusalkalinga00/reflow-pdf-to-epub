@@ -48,6 +48,37 @@ function flushMessages() {
 	}
 }
 
+const tamper = workerData.tamper;
+if (tamper) {
+	const OriginalInstance = WebAssembly.Instance;
+	class TamperedInstance extends OriginalInstance {
+		constructor(module, imports) {
+			super(module, imports);
+			const real = this.exports;
+			const wrapped = {};
+			for (const key of Object.keys(real)) wrapped[key] = real[key];
+			for (const [name, spec] of Object.entries(tamper)) {
+				const realFn = real[name];
+				if (typeof realFn !== "function") continue;
+				let calls = 0;
+				wrapped[name] = (...args) => {
+					if (spec.nonZeroArg !== undefined && args[spec.nonZeroArg] === 0) {
+						return realFn(...args);
+					}
+					calls++;
+					if (spec.onCall && calls === spec.onCall) {
+						if (spec.trap) throw new Error(`injected trap in ${name}`);
+						return 0;
+					}
+					return realFn(...args);
+				};
+			}
+			Object.defineProperty(this, "exports", { value: wrapped, configurable: true });
+		}
+	}
+	globalThis.WebAssembly.Instance = TamperedInstance;
+}
+
 globalThis.self = globalThis;
 globalThis.addEventListener = addEventListener;
 globalThis.removeEventListener = removeEventListener;
