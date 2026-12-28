@@ -48,6 +48,7 @@ func TestKindleAdapterLogsFailuresAndPassesThemThrough(t *testing.T) {
 		wantLog bool
 	}{
 		{name: "failure is logged", builder: fakeKindleBuilder{err: boom}, wantLog: true},
+		{name: "timeout is logged", builder: fakeKindleBuilder{err: context.DeadlineExceeded}, wantLog: true},
 		{name: "cancelled build is silent", builder: fakeKindleBuilder{err: cancelled}},
 		{name: "success is silent", builder: fakeKindleBuilder{out: []byte("azw3")}},
 	}
