@@ -134,6 +134,10 @@ test("browser worker contract", { skip: skip ? `dist/site is missing ${missing.j
 			messages.some((m) => m.type === "progress" && m.stage === "reading" && m.total > 0 && m.done === m.total),
 			"reading progress reached its last page",
 		);
+		assert.ok(
+			messages.some((m) => m.type === "progress" && m.stage === "validating"),
+			"the finished book was checked",
+		);
 		assert.ok(terminal.epub instanceof ArrayBuffer || terminal.epub instanceof Uint8Array, "a book was returned");
 	});
 

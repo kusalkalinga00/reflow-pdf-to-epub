@@ -14,6 +14,7 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ingest"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/render"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 
 	"github.com/klippa-app/go-pdfium/webassembly"
 )
@@ -36,7 +37,7 @@ func main() {
 
 	progress := hooks.Get("progress")
 	result, err := convert.Convert(context.Background(), bytes.NewReader(data), int64(len(data)),
-		convert.Options{}, convert.DocOptions{
+		convert.Options{Validator: validate.Builtin{}}, convert.DocOptions{
 			Name:     name,
 			Password: password,
 			Progress: func(p convert.Progress) {
