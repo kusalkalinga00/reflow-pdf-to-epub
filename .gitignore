@@ -23,3 +23,6 @@ coverage.out
 # Downloaded PDFium SDK and EPUBCheck
 /.pdfium/
 /.epubcheck/
+
+# Optional kindling-cli install for AZW3 output
+/.kindling/
