@@ -995,10 +995,25 @@ func TestIndexUsesOnlyRelativeURLs(t *testing.T) {
 	if strings.Index(index, `src="engine.js"`) > strings.Index(index, `src="app.js"`) {
 		t.Error("index.html loads app.js before engine.js")
 	}
-	for _, tag := range regexp.MustCompile(`(?is)<script\b[^>]*>`).FindAllString(index, -1) {
+	headEnd := strings.Index(strings.ToLower(index), "</head>")
+	if headEnd < 0 {
+		t.Fatal("index.html has no closing head tag")
+	}
+	scripts := regexp.MustCompile(`(?is)<script\b[^>]*>`).FindAllStringIndex(index, -1)
+	if len(scripts) != 2 {
+		t.Fatalf("index.html has %d script tags, want 2", len(scripts))
+	}
+	for _, loc := range scripts {
+		tag := index[loc[0]:loc[1]]
 		if !strings.Contains(tag, "defer") || !strings.Contains(tag, `blocking="render"`) {
 			t.Errorf("script tag %q must be deferred and block rendering", tag)
 		}
+		if loc[1] > headEnd {
+			t.Errorf("script tag %q must be in the head", tag)
+		}
+	}
+	if strings.Index(index, `href="app.css"`) > strings.Index(index, `src="engine.js"`) {
+		t.Error("engine.js must come after the stylesheet")
 	}
 }
 
