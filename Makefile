@@ -85,7 +85,7 @@ vet: deps
 
 ## fmt: rewrite files with gofmt
 fmt:
-	gofmt -w .
+	@find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -w
 
 ## fmt-check: fail if any file needs formatting
 fmt-check:
