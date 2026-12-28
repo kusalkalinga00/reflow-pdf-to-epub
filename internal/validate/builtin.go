@@ -127,7 +127,7 @@ func (r *Report) add(id, member, format string, args ...any) {
 		r.Errors-maxRecordedMessages, maxRecordedMessages)
 	if len(r.Messages) == maxRecordedMessages {
 		r.Messages = append(r.Messages, Message{
-			Severity: "INFO",
+			Severity: "ERROR",
 			ID:       idTruncated,
 			Message:  omitted,
 		})
