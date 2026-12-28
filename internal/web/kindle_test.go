@@ -67,13 +67,22 @@ func errorFields(t *testing.T, body []byte) (code, message string) {
 
 func doneKindleServer(t *testing.T, builder web.KindleBuilder) (*httptest.Server, string) {
 	t.Helper()
+	return doneKindleServerWrapped(t, builder, nil)
+}
+
+func doneKindleServerWrapped(t *testing.T, builder web.KindleBuilder, wrap func(http.Handler) http.Handler) (*httptest.Server, string) {
+	t.Helper()
 	stub := &stubConverter{result: convert.Result{
 		EPUB:     []byte("epub bytes"),
 		Pages:    1,
 		Chapters: []string{"One"},
 		Quality:  score.Report{Score: 80, Tier: score.TierStructured},
 	}}
-	srv := httptest.NewServer(web.New(stub, web.Options{Kindle: builder}).Handler())
+	handler := web.New(stub, web.Options{Kindle: builder}).Handler()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
 	body, contentType := uploadWithPassword(t, "book.pdf", []byte("%PDF-1.4\n%%EOF\n"), "")
@@ -385,10 +394,14 @@ func TestKindleLeavingClientDoesNotFailOthers(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
+	var releaseOnce, startedOnce sync.Once
+	releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseBuild)
+	ctxCh := make(chan context.Context, 1)
 	builder := kindleFunc(func(ctx context.Context, epub []byte) ([]byte, error) {
 		calls.Add(1)
-		once.Do(func() { close(started) })
+		startedOnce.Do(func() { close(started) })
+		ctxCh <- ctx
 		select {
 		case <-release:
 			return []byte("azw3 bytes"), nil
@@ -396,10 +409,25 @@ func TestKindleLeavingClientDoesNotFailOthers(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	})
-	srv, id := doneKindleServer(t, builder)
+
+	firstDone := make(chan struct{}, 1)
+	secondEntered := make(chan string, 1)
+	srv, id := doneKindleServerWrapped(t, builder, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			who := r.URL.Query().Get("who")
+			if who == "second" && strings.HasSuffix(r.URL.Path, "/azw3") {
+				secondEntered <- who
+			}
+			next.ServeHTTP(w, r)
+			if who == "first" {
+				firstDone <- struct{}{}
+			}
+		})
+	})
 
 	reqCtx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/api/jobs/"+id+"/azw3", nil)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/api/jobs/"+id+"/azw3?who=first", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,14 +447,46 @@ func TestKindleLeavingClientDoesNotFailOthers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("builder never started")
 	}
+	buildCtx := <-ctxCh
 
 	cancel()
-	<-first
+	select {
+	case <-firstDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server never noticed the first client leaving")
+	}
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first client request never finished")
+	}
+
+	if err := buildCtx.Err(); err != nil {
+		t.Fatalf("build context ended after first client left: %v", err)
+	}
+	select {
+	case <-buildCtx.Done():
+		t.Fatal("build context is canceled after the first client left")
+	default:
+	}
 
 	second := make(chan httpResult, 1)
-	go func() { second <- fetchAZW3(srv, id) }()
-	close(release)
+	go func() { second <- fetchAZW3Query(srv, id, "who=second") }()
+	select {
+	case who := <-secondEntered:
+		if who != "second" {
+			t.Fatalf("unexpected request tagged %q", who)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second request never reached the server")
+	}
+	select {
+	case got := <-second:
+		t.Fatalf("second client returned before the build was released: %d %q", got.status, got.body)
+	case <-time.After(300 * time.Millisecond):
+	}
 
+	releaseBuild()
 	got := <-second
 	if got.err != nil {
 		t.Fatal(got.err)
