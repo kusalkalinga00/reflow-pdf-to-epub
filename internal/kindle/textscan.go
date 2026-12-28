@@ -21,16 +21,29 @@ var rawSkipElements = map[string]bool{
 	"script": true,
 }
 
+// imageStats records image tags seen outside skipped elements. total is the
+// number of <img> tags, embedded those whose src starts with "kindle:embed:",
+// and unrewritten the rest.
+type imageStats struct {
+	total       int
+	embedded    int
+	unrewritten int
+}
+
 // scanText returns all text outside tags with skipped elements and comments
 // ignored, entities decoded, and all Unicode whitespace removed. It also
-// returns the number of <img> tags encountered outside skipped elements.
-//
-// The EPUB content documents and kindling's KF8 HTML flow share this pass so
-// both sides of the comparison are measured the same way.
+// returns the total number of <img> tags encountered outside skipped elements.
 func scanText(data []byte) (string, int) {
+	text, images := scanDocument(data)
+	return text, images.total
+}
+
+// scanDocument is the shared pass over EPUB XHTML and kindling's KF8 HTML
+// flow, with image sources classified for the Kindle side's rewrite check.
+func scanDocument(data []byte) (string, imageStats) {
 	s := string(data)
 	var out strings.Builder
-	images := 0
+	var images imageStats
 	var skipped []string
 	i := 0
 	for i < len(s) {
@@ -117,7 +130,13 @@ func scanText(data []byte) (string, int) {
 		}
 
 		if name == "img" && len(skipped) == 0 {
-			images++
+			images.total++
+			src := tagAttr(s[i:end+1], "src")
+			if strings.HasPrefix(src, "kindle:embed:") {
+				images.embedded++
+			} else {
+				images.unrewritten++
+			}
 		}
 		if skipElements[name] && !selfClosing {
 			skipped = append(skipped, name)
@@ -133,6 +152,66 @@ func scanText(data []byte) (string, int) {
 		i = end + 1
 	}
 	return out.String(), images
+}
+
+// tagAttr returns the value of the first named attribute in a raw tag.
+func tagAttr(tag, name string) string {
+	i := 1
+	if i < len(tag) && tag[i] == '/' {
+		i++
+	}
+	for i < len(tag) && isTagNameChar(tag[i]) {
+		i++
+	}
+	for i < len(tag) {
+		for i < len(tag) && isASCIIWhitespace(tag[i]) {
+			i++
+		}
+		if i >= len(tag) || tag[i] == '>' || tag[i] == '/' {
+			return ""
+		}
+		keyStart := i
+		for i < len(tag) && !isASCIIWhitespace(tag[i]) && tag[i] != '=' && tag[i] != '>' && tag[i] != '/' {
+			i++
+		}
+		key := tag[keyStart:i]
+		for i < len(tag) && isASCIIWhitespace(tag[i]) {
+			i++
+		}
+		value := ""
+		if i < len(tag) && tag[i] == '=' {
+			i++
+			for i < len(tag) && isASCIIWhitespace(tag[i]) {
+				i++
+			}
+			if i < len(tag) && (tag[i] == '"' || tag[i] == '\'') {
+				quote := tag[i]
+				i++
+				valueStart := i
+				for i < len(tag) && tag[i] != quote {
+					i++
+				}
+				value = tag[valueStart:i]
+				if i < len(tag) {
+					i++
+				}
+			} else {
+				valueStart := i
+				for i < len(tag) && !isASCIIWhitespace(tag[i]) && tag[i] != '>' {
+					i++
+				}
+				value = tag[valueStart:i]
+			}
+		}
+		if strings.EqualFold(key, name) {
+			return value
+		}
+		if i < len(tag) && tag[i] != '>' && tag[i] != '/' {
+			// An attribute without a value always advanced past its name.
+			continue
+		}
+	}
+	return ""
 }
 
 func isTagNameChar(b byte) bool {

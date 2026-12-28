@@ -245,3 +245,22 @@ func droppedEntriesBook() epub.Book {
 		},
 	}
 }
+
+func missingImageBook() epub.Book {
+	return epub.Book{
+		Metadata: epub.Metadata{
+			Title:      "Missing Image Fixture",
+			Authors:    []string{"A. Author"},
+			Language:   "en",
+			Identifier: "urn:uuid:66666666-7777-4888-8999-aaaaaaaaaaaa",
+			Modified:   fixtureModified,
+		},
+		Chapters: []epub.Chapter{
+			{
+				ID:    "ch1",
+				Title: "Missing Image",
+				Body:  `<h1>Missing Image</h1><p>Referenced image is missing.</p><figure><img src="../images/absent.png" alt="Absent"/><figcaption>Absent figure.</figcaption></figure>`,
+			},
+		},
+	}
+}

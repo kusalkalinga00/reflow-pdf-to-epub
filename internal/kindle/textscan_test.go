@@ -74,3 +74,13 @@ func TestNormalizeLabelCollapsesUnicodeWhitespaceAndTrims(t *testing.T) {
 		}
 	}
 }
+
+func TestScanDocumentClassifiesKindleEmbedImages(t *testing.T) {
+	text, stats := scanDocument([]byte(`<body><p>Words</p><img src="kindle:embed:0001?mime=image/jpg" alt="A"/><img src='../images/x.png' alt='B'/><img alt="C"/></body>`))
+	if text != "Words" {
+		t.Errorf("text = %q, want Words", text)
+	}
+	if stats.total != 3 || stats.embedded != 1 || stats.unrewritten != 2 {
+		t.Errorf("stats = %+v, want total 3 embedded 1 unrewritten 2", stats)
+	}
+}

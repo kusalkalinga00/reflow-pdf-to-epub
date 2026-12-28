@@ -271,6 +271,21 @@ func TestBuildExpectsKindlingDroppedMissingAndRepeatedAnchors(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsImageLeftUnrewritten(t *testing.T) {
+	b := requireKindling(t)
+	root := newTempRoot(t)
+	data := bookBytes(t, missingImageBook())
+
+	_, err := b.Build(context.Background(), data)
+	if !errors.Is(err, ErrMismatch) {
+		t.Fatalf("Build err = %v, want ErrMismatch for an unrewritten image", err)
+	}
+	if !strings.Contains(err.Error(), "unrewritten") {
+		t.Errorf("err = %v, want unrewritten image mismatch", err)
+	}
+	assertTempDirEmpty(t, root)
+}
+
 func TestBuildImageOnlyBook(t *testing.T) {
 	b := requireKindling(t)
 	root := newTempRoot(t)

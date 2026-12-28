@@ -14,16 +14,20 @@ func verify(side *epubSide, azw3 []byte) error {
 		return fmt.Errorf("%w: kindle file cannot be decoded: %v", ErrMismatch, err)
 	}
 
-	kindleText, kindleImages := scanText([]byte(book.html))
+	kindleText, kindleImages := scanDocument([]byte(book.html))
 	if side.text != kindleText {
 		pos := firstDiff(side.text, kindleText)
 		return fmt.Errorf("%w: body text differs at byte %d (epub %d bytes, kindle %d bytes)",
 			ErrMismatch, pos, len(side.text), len(kindleText))
 	}
 
-	if side.images != kindleImages {
+	if kindleImages.unrewritten != 0 {
+		return fmt.Errorf("%w: %d of %d image tags have unrewritten sources (embedded %d)",
+			ErrMismatch, kindleImages.unrewritten, kindleImages.total, kindleImages.embedded)
+	}
+	if side.images != kindleImages.embedded {
 		return fmt.Errorf("%w: image count differs (epub %d, kindle %d)",
-			ErrMismatch, side.images, kindleImages)
+			ErrMismatch, side.images, kindleImages.embedded)
 	}
 
 	if side.spineCount != book.skeletonCount {
