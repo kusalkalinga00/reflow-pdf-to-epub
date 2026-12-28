@@ -65,6 +65,14 @@ module_dir="$(go list -m -f '{{.Dir}}' github.com/klippa-app/go-pdfium)"
 require_file "$module_dir/LICENSE" "go-pdfium licence"
 require_file "$module_dir/internal/pdfium_wasm/pdfium.wasm" "PDFium WebAssembly module"
 
+# An interrupted earlier run may have left read-only directories and files
+# copied from the module cache in .browser; make them writable before deleting.
+if [ -e .browser ]; then
+	chmod -R u+w .browser 2>/dev/null || true
+fi
+if [ -e dist/site ]; then
+	chmod -R u+w dist/site 2>/dev/null || true
+fi
 rm -rf .browser dist/site
 mkdir -p .browser dist/site/licenses
 
