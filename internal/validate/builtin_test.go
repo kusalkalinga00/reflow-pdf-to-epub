@@ -53,15 +53,16 @@ func goodBook(t *testing.T) []byte {
 }
 
 func TestBuiltinAcceptsOurOutput(t *testing.T) {
-	report, err := validate.Builtin{}.CheckBook(context.Background(), goodBook(t))
+	checker := validate.Builtin{}
+	report, err := checker.CheckBook(context.Background(), goodBook(t))
 	if err != nil {
 		t.Fatalf("CheckBook: %v", err)
 	}
 	if !report.OK() {
-		t.Fatalf("our own output fails built-in validation: %s", report.Summary())
+		t.Fatalf("our own output fails built-in validation: %s", checker.Summary(report))
 	}
-	if strings.Contains(strings.ToLower(report.Summary()), "epubcheck") {
-		t.Errorf("built-in summary mentions epubcheck: %q", report.Summary())
+	if strings.Contains(strings.ToLower(checker.Summary(report)), "epubcheck") {
+		t.Errorf("built-in summary mentions epubcheck: %q", checker.Summary(report))
 	}
 }
 
@@ -548,17 +549,18 @@ func hasMessage(report validate.Report, id string) bool {
 }
 
 func TestBuiltinRejectsBrokenBooks(t *testing.T) {
-	checker, err := validate.NewEpubCheck()
+	epubChecker, err := validate.NewEpubCheck()
 	haveEpubCheck := err == nil
 	if !haveEpubCheck {
 		t.Logf("epubcheck is not installed; skipping cross-checks: %v", err)
 	}
 
 	good := goodBook(t)
+	checker := validate.Builtin{}
 	for _, tc := range mutations() {
 		t.Run(tc.name, func(t *testing.T) {
 			broken := tc.apply(t, good)
-			report, err := validate.Builtin{}.CheckBook(context.Background(), broken)
+			report, err := checker.CheckBook(context.Background(), broken)
 			if err != nil {
 				t.Fatalf("CheckBook: %v", err)
 			}
@@ -573,12 +575,12 @@ func TestBuiltinRejectsBrokenBooks(t *testing.T) {
 					t.Errorf("message severity = %q, want ERROR", m.Severity)
 				}
 			}
-			if report.Summary() == "" || strings.Contains(strings.ToLower(report.Summary()), "epubcheck") {
-				t.Errorf("summary = %q, want a non-empty built-in summary", report.Summary())
+			if summary := checker.Summary(report); summary == "" || strings.Contains(strings.ToLower(summary), "epubcheck") {
+				t.Errorf("summary = %q, want a non-empty built-in summary", summary)
 			}
 
 			if tc.epubcheck && haveEpubCheck {
-				external, err := checker.Check(context.Background(), writeTemp(t, broken))
+				external, err := epubChecker.Check(context.Background(), writeTemp(t, broken))
 				if err != nil {
 					t.Fatalf("EPUBCheck: %v", err)
 				}
@@ -598,12 +600,13 @@ func TestBuiltinSkipsExternalReferences(t *testing.T) {
 			`<a href="mailto:author@example.com">mail</a> `+
 			`<img src="data:image/png;base64,AAAA" alt="dot"/></p>`))
 
-	report, err := validate.Builtin{}.CheckBook(context.Background(), book)
+	checker := validate.Builtin{}
+	report, err := checker.CheckBook(context.Background(), book)
 	if err != nil {
 		t.Fatalf("CheckBook: %v", err)
 	}
 	if !report.OK() {
-		t.Fatalf("external references are not internal links: %s", report.Summary())
+		t.Fatalf("external references are not internal links: %s", checker.Summary(report))
 	}
 }
 

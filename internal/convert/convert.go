@@ -325,7 +325,11 @@ func (c *Converter) checkOutput(ctx context.Context, data []byte, report func(Pr
 		return nil, err
 	}
 	if !result.OK() {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidOutput, result.Summary())
+		summary := result.Summary()
+		if summarizer, ok := c.opts.Validator.(validate.Summarizer); ok {
+			summary = summarizer.Summary(result)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrInvalidOutput, summary)
 	}
 	return &result, nil
 }

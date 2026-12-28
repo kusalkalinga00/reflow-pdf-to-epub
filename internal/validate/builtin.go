@@ -77,7 +77,7 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 
 	defer func() {
 		if r := recover(); r != nil {
-			report = Report{source: "builtin"}
+			report = Report{}
 			report.add(idArchive, "", "the book could not be checked: %v", r)
 			err = nil
 		}
@@ -90,10 +90,14 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 		docs:        make(map[string]*parsedDoc),
 		itemsByID:   make(map[string]*manifestItem),
 		manifestSet: make(map[string]bool),
-		report:      Report{source: "builtin"},
 	}
 	report = checker.run(ctx)
 	return report, nil
+}
+
+// Summary describes a built-in report with this checker's own name.
+func (Builtin) Summary(report Report) string {
+	return report.summary("builtin")
 }
 
 // report accumulates findings for one book.

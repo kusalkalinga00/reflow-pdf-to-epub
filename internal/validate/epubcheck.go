@@ -34,10 +34,6 @@ type Report struct {
 	Errors   int       `json:"errors"`
 	Warnings int       `json:"warnings"`
 	Messages []Message `json:"messages,omitempty"`
-
-	// source names the validator for Summary. It stays out of the JSON so the
-	// report wire format is unchanged.
-	source string
 }
 
 // OK reports whether the book is free of fatal errors and errors. Warnings do
@@ -46,18 +42,10 @@ func (r Report) OK() bool { return r.Fatal == 0 && r.Errors == 0 }
 
 // Summary is a short, human-readable explanation of a failure.
 func (r Report) Summary() string {
-	name := r.source
-	if name == "" {
-		for _, m := range r.Messages {
-			if strings.HasPrefix(m.ID, "RFL-") {
-				name = "builtin"
-				break
-			}
-		}
-	}
-	if name == "" {
-		name = "epubcheck"
-	}
+	return r.summary("epubcheck")
+}
+
+func (r Report) summary(name string) string {
 	if r.OK() {
 		return fmt.Sprintf("%s: %d warnings", name, r.Warnings)
 	}
@@ -151,6 +139,11 @@ func (c *EpubCheck) Check(ctx context.Context, path string) (Report, error) {
 		Warnings: payload.Checker.Warnings,
 		Messages: payload.Messages,
 	}, nil
+}
+
+// Summary describes an EPUBCheck report using the reference validator's name.
+func (c *EpubCheck) Summary(report Report) string {
+	return report.summary("epubcheck")
 }
 
 // CheckBook writes the book to a temporary file and validates it there.

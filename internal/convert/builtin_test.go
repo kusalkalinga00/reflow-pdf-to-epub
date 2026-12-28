@@ -37,7 +37,7 @@ func TestBuiltinValidatorAcceptsSyntheticCorpus(t *testing.T) {
 				t.Fatal("built-in validator produced no report")
 			}
 			if !result.Validation.OK() {
-				t.Fatalf("built-in validator rejected output: %s", result.Validation.Summary())
+				t.Fatalf("built-in validator rejected output: %s", validate.Builtin{}.Summary(*result.Validation))
 			}
 		})
 	}
@@ -72,7 +72,7 @@ func TestBuiltinValidatorAcceptsFacsimileBook(t *testing.T) {
 		t.Fatal("built-in validator produced no report")
 	}
 	if !result.Validation.OK() {
-		t.Fatalf("built-in validator rejected facsimile output: %s", result.Validation.Summary())
+		t.Fatalf("built-in validator rejected facsimile output: %s", validate.Builtin{}.Summary(*result.Validation))
 	}
 }
 
@@ -87,6 +87,10 @@ func (rejectingChecker) CheckBook(context.Context, []byte) (validate.Report, err
 			Message:  "the book is broken",
 		}},
 	}, nil
+}
+
+func (rejectingChecker) Summary(report validate.Report) string {
+	return validate.Builtin{}.Summary(report)
 }
 
 func TestBuiltinValidationFailureMessageDoesNotSayEpubcheck(t *testing.T) {
