@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"strings"
@@ -38,6 +39,21 @@ func tinyPNG(t *testing.T) []byte {
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func tinyJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(200 - x*20), G: uint8(60 + y*30), B: 40, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -136,6 +152,45 @@ func imageOnlyBook(t *testing.T) epub.Book {
 		},
 		Chapters: []epub.Chapter{
 			{ID: "pic1", Title: "Picture", Body: `<section><img src="../images/only.png" alt="Only picture"/></section>`},
+		},
+	}
+}
+
+func nastyCodeBook(t *testing.T) epub.Book {
+	return epub.Book{
+		Metadata: epub.Metadata{
+			Title:      "Nasty Code Fixture",
+			Authors:    []string{"A. Author"},
+			Language:   "en",
+			Identifier: "urn:uuid:33333333-4444-4555-8666-777777777777",
+			Modified:   fixtureModified,
+		},
+		Stylesheet: epub.DefaultStylesheet + "\n@font-face { font-family: Test; src: url(../fonts/test.ttf); }\nbody { font-family: Test; }\n",
+		Images: []epub.Image{
+			{Name: "fig-001.jpg", Data: tinyJPEG(t), MediaType: "image/jpeg"},
+		},
+		Chapters: []epub.Chapter{
+			{
+				ID:    "ch1",
+				Title: "Code Chapter",
+				Body: `<span id="sec-01"></span><h1>Code Chapter</h1>
+<p>Before code paragraph.</p>
+<pre>&lt;img src="../images/fig-001.jpg"&gt;
+&lt;p style="font-family: Arial; color: red"&gt;
+&lt;html xmlns:epub="http://www.idpf.org/2007/ops"&gt;
+id="sec-01" href='x' class="a"
+&lt;style&gt;@font-face { font-family: Test; src: url(x.ttf); }&lt;/style&gt;
+&lt;script&gt;var s = "quoted";&lt;/script&gt;
+kindle:embed:AAAA?mime=image/jpg
+&amp;lt; is shown as code</pre>
+<style>@font-face { font-family: Real; src: url(../fonts/real.ttf); } p { font-family: Real; }</style>
+<script>var ok = 1;</script>
+<p><![CDATA[raw <p style="font-family: Monospace; color: green"> in CDATA &amp; "quoted"]]></p>
+<figure><img src="../images/fig-001.jpg" alt="Real image"/><figcaption>After code.</figcaption></figure>`,
+				Sections: []epub.Section{
+					{Title: "Code Details", Level: 2, Href: "text/chapter-001.xhtml#sec-01"},
+				},
+			},
 		},
 	}
 }

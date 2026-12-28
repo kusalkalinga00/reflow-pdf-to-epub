@@ -41,6 +41,10 @@ func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: epub cannot be read: %v", ErrMismatch, err)
 	}
+	inputData, err := prepareKindlingEPUB(epub)
+	if err != nil {
+		return nil, fmt.Errorf("%w: epub cannot be used: %v", ErrMismatch, err)
+	}
 
 	buildCtx, cancel := context.WithTimeout(ctx, buildCeiling)
 	defer cancel()
@@ -53,7 +57,7 @@ func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
 
 	inputPath := filepath.Join(dir, "book.epub")
 	outputPath := filepath.Join(dir, "book.azw3")
-	if err := os.WriteFile(inputPath, epub, 0o600); err != nil {
+	if err := os.WriteFile(inputPath, inputData, 0o600); err != nil {
 		return nil, fmt.Errorf("kindle: write input: %w", err)
 	}
 

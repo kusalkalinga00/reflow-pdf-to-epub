@@ -126,6 +126,50 @@ func TestBuildRichEPUBIsDeterministicAndVerified(t *testing.T) {
 	}
 }
 
+func TestBuildNastyCodeBook(t *testing.T) {
+	b := requireKindling(t)
+	root := newTempRoot(t)
+	data := bookBytes(t, nastyCodeBook(t))
+
+	out, err := b.Build(context.Background(), data)
+	if err != nil {
+		t.Fatalf("Build nasty-code fixture: %v", err)
+	}
+	assertTempDirEmpty(t, root)
+
+	side, err := parseEPUB(data)
+	if err != nil {
+		t.Fatalf("parseEPUB: %v", err)
+	}
+	decoded, err := decodeKF8(out)
+	if err != nil {
+		t.Fatalf("decodeKF8: %v", err)
+	}
+	kindleText, kindleImages := scanText([]byte(decoded.html))
+	if kindleText != side.text {
+		t.Errorf("code text was rewritten: epub %d bytes, kindle %d bytes", len(side.text), len(kindleText))
+	}
+	if side.images != 1 || kindleImages != 1 {
+		t.Errorf("images = %d/%d, want 1/1", side.images, kindleImages)
+	}
+	for _, want := range []string{
+		`src="../images/fig-001.jpg"`,
+		`style="font-family:Arial;color:red"`,
+		`xmlns:epub="http://www.idpf.org/2007/ops"`,
+		`id="sec-01"`,
+		`href='x'`,
+		`class="a"`,
+		`kindle:embed:AAAA?mime=image/jpg`,
+		`vars="quoted";`,
+		`style="font-family:Monospace;color:green"`,
+		`&lt;isshownascode`,
+	} {
+		if !strings.Contains(side.text, want) {
+			t.Errorf("nasty fixture text is missing %q", want)
+		}
+	}
+}
+
 func TestBuildImageOnlyBook(t *testing.T) {
 	b := requireKindling(t)
 	root := newTempRoot(t)
