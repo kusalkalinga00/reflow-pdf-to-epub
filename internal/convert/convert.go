@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,8 +34,8 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
-// ErrInvalidOutput means the book was built but the reference validator
-// rejected it. It is never handed to the caller.
+// ErrInvalidOutput means the book was built but the validator rejected it.
+// It is never handed to the caller.
 var ErrInvalidOutput = errors.New("the generated EPUB failed validation")
 
 // ErrStopped means the process doing the conversion died without an answer.
@@ -53,8 +52,8 @@ type Options struct {
 	Now time.Time
 	// OCR reads pages that have no text layer. Nil disables it.
 	OCR ocr.Recognizer
-	// Validator runs EPUBCheck over the finished book. Nil skips validation.
-	Validator *validate.EpubCheck
+	// Validator checks the finished book. Nil skips validation.
+	Validator validate.Checker
 }
 
 // DocOptions describe one document within a Converter.
@@ -94,7 +93,7 @@ type Result struct {
 
 	// Quality is the measured verdict: score, tier, and what was noticed.
 	Quality score.Report
-	// Validation is the external validator's verdict, when one ran.
+	// Validation is the validator's verdict, when one ran.
 	Validation *validate.Report
 
 	Duration time.Duration
@@ -313,8 +312,8 @@ func hasRenderedContent(doc idm.Document) bool {
 	return doc.Features.ImagesSkipped > 0
 }
 
-// checkOutput runs the external validator over a finished book and fails
-// closed: an artifact the reference validator rejects is not a book.
+// checkOutput runs the configured validator over a finished book and fails
+// closed: an artifact the validator rejects is not a book.
 func (c *Converter) checkOutput(ctx context.Context, data []byte, report func(Progress)) (*validate.Report, error) {
 	if c.opts.Validator == nil {
 		return nil, nil
@@ -326,7 +325,11 @@ func (c *Converter) checkOutput(ctx context.Context, data []byte, report func(Pr
 		return nil, err
 	}
 	if !result.OK() {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidOutput, result.Summary())
+		summary := result.Summary()
+		if summarizer, ok := c.opts.Validator.(validate.Summarizer); ok {
+			summary = summarizer.Summary(result)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrInvalidOutput, summary)
 	}
 	return &result, nil
 }
@@ -342,23 +345,9 @@ func Convert(ctx context.Context, src io.ReaderAt, size int64, opts Options, doc
 	return c.Run(ctx, src, size, doc)
 }
 
-// validate runs the external validator over the finished bytes.
+// validate runs the chosen validator over the finished bytes.
 func (c *Converter) validate(ctx context.Context, data []byte) (validate.Report, error) {
-	tmp, err := os.CreateTemp("", "reflow-validate-*.epub")
-	if err != nil {
-		return validate.Report{}, err
-	}
-	defer os.Remove(tmp.Name())
-
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return validate.Report{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return validate.Report{}, err
-	}
-
-	return c.opts.Validator.Check(ctx, tmp.Name())
+	return c.opts.Validator.CheckBook(ctx, data)
 }
 
 // Explain turns a pipeline error into a sentence a user can act on.

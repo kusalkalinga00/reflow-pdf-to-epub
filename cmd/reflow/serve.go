@@ -63,7 +63,7 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 		}
 	}
 
-	var validator *validate.EpubCheck
+	var validator validate.Checker
 	if *useValidation {
 		v, vErr := validate.NewEpubCheck()
 		if vErr != nil {

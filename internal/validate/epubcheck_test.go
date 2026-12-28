@@ -13,6 +13,14 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
+func init() {
+	// EPUBCheck is a short-lived JVM. Limiting its GC/JIT threads keeps four
+	// parallel cross-checks from saturating every core on the machine.
+	if os.Getenv("JAVA_TOOL_OPTIONS") == "" {
+		_ = os.Setenv("JAVA_TOOL_OPTIONS", "-XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -XX:CICompilerCount=1")
+	}
+}
+
 func newValidator(t *testing.T) *validate.EpubCheck {
 	t.Helper()
 
@@ -21,6 +29,14 @@ func newValidator(t *testing.T) *validate.EpubCheck {
 		t.Skipf("epubcheck is not installed: %v", err)
 	}
 	return checker
+}
+
+// epubCheckGate caps concurrent EPUBCheck JVMs at four across all tests.
+var epubCheckGate = make(chan struct{}, 4)
+
+func acquireEpubCheck() func() {
+	epubCheckGate <- struct{}{}
+	return func() { <-epubCheckGate }
 }
 
 func writeTemp(t *testing.T, data []byte) string {
@@ -53,6 +69,7 @@ func sampleBook() epub.Book {
 }
 
 func TestEpubCheckAcceptsOurOutput(t *testing.T) {
+	t.Parallel()
 	checker := newValidator(t)
 
 	data, err := epub.WriteBytes(sampleBook())
@@ -60,7 +77,9 @@ func TestEpubCheckAcceptsOurOutput(t *testing.T) {
 		t.Fatalf("WriteBytes: %v", err)
 	}
 
+	release := acquireEpubCheck()
 	report, err := checker.Check(context.Background(), writeTemp(t, data))
+	release()
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -73,7 +92,28 @@ func TestEpubCheckAcceptsOurOutput(t *testing.T) {
 	}
 }
 
+func TestEpubCheckCheckBookAcceptsOurOutput(t *testing.T) {
+	t.Parallel()
+	checker := newValidator(t)
+
+	data, err := epub.WriteBytes(sampleBook())
+	if err != nil {
+		t.Fatalf("WriteBytes: %v", err)
+	}
+
+	release := acquireEpubCheck()
+	report, err := checker.CheckBook(context.Background(), data)
+	release()
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("our own output fails validation: %s", report.Summary())
+	}
+}
+
 func TestEpubCheckRejectsABrokenArchive(t *testing.T) {
+	t.Parallel()
 	checker := newValidator(t)
 
 	// A ZIP with the right name and none of the required files.
@@ -86,7 +126,9 @@ func TestEpubCheckRejectsABrokenArchive(t *testing.T) {
 	w.Write([]byte("application/epub+zip"))
 	zw.Close()
 
+	release := acquireEpubCheck()
 	report, err := checker.Check(context.Background(), writeTemp(t, buf.Bytes()))
+	release()
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
