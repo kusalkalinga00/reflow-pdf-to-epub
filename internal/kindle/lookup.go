@@ -10,7 +10,6 @@ import (
 // Builder converts EPUB bytes to AZW3 bytes. It is safe for concurrent use.
 type Builder struct {
 	name string
-	args []string
 }
 
 // New locates kindling-cli.
@@ -20,11 +19,12 @@ type Builder struct {
 // directory, so `make kindling` + `./bin/reflow` works without an exported
 // variable.
 func New() (*Builder, error) {
-	if bin, ok := os.LookupEnv("KINDLING_BIN"); ok {
+	if bin := os.Getenv("KINDLING_BIN"); bin != "" {
 		// #nosec G703 -- the path is operator configuration from the
 		// environment, not request data; stat is only a presence check before
 		// passing it to the subprocess.
-		if _, err := os.Stat(bin); err != nil {
+		info, err := os.Stat(bin)
+		if err != nil || info.IsDir() {
 			return nil, fmt.Errorf("%w: %s", ErrUnavailable, bin)
 		}
 		return &Builder{name: bin}, nil
