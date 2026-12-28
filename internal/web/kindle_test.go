@@ -138,6 +138,9 @@ func TestKindleRunningJobIsNotReady(t *testing.T) {
 	})
 	srv := httptest.NewServer(web.New(stub, web.Options{Kindle: builder}).Handler())
 	t.Cleanup(srv.Close)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(stub.release) }) }
+	t.Cleanup(release)
 
 	started := postJob(t, srv, []byte("%PDF-1.4\n%%EOF\n"), "")
 	select {
@@ -158,7 +161,7 @@ func TestKindleRunningJobIsNotReady(t *testing.T) {
 		t.Errorf("code = %q, want not-ready", code)
 	}
 
-	close(stub.release)
+	release()
 	done := waitForJob(t, srv, started.ID, "done")
 	if !done.Kindle {
 		t.Error("done job with a builder does not report kindle:true")
@@ -310,10 +313,11 @@ func TestKindleBuildsOnceUnderConcurrencyAndCaches(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
+	var startedOnce, releaseOnce sync.Once
+	releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
 	builder := kindleFunc(func(ctx context.Context, epub []byte) ([]byte, error) {
 		calls.Add(1)
-		once.Do(func() { close(started) })
+		startedOnce.Do(func() { close(started) })
 		select {
 		case <-release:
 			if string(epub) != "epub bytes" {
@@ -325,6 +329,7 @@ func TestKindleBuildsOnceUnderConcurrencyAndCaches(t *testing.T) {
 		}
 	})
 	srv, id := doneKindleServer(t, builder)
+	t.Cleanup(releaseBuild)
 
 	const clients = 4
 	results := make(chan httpResult, clients)
@@ -350,7 +355,7 @@ func TestKindleBuildsOnceUnderConcurrencyAndCaches(t *testing.T) {
 	for i := 1; i < clients; i++ {
 		go func() { results <- fetchAZW3(srv, id) }()
 	}
-	close(release)
+	releaseBuild()
 
 	for i := 0; i < clients; i++ {
 		got := <-results
@@ -585,9 +590,11 @@ func TestKindleDeleteCancelsBuild(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
+	var startedOnce, releaseOnce sync.Once
+	startedDone := func() { startedOnce.Do(func() { close(started) }) }
+	releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
 	builder := kindleFunc(func(ctx context.Context, epub []byte) ([]byte, error) {
-		once.Do(func() { close(started) })
+		startedDone()
 		select {
 		case <-ctx.Done():
 			close(canceled)
@@ -597,6 +604,7 @@ func TestKindleDeleteCancelsBuild(t *testing.T) {
 		}
 	})
 	srv, id := doneKindleServer(t, builder)
+	t.Cleanup(releaseBuild)
 
 	waiting := make(chan httpResult, 1)
 	go func() { waiting <- fetchAZW3(srv, id) }()
@@ -636,7 +644,7 @@ func TestKindleDeleteCancelsBuild(t *testing.T) {
 		t.Errorf("waiting code after delete = %q, want not-found", code)
 	}
 
-	close(release)
+	releaseBuild()
 	if status := getStatus(srv, id); status.err != nil || status.status != http.StatusNotFound {
 		t.Errorf("status after delete = %v %d, want 404", status.err, status.status)
 	}
