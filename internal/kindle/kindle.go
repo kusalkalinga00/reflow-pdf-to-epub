@@ -82,7 +82,8 @@ func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
 
 	output, err := os.ReadFile(outputPath)
 	if err != nil {
-		return nil, fmt.Errorf("kindle: build wrote no output file: %w", err)
+		// Do not wrap the underlying error: it names the temporary path.
+		return nil, withTail(fmt.Errorf("kindle: build wrote no output file"), out.String(), dir)
 	}
 	if len(output) < 44 {
 		return nil, fmt.Errorf("%w: kindle output is truncated", ErrMismatch)
