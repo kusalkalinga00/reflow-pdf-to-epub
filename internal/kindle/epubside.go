@@ -193,31 +193,14 @@ func parseModified(root *etree.Element) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// modifiedPalm returns the EPUB's dcterms:modified as PalmDB seconds, or 0
+// palmStamp returns the EPUB's dcterms:modified as PalmDB seconds, or 0
 // when it is missing, invalid, or outside the uint32 Palm range.
-func modifiedPalm(epub []byte) uint32 {
-	files, err := readEPUBZip(epub)
-	if err != nil {
-		return 0
-	}
-	opfPath, err := containerRootfile(files)
-	if err != nil {
-		return 0
-	}
-	opfData, err := readEPUBFile(files, opfPath)
-	if err != nil {
-		return 0
-	}
-	doc := etree.NewDocument()
-	if err := doc.ReadFromBytes(opfData); err != nil || doc.Root() == nil {
-		return 0
-	}
-	t, ok := parseModified(doc.Root())
-	if !ok {
+func palmStamp(side *epubSide) uint32 {
+	if side == nil || !side.hasMod {
 		return 0
 	}
 	const palmEpochOffset = 2082844800 // seconds from 1904-01-01 to 1970-01-01
-	unix := t.UTC().Unix()
+	unix := side.modified.UTC().Unix()
 	if unix < -palmEpochOffset || unix > int64(math.MaxUint32)-palmEpochOffset {
 		return 0
 	}

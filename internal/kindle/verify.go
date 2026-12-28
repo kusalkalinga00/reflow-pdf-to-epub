@@ -7,14 +7,10 @@ import (
 // verify compares the decoded Kindle book with the EPUB it was built from.
 // Errors describe counts and positions only: labels and body text never leave
 // this function, so callers can log a mismatch without quoting the book.
-func verify(epub, azw3 []byte) error {
+func verify(side *epubSide, azw3 []byte) error {
 	book, err := decodeKF8(azw3)
 	if err != nil {
 		return fmt.Errorf("%w: kindle file cannot be decoded: %v", ErrMismatch, err)
-	}
-	side, err := parseEPUB(epub)
-	if err != nil {
-		return fmt.Errorf("%w: epub cannot be read: %v", ErrMismatch, err)
 	}
 
 	kindleText, kindleImages := scanText([]byte(book.html))

@@ -34,6 +34,14 @@ const buildCeiling = 2 * time.Minute
 // output, with TMPDIR pointing there, so kindling's own EPUB extraction stays
 // inside it and is removed on every exit path.
 func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
+	// Parse the EPUB once up front: a bad package fails before kindling runs,
+	// and the same parse supplies both the PalmDB timestamp and the verify
+	// comparison.
+	side, err := parseEPUB(epub)
+	if err != nil {
+		return nil, fmt.Errorf("%w: epub cannot be read: %v", ErrMismatch, err)
+	}
+
 	buildCtx, cancel := context.WithTimeout(ctx, buildCeiling)
 	defer cancel()
 
@@ -84,11 +92,11 @@ func (b *Builder) Build(ctx context.Context, epub []byte) ([]byte, error) {
 	// fields; they are the only bytes that vary between builds. Replace both
 	// from the EPUB's dcterms:modified so identical inputs produce identical
 	// files, using 0 when the timestamp is missing or out of Palm range.
-	stamp := modifiedPalm(epub)
+	stamp := palmStamp(side)
 	binary.BigEndian.PutUint32(output[36:40], stamp)
 	binary.BigEndian.PutUint32(output[40:44], stamp)
 
-	if err := verify(epub, output); err != nil {
+	if err := verify(side, output); err != nil {
 		return nil, err
 	}
 	return output, nil
