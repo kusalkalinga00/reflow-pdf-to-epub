@@ -8,11 +8,13 @@ than style: **never claim what you did not measure.**
 ```sh
 make deps     # pinned PDFium SDK and EPUBCheck into .pdfium/ and .epubcheck/
 make check    # gofmt, tidy, vet, tests with -race
+make site     # static browser site into dist/site
 make run -- serve
 ```
 
 `make deps` needs a C toolchain and `pkg-config`. Tesseract is optional; without
-it, scans stay empty and the report says so.
+it, scans stay empty and the report says so. Node 24 runs the browser tests after
+`make site`; the commands are in [README.md](README.md#the-browser-version).
 
 ## What a change needs
 
@@ -32,7 +34,9 @@ it, scans stay empty and the report says so.
   `chore: ...`, then a body explaining why, not what.
 - One change per pull request. A pull request body says what was wrong, what
   changed, and how it was verified — with the actual output.
-- Keep the tree green: `make check` before pushing.
+- Keep the tree green: `make check` before pushing, and for browser changes also
+  build the site and run its Node tests as [README.md](README.md#the-browser-version)
+  describes.
 
 ## Code
 
