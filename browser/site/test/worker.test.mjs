@@ -233,6 +233,26 @@ test("browser worker contract", { skip: skip ? `dist/site is missing ${missing.j
 		assert.ok(!messages.some((m) => m.type === "done"), "no partial book was sent");
 	});
 
+	await t.test("a trap in the deferred document close gives one internal error and no book", async () => {
+		const { messages, terminal } = await runConversion({
+			workerURL,
+			modules,
+			name: "single-column.pdf",
+			pdfBytes: singlePDF,
+			tamper: {
+				// The close runs in a deferred call after extraction's last
+				// health check; main must still see the poison before sending done.
+				FPDF_CloseDocument: { onCall: 1, trap: true },
+			},
+		});
+		assertReady(messages, "deferred close trap");
+		assertOneTerminal(messages, terminal, "error");
+		assert.equal(terminal.code, "internal");
+		assert.equal(terminal.message, STOPPED);
+		assert.ok(messages.some((m) => m.type === "progress"), "the close trap happened after conversion started");
+		assert.ok(!messages.some((m) => m.type === "done"), "no book was sent after the close trap");
+	});
+
 	await t.test("an early Go exit gives one internal error", async () => {
 		const { messages, terminal } = await runConversion({
 			workerURL,

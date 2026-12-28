@@ -18,6 +18,8 @@ import (
 	"github.com/klippa-app/go-pdfium/webassembly"
 )
 
+const stoppedMessage = "The converter stopped unexpectedly."
+
 func main() {
 	hooks := js.Global().Get("__reflow")
 	request := hooks.Get("request")
@@ -41,7 +43,7 @@ func main() {
 				progress.Invoke(p.Stage, p.Done, p.Total)
 			},
 		})
-	if err != nil {
+	if err != nil || webassembly.Poisoned() {
 		code, message := classify(err, password)
 		hooks.Get("error").Invoke(code, message)
 		return
@@ -51,7 +53,7 @@ func main() {
 	js.CopyBytesToJS(u8, result.EPUB)
 	quality, err := json.Marshal(result.Quality)
 	if err != nil {
-		hooks.Get("error").Invoke("internal", "The converter stopped unexpectedly.")
+		hooks.Get("error").Invoke("internal", stoppedMessage)
 		return
 	}
 	hooks.Get("done").Invoke(u8, result.Pages, len(result.Chapters), string(quality))
@@ -60,7 +62,7 @@ func main() {
 // classify maps a pipeline error to the page's message contract.
 func classify(err error, password string) (code, message string) {
 	if webassembly.Poisoned() {
-		return "internal", "The converter stopped unexpectedly."
+		return "internal", stoppedMessage
 	}
 	switch {
 	case errors.Is(err, ingest.ErrEncrypted):
@@ -69,7 +71,7 @@ func classify(err error, password string) (code, message string) {
 		}
 		return "password", "This PDF is password-protected. Enter its password to continue."
 	case errors.Is(err, webassembly.ErrTrapped), errors.Is(err, convert.ErrStopped):
-		return "internal", "The converter stopped unexpectedly."
+		return "internal", stoppedMessage
 	case errors.Is(err, ingest.ErrTooLarge):
 		return "too-large", convert.Explain(err)
 	case errors.Is(err, ingest.ErrTooManyPages):
@@ -81,6 +83,6 @@ func classify(err error, password string) (code, message string) {
 	case errors.Is(err, convert.ErrInvalidOutput):
 		return "invalid-output", convert.Explain(err)
 	default:
-		return "internal", convert.Explain(err)
+		return "internal", stoppedMessage
 	}
 }
