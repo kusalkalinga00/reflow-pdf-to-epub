@@ -691,9 +691,10 @@ function showFailed(code, message) {
     (spec && spec.hint) ||
     (copy.failedHints && copy.failedHints[code]) ||
     copy.fallbackHint;
-  failedFileLine.hidden = !!(spec && spec.hideFile);
-  failedActions.hidden = !!(spec && spec.hideActions);
-  failedChoose.hidden = !!(spec && spec.hideChoose);
+  const hideControls = !engine.supported;
+  failedFileLine.hidden = !!(hideControls && spec && spec.hideFile);
+  failedActions.hidden = !!(hideControls && spec && spec.hideActions);
+  failedChoose.hidden = !!(hideControls && spec && spec.hideChoose);
   failedFile.textContent = currentFile ? currentFile.name : "";
   failedSize.textContent = currentFile ? formatSize(currentFile.size) : "";
   failedTitle.textContent = heading;
