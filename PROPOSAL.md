@@ -479,7 +479,7 @@ runtime.
 | Object storage | S3/R2 via `aws-sdk-go-v2`; MinIO locally | Presigned uploads, lifecycle expiry |
 | Auth | `alexedwards/scs` sessions + `golang.org/x/oauth2` | Server-side sessions, revocable, no JWT invalidation problem |
 | Logging / metrics | stdlib `log/slog` + OpenTelemetry + Prometheus | Structured logs with job IDs only, never document text |
-| Validation | `epubcheck` (Java) + `@daisy/ace` (Node), subprocess | Reference implementations; do not rewrite a validator |
+| Validation | `epubcheck` (Java, subprocess) in the CLI and server; built-in Go structural checker (`internal/validate`, rules `RFL-001` and up) in the browser site; `@daisy/ace` not wired | The browser cannot run Java, so the lighter built-in checker refuses a broken book instead |
 | Tests | stdlib `testing`, native fuzzing for the normalization transforms, golden files | Fuzzing is built into the toolchain |
 | Deploy | Multi-stage Docker build → ~30 MB image; Compose on one VM | Fast cold start, low memory per worker, trivial rollback |
 
@@ -708,7 +708,8 @@ be shown, scope is cut, not the date — with the cut recorded in this document.
    differentiator closed? Affects architecture (clean public interface) and community.
 5. **Extra formats.** `.azw3` is answered: Kindle AZW3 output is built with
    kindling-cli and verified against the EPUB, from the CLI (`-o book.azw3`) and
-   the web app. `.kepub` and `.docx` stay open — in scope for v1.1 or later?
+   the server web app; the static browser site has EPUB output only. `.kepub` and
+   `.docx` stay open — in scope for v1.1 or later?
 6. **Hosting region and vendor.** Single EU region? Which object store — R2, S3, B2?
 7. **Branding.** "Reflow" is a placeholder; the repo name suggests a family of small
    tools, which may argue for a shared shell and a distinct sub-brand.
