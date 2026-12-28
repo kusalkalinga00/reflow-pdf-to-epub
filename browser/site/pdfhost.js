@@ -6,6 +6,7 @@ const VALTYPE_I32 = 0x7f;
 const VALTYPE_I64 = 0x7e;
 const VALTYPE_F32 = 0x7d;
 const VALTYPE_F64 = 0x7c;
+const MAX_BITMAP_BYTES = 0x7fffffff;
 const decoder = new TextDecoder("utf-8");
 
 function errnoWasI(name) {
@@ -333,7 +334,12 @@ export class PdfHost {
 			if (zeroCheck !== 0) {
 				let failed;
 				if (zeroCheck === 4) {
-					failed = true;
+					// Both bitmap calls take width and height first and use at most
+					// four bytes a pixel. One block cannot pass 2 GiB, so a bigger
+					// bitmap is a page region too large to draw, an ordinary error
+					// the pipeline skips. Below that, null means out of memory.
+					const bytes = args[0] * args[1] * 4;
+					failed = args[0] > 0 && args[1] > 0 && bytes <= MAX_BITMAP_BYTES;
 				} else if (zeroCheck === 1) {
 					failed = args[0] !== 0;
 				} else if (zeroCheck === 2) {

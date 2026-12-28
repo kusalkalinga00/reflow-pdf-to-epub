@@ -52,3 +52,27 @@ test("pdfhost lookup bounds failure is a trap, not a missing export", () => {
 	assert.equal(host.poisoned, true);
 	assert.equal(host.importLookup(0, 1), -1);
 });
+
+test("a null bitmap is a trap only when its size could have been allocated", () => {
+	const I32 = 0x7f;
+	const create = (width, height) => {
+		const host = createPdfHost({}, memoryModule);
+		const go = new WebAssembly.Memory({ initial: 1 });
+		host.attachGo({ mem: go });
+		host.functions.push({
+			name: "FPDFBitmap_Create",
+			fn: () => 0,
+			params: [I32, I32, I32],
+			results: [I32],
+			zeroCheck: 4,
+		});
+		const stack = new DataView(go.buffer);
+		stack.setInt32(0, width, true);
+		stack.setInt32(8, height, true);
+		return { status: host.importCall(0, 0), poisoned: host.poisoned, result: stack.getUint32(0, true) };
+	};
+	assert.deepEqual(create(1200, 900), { status: 1, poisoned: true, result: 1200 });
+	// A 200 inch square page at 144 DPI: too large to draw, not out of memory.
+	assert.deepEqual(create(28800, 28800), { status: 0, poisoned: false, result: 0 });
+	assert.deepEqual(create(0, 900), { status: 0, poisoned: false, result: 0 });
+});
