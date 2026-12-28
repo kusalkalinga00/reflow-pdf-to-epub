@@ -79,7 +79,7 @@ func TestKindleAdapterLogsFailuresAndPassesThemThrough(t *testing.T) {
 			if len(logged) != 1 {
 				t.Fatalf("logged %d lines, want 1: %v", len(logged), logged)
 			}
-			if !strings.Contains(logged[0], boom.Error()) || !strings.HasSuffix(logged[0], "\n") {
+			if !strings.Contains(logged[0], tc.builder.err.Error()) || !strings.HasSuffix(logged[0], "\n") {
 				t.Errorf("log line = %q, want the error and a newline", logged[0])
 			}
 		})
