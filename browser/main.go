@@ -59,6 +59,9 @@ func main() {
 
 // classify maps a pipeline error to the page's message contract.
 func classify(err error, password string) (code, message string) {
+	if webassembly.Poisoned() {
+		return "internal", "The converter stopped unexpectedly."
+	}
 	switch {
 	case errors.Is(err, ingest.ErrEncrypted):
 		if password != "" {

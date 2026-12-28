@@ -153,6 +153,11 @@ func (i *pdfiumInstance) Close() (err error) {
 		i.pool.lock.Unlock()
 	}()
 
+	if Poisoned() {
+		// The host fails every later call after a trap, so there is nothing
+		// safe left to release inside PDFium.
+		return nil
+	}
 	return i.worker.Instance.Close()
 }
 
