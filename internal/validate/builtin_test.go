@@ -542,6 +542,30 @@ func mutations() []mutation {
 			},
 		},
 		{
+			name:      "nav-toc-missing",
+			id:        ruleNav,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editEntry(t, good, "OEBPS/nav.xhtml", replace(t, `epub:type="toc"`, `epub:type="landmarks"`))
+			},
+		},
+		{
+			name:      "nav-toc-duplicated",
+			id:        ruleNav,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editEntry(t, good, "OEBPS/nav.xhtml", replace(t, `epub:type="page-list"`, `epub:type="toc"`))
+			},
+		},
+		{
+			name:      "ncx-not-named-by-spine-toc",
+			id:        ruleNCX,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `<spine toc="ncx">`, `<spine>`))
+			},
+		},
+		{
 			name:      "duplicate-document-id",
 			id:        ruleDuplicateID,
 			epubcheck: true,

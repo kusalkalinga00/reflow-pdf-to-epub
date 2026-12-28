@@ -57,6 +57,11 @@ const (
 	mediaTypeNCX   = "application/x-dtbncx+xml"
 	mediaTypeCSS   = "text/css"
 
+	containerNS = "urn:oasis:names:tc:opendocument:xmlns:container"
+	opfNS       = "http://www.idpf.org/2007/opf"
+	dcNS        = "http://purl.org/dc/elements/1.1/"
+	epubOpsNS   = "http://www.idpf.org/2007/ops"
+
 	// Untrusted input bounds. XML documents are parsed in memory, so each one
 	// has its own cap; image and other non-XML members are streamed through a
 	// small buffer and only count against the archive total.
@@ -159,6 +164,10 @@ type bookChecker struct {
 	limitHit  bool
 
 	opfPath string
+
+	navPath     string
+	navParsed   bool
+	navTocCount int
 
 	items       []*manifestItem
 	itemsByID   map[string]*manifestItem
@@ -267,6 +276,10 @@ func (s *bookChecker) run() (Report, error) {
 		return s.report, s.cancelErr
 	}
 	s.checkDocuments()
+	if s.stop() {
+		return s.report, s.cancelErr
+	}
+	s.checkNavDocument()
 	if s.stop() {
 		return s.report, s.cancelErr
 	}
@@ -409,6 +422,7 @@ func (s *bookChecker) checkPackage(root *etree.Element) {
 func (s *bookChecker) checkManifest(manifest *etree.Element) {
 	navCount := 0
 	navMediaType := ""
+	navPath := ""
 	for _, el := range directChildren(manifest, "item") {
 		if s.stop() {
 			return
@@ -458,13 +472,19 @@ func (s *bookChecker) checkManifest(manifest *etree.Element) {
 		if hasToken(item.props, "nav") {
 			navCount++
 			navMediaType = item.mediaType
+			if navCount == 1 {
+				navPath = item.resolved
+			}
 		}
 	}
 
 	if navCount != 1 {
 		s.errorf(idNav, s.opfPath, "manifest has %d nav items, want exactly 1", navCount)
-	} else if navMediaType != "" && navMediaType != mediaTypeXHTML {
-		s.errorf(idNav, s.opfPath, "navigation item has media-type %q, want %q", navMediaType, mediaTypeXHTML)
+	} else {
+		s.navPath = navPath
+		if navMediaType != "" && navMediaType != mediaTypeXHTML {
+			s.errorf(idNav, s.opfPath, "navigation item has media-type %q, want %q", navMediaType, mediaTypeXHTML)
+		}
 	}
 }
 
@@ -484,7 +504,8 @@ func (s *bookChecker) checkSpine(spine *etree.Element) {
 		}
 	}
 
-	if toc := attrByLocal(spine, "toc"); toc != "" {
+	toc := attrByLocal(spine, "toc")
+	if toc != "" {
 		item := s.itemsByID[toc]
 		switch {
 		case item == nil:
@@ -493,6 +514,18 @@ func (s *bookChecker) checkSpine(spine *etree.Element) {
 			s.errorf(idNCX, item.resolved, "spine toc item %q has media-type %q, want %q", toc, item.mediaType, mediaTypeNCX)
 		case item.resolved != "" && s.byName[item.resolved] == nil:
 			s.errorf(idNCX, item.resolved, "spine toc item %q points at missing NCX file %q", toc, item.resolved)
+		}
+	}
+
+	for _, item := range s.items {
+		if item.mediaType != mediaTypeNCX {
+			continue
+		}
+		switch {
+		case toc == "":
+			s.errorf(idNCX, item.resolved, "manifest NCX item %q requires spine toc to name it", item.id)
+		case toc != item.id:
+			s.errorf(idNCX, item.resolved, "manifest NCX item %q is not named by spine toc %q", item.id, toc)
 		}
 	}
 }
@@ -641,6 +674,10 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 	if s.docs[name] != nil {
 		return
 	}
+	isNav := s.navPath != "" && name == s.navPath
+	if isNav {
+		s.navParsed = true
+	}
 	anchors := make(map[string]bool)
 	ids := make(map[string]bool)
 	duplicates := make(map[string]bool)
@@ -676,6 +713,9 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 				anchors[anchor] = true
 			}
 		}
+		if isNav && localName(el.Tag) == "nav" && hasToken(attrByNamespace(el, epubOpsNS, "type"), "toc") {
+			s.navTocCount++
+		}
 		if localName(el.Tag) == "img" && !hasAttr(el, "alt") {
 			s.errorf(idImageAlt, name, "image is missing alt text")
 		}
@@ -690,6 +730,15 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 
 	s.docs[name] = &parsedDoc{anchors: anchors, refs: refs}
 	s.docOrder = append(s.docOrder, name)
+}
+
+func (s *bookChecker) checkNavDocument() {
+	if s.navPath == "" || s.stop() {
+		return
+	}
+	if !s.navParsed || s.navTocCount != 1 {
+		s.errorf(idNav, s.navPath, "navigation document has %d nav elements with epub:type toc, want exactly 1", s.navTocCount)
+	}
 }
 
 // checkStreamedMembers verifies the CRC of non-XML members by streaming them
@@ -1051,6 +1100,15 @@ func directChild(parent *etree.Element, name string) *etree.Element {
 func attrByLocal(el *etree.Element, name string) string {
 	for _, attr := range el.Attr {
 		if localName(attr.Key) == name {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func attrByNamespace(el *etree.Element, namespace, name string) string {
+	for _, attr := range el.Attr {
+		if localName(attr.Key) == name && attr.NamespaceURI() == namespace {
 			return attr.Value
 		}
 	}
