@@ -21,6 +21,46 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+function loadBrowserCopy() {
+  class ProbeWorker {
+    constructor(url, options) {
+      const type = options && options.type;
+      this.url = String(url);
+      this.type = type;
+    }
+    postMessage() {}
+    terminate() {}
+  }
+  const sandbox = {
+    console,
+    document: { baseURI: "https://example.test/site/" },
+    URL,
+    Blob,
+    FormData,
+    File,
+    Uint8Array,
+    ArrayBuffer,
+    Promise,
+    Map,
+    Set,
+    Error,
+    setTimeout,
+    clearTimeout,
+    Worker: ProbeWorker,
+    WebAssembly: { compile: async () => ({}) },
+    fetch: async () => ({
+      ok: true,
+      async arrayBuffer() {
+        return new Uint8Array([0]).buffer;
+      },
+    }),
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(BROWSER_ENGINE_SOURCE, sandbox, { filename: "engine.js" });
+  return sandbox.ReflowEngine.copy;
+}
+
 function makeElement(id, tag = "div") {
   const listeners = new Map();
   const attrs = new Map();
@@ -418,4 +458,38 @@ test("app shows the file line and Choose another PDF for an unsupported failure 
   assert.equal(dom.ids["failed-choose"].hidden, false);
   assert.equal(dom.ids.retry.hidden, true);
   assert.equal(env.sandbox.ReflowEngine.supported, true);
+});
+
+
+test("app treats an unknown failure code exactly like internal, including retry", async () => {
+  const copy = loadBrowserCopy();
+  let started = null;
+  const fakeEngine = {
+    supported: true,
+    copy,
+    start(file, password, onStatus) {
+      const handle = { cancel() {} };
+      started = { file, password, onStatus, handle };
+      return handle;
+    },
+  };
+  const dom = createDom();
+  createSandbox(dom, { fakeEngine });
+  dom.chooseFile(bookFile());
+  await flush();
+  assert.ok(started);
+
+  started.onStatus({ state: "error", code: "some-new-code", error: "raw exception text" });
+  await flush();
+
+  assert.equal(dom.ids["view-failed"].hidden, false);
+  assert.equal(dom.ids["failed-title"].textContent, "The conversion stopped");
+  assert.equal(
+    dom.ids["failed-hint"].textContent,
+    "This device may have run out of memory. Close other tabs and try again, split the PDF, or use a computer."
+  );
+  assert.equal(dom.ids["failed-hint"].textContent.includes("raw"), false);
+  assert.equal(dom.ids.retry.hidden, false);
+  assert.equal(dom.failedFileLine.hidden, false);
+  assert.equal(dom.ids["failed-choose"].hidden, false);
 });

@@ -56,6 +56,11 @@
         retry: false,
       },
     },
+    unknownFailure: {
+      heading: "The conversion stopped",
+      hint: "This device may have run out of memory. Close other tabs and try again, split the PDF, or use a computer.",
+      retry: true,
+    },
     failedHints: {
       "too-many-pages": "Split the PDF into parts and convert them one at a time.",
       invalid: "Choose a file that ends in .pdf and opens in a PDF reader.",

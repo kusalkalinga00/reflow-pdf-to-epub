@@ -173,6 +173,11 @@ test("the browser copy carries the browser wording and failure map", () => {
     hint: "No EPUB was saved. Try another PDF.",
     retry: false,
   });
+  assert.deepEqual({ ...copy.unknownFailure }, {
+    heading: "The conversion stopped",
+    hint: "This device may have run out of memory. Close other tabs and try again, split the PDF, or use a computer.",
+    retry: true,
+  });
   assert.equal(copy.failedHints.invalid, "Choose a file that ends in .pdf and opens in a PDF reader.");
   assert.equal(copy.failedHints["too-many-pages"], "Split the PDF into parts and convert them one at a time.");
   assert.equal(copy.kindleNotes, undefined);

@@ -679,7 +679,11 @@ function showPassword(message, code) {
 }
 
 function failureSpec(code) {
-  return copy.failed && copy.failed[code];
+  if (copy.failed && copy.failed[code]) return copy.failed[code];
+  if (copy.unknownFailure && copy.knownCodes && !copy.knownCodes.includes(code)) {
+    return copy.unknownFailure;
+  }
+  return undefined;
 }
 
 function showFailed(code, message) {
