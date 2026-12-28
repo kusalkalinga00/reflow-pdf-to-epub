@@ -333,6 +333,8 @@ func cutFlow0(fdst, text []byte) ([]byte, error) {
 
 // --- INDX / TAGX / CNCX ---
 
+const maxTAGXDefs = 32
+
 type tagDef struct {
 	number         int
 	valuesPerEntry int
@@ -419,6 +421,9 @@ func parseTAGX(rec []byte, at int) ([]tagDef, error) {
 		if vpe == 0 || mask == 0 {
 			return nil, fmt.Errorf("TAGX tag definition is invalid")
 		}
+		if len(defs) >= maxTAGXDefs {
+			return nil, fmt.Errorf("TAGX has more than %d tag definitions", maxTAGXDefs)
+		}
 		shift := uint(0)
 		for mask&(1<<shift) == 0 {
 			shift++
@@ -452,13 +457,19 @@ func parseINDXDataRecord(dr []byte, defs []tagDef) ([]indexEntry, error) {
 	if count < 0 || count > (len(dr)-idxt-4)/2 {
 		return nil, fmt.Errorf("IDXT entry count exceeds the record")
 	}
-	entries := make([]indexEntry, 0, count)
+	offsets := make([]int, count)
+	prev := headerLen - 1
 	for i := 0; i < count; i++ {
 		at := idxt + 4 + i*2
 		off := int(binary.BigEndian.Uint16(dr[at : at+2]))
-		if off < headerLen || off >= idxt {
-			return nil, fmt.Errorf("IDXT offset %d is out of bounds", i)
+		if off < headerLen || off >= idxt || off <= prev {
+			return nil, fmt.Errorf("IDXT offset %d is out of bounds or not increasing", i)
 		}
+		offsets[i] = off
+		prev = off
+	}
+	entries := make([]indexEntry, 0, count)
+	for i, off := range offsets {
 		entry, err := parseINDXEntry(dr[off:idxt], defs)
 		if err != nil {
 			return nil, fmt.Errorf("entry %d: %w", i, err)
@@ -479,7 +490,7 @@ func parseINDXEntry(data []byte, defs []tagDef) (indexEntry, error) {
 	}
 	entry := indexEntry{
 		label: data[1:pos],
-		tags:  make(map[int][]uint32, len(defs)),
+		tags:  make(map[int][]uint32),
 	}
 	control := data[pos]
 	pos++
@@ -489,7 +500,7 @@ func parseINDXEntry(data []byte, defs []tagDef) (indexEntry, error) {
 			continue
 		}
 		values := int(groups) * def.valuesPerEntry
-		vals := make([]uint32, 0, values)
+		var vals []uint32
 		for k := 0; k < values; k++ {
 			v, n, err := readVWIInv(data[pos:])
 			if err != nil {

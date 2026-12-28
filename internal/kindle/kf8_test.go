@@ -90,3 +90,71 @@ func TestDecodeKF8RejectsMalformedFiles(t *testing.T) {
 		})
 	}
 }
+
+func buildTAGXRecord(defs int) []byte {
+	bodyLen := 12 + (defs+1)*4
+	rec := make([]byte, bodyLen)
+	copy(rec[0:4], "TAGX")
+	binary.BigEndian.PutUint32(rec[4:8], uint32(bodyLen))
+	binary.BigEndian.PutUint32(rec[8:12], 1)
+	pos := 12
+	for i := 0; i < defs; i++ {
+		rec[pos] = byte(i + 1)
+		rec[pos+1] = 1
+		rec[pos+2] = 1
+		rec[pos+3] = 0
+		pos += 4
+	}
+	rec[pos+3] = 1
+	return rec
+}
+
+func TestParseTAGXCapsDefinitionsAt32(t *testing.T) {
+	if defs, err := parseTAGX(buildTAGXRecord(32), 0); err != nil || len(defs) != 32 {
+		t.Fatalf("32 TAGX definitions: len=%d err=%v, want 32 and nil", len(defs), err)
+	}
+	if _, err := parseTAGX(buildTAGXRecord(33), 0); err == nil {
+		t.Fatal("33 TAGX definitions were accepted")
+	}
+}
+
+func TestParseINDXDataRecordRequiresStrictlyIncreasingOffsets(t *testing.T) {
+	makeRecord := func(offsets []uint16) []byte {
+		const idxt = 220
+		rec := make([]byte, idxt+4+2*len(offsets))
+		copy(rec[0:4], "INDX")
+		binary.BigEndian.PutUint32(rec[4:8], 192)
+		binary.BigEndian.PutUint32(rec[20:24], idxt)
+		binary.BigEndian.PutUint32(rec[24:28], uint32(len(offsets)))
+		copy(rec[idxt:idxt+4], "IDXT")
+		for i, off := range offsets {
+			binary.BigEndian.PutUint16(rec[idxt+4+i*2:idxt+6+i*2], off)
+		}
+		return rec
+	}
+
+	valid := makeRecord([]uint16{192, 195})
+	copy(valid[192:195], []byte{1, 'A', 0})
+	copy(valid[195:198], []byte{1, 'B', 0})
+	entries, err := parseINDXDataRecord(valid, nil)
+	if err != nil {
+		t.Fatalf("valid data record: %v", err)
+	}
+	if len(entries) != 2 || string(entries[0].label) != "A" || string(entries[1].label) != "B" {
+		t.Fatalf("entries = %+v, want labels A and B", entries)
+	}
+
+	for _, offsets := range [][]uint16{{192, 192}, {195, 192}} {
+		if _, err := parseINDXDataRecord(makeRecord(offsets), nil); err == nil {
+			t.Errorf("offsets %v accepted, want non-increasing error", offsets)
+		}
+	}
+}
+
+func TestParseINDXEntryBoundsTruncatedValueStream(t *testing.T) {
+	defs := []tagDef{{number: 1, valuesPerEntry: 255, mask: 0x01, shift: 0}}
+	data := []byte{1, 'A', 0xFF}
+	if _, err := parseINDXEntry(data, defs); err == nil {
+		t.Fatal("truncated tag value stream was accepted")
+	}
+}
