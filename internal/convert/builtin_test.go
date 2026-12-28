@@ -3,8 +3,10 @@ package convert_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/jpeg"
+	"strings"
 	"testing"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
@@ -71,5 +73,42 @@ func TestBuiltinValidatorAcceptsFacsimileBook(t *testing.T) {
 	}
 	if !result.Validation.OK() {
 		t.Fatalf("built-in validator rejected facsimile output: %s", result.Validation.Summary())
+	}
+}
+
+type rejectingChecker struct{}
+
+func (rejectingChecker) CheckBook(context.Context, []byte) (validate.Report, error) {
+	return validate.Report{
+		Errors: 1,
+		Messages: []validate.Message{{
+			Severity: "ERROR",
+			ID:       "RFL-001",
+			Message:  "the book is broken",
+		}},
+	}, nil
+}
+
+func TestBuiltinValidationFailureMessageDoesNotSayEpubcheck(t *testing.T) {
+	pdf := simplePDF()
+	converter, err := convert.New(convert.Options{Validator: rejectingChecker{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer converter.Close()
+
+	_, err = converter.Run(context.Background(), bytes.NewReader(pdf), int64(len(pdf)),
+		convert.DocOptions{Name: "book.pdf"})
+	if !errors.Is(err, convert.ErrInvalidOutput) {
+		t.Fatalf("err = %v, want ErrInvalidOutput", err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "epubcheck") {
+		t.Errorf("error names epubcheck: %v", err)
+	}
+	if !strings.Contains(err.Error(), "builtin") {
+		t.Errorf("error does not name the built-in checker: %v", err)
+	}
+	if explain := convert.Explain(err); strings.Contains(strings.ToLower(explain), "epubcheck") {
+		t.Errorf("explained error names epubcheck: %s", explain)
 	}
 }

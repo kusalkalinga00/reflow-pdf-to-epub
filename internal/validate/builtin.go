@@ -14,7 +14,7 @@ import (
 	"github.com/beevik/etree"
 )
 
-// Rule identifiers for Invalid findings. They are this package's own, not
+// Rule identifiers for built-in findings. They are this package's own, not
 // EPUBCheck's, so a caller can tell which checker produced a report.
 const (
 	idArchive           = "RFL-001" // archive is readable

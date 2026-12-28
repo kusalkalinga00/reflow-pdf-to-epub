@@ -73,6 +73,23 @@ func TestEpubCheckAcceptsOurOutput(t *testing.T) {
 	}
 }
 
+func TestEpubCheckCheckBookAcceptsOurOutput(t *testing.T) {
+	checker := newValidator(t)
+
+	data, err := epub.WriteBytes(sampleBook())
+	if err != nil {
+		t.Fatalf("WriteBytes: %v", err)
+	}
+
+	report, err := checker.CheckBook(context.Background(), data)
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("our own output fails validation: %s", report.Summary())
+	}
+}
+
 func TestEpubCheckRejectsABrokenArchive(t *testing.T) {
 	checker := newValidator(t)
 
