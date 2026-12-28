@@ -356,6 +356,61 @@ func mutations() []mutation {
 			},
 		},
 		{
+			name:      "container-root-name",
+			id:        ruleContainer,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editEntry(t, good, "META-INF/container.xml", func(s string) string {
+					s = replace(t, `<container `, `<wrapper `)(s)
+					return strings.Replace(s, `</container>`, `</wrapper>`, 1)
+				})
+			},
+		},
+		{
+			name:      "container-root-namespace",
+			id:        ruleContainer,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editEntry(t, good, "META-INF/container.xml", replace(t,
+					`urn:oasis:names:tc:opendocument:xmlns:container`, `urn:example:wrong-container`))
+			},
+		},
+		{
+			name:      "package-root-namespace",
+			id:        rulePackage,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `xmlns="http://www.idpf.org/2007/opf"`, `xmlns="http://example.com/wrong-opf"`))
+			},
+		},
+		{
+			name:      "dc-identifier-namespace",
+			id:        ruleIdentifier,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `<dc:identifier id="pub-id">`,
+					`<dc:identifier id="pub-id" xmlns:dc="urn:not-dc">`))
+			},
+		},
+		{
+			name:      "dc-title-namespace",
+			id:        ruleTitle,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `<dc:title>The Long Road</dc:title>`,
+					`<dc:title xmlns:dc="urn:not-dc">The Long Road</dc:title>`))
+			},
+		},
+		{
+			name:      "dc-language-namespace",
+			id:        ruleLanguage,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `<dc:language>en</dc:language>`,
+					`<dc:language xmlns:dc="urn:not-dc">en</dc:language>`))
+			},
+		},
+		{
 			name:      "manifest-item-missing-media-type",
 			id:        ruleManifestItem,
 			epubcheck: true,

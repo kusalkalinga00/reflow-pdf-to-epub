@@ -359,10 +359,18 @@ func (s *bookChecker) checkContainer() (string, bool) {
 		s.errorf(idWellFormed, container, "container document is not well-formed XML: %v", err)
 		return "", false
 	}
+	if localName(root.Tag) != "container" || root.NamespaceURI() != containerNS {
+		s.errorf(idContainer, container, "container document root is <%s> in namespace %q, want container in namespace %q", root.Tag, root.NamespaceURI(), containerNS)
+		return "", false
+	}
 
 	rootfile := findFirst(root, "rootfile")
 	if rootfile == nil {
 		s.errorf(idContainer, container, "container document names no rootfile")
+		return "", false
+	}
+	if rootfile.NamespaceURI() != containerNS {
+		s.errorf(idContainer, container, "rootfile is in namespace %q, want %q", rootfile.NamespaceURI(), containerNS)
 		return "", false
 	}
 	full := strings.TrimSpace(attrByLocal(rootfile, "full-path"))
@@ -390,8 +398,8 @@ func (s *bookChecker) checkPackage(root *etree.Element) {
 	if s.stop() {
 		return
 	}
-	if localName(root.Tag) != "package" {
-		s.errorf(idPackage, s.opfPath, "package document root is %q, want package", root.Tag)
+	if localName(root.Tag) != "package" || root.NamespaceURI() != opfNS {
+		s.errorf(idPackage, s.opfPath, "package document root is <%s> in namespace %q, want package in namespace %q", root.Tag, root.NamespaceURI(), opfNS)
 		return
 	}
 
@@ -543,7 +551,7 @@ func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
 			if s.stop() {
 				return
 			}
-			if attrByLocal(el, "id") != uniqueID {
+			if el.NamespaceURI() != dcNS || attrByLocal(el, "id") != uniqueID {
 				continue
 			}
 			found = true
@@ -559,11 +567,11 @@ func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
 		}
 	}
 
-	if !hasNonEmptyChild(metadata, "title") {
-		s.errorf(idTitle, s.opfPath, "metadata has no title")
+	if !hasNonEmptyNSChild(metadata, "title", dcNS) {
+		s.errorf(idTitle, s.opfPath, "metadata has no title in the dc namespace")
 	}
-	if !hasNonEmptyChild(metadata, "language") {
-		s.errorf(idLanguage, s.opfPath, "metadata has no language")
+	if !hasNonEmptyNSChild(metadata, "language", dcNS) {
+		s.errorf(idLanguage, s.opfPath, "metadata has no language in the dc namespace")
 	}
 
 	modifiedCount := 0
@@ -1030,9 +1038,9 @@ func hasAttr(el *etree.Element, name string) bool {
 	return false
 }
 
-func hasNonEmptyChild(parent *etree.Element, name string) bool {
+func hasNonEmptyNSChild(parent *etree.Element, name, namespace string) bool {
 	for _, child := range directChildren(parent, name) {
-		if strings.TrimSpace(collectText(child)) != "" {
+		if child.NamespaceURI() == namespace && strings.TrimSpace(collectText(child)) != "" {
 			return true
 		}
 	}
