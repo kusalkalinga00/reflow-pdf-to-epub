@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/kindle"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/testpdf"
 )
 
@@ -262,5 +263,95 @@ func TestConvertRecoversRuledTables(t *testing.T) {
 	// The words were absorbed into the grid, not duplicated as paragraphs.
 	if strings.Contains(chapter, "<p>Meeting</p>") {
 		t.Errorf("table text also emitted as a paragraph:\n%s", chapter)
+	}
+}
+
+func requireKindlingCLI(t *testing.T) {
+	t.Helper()
+	_, err := kindle.New()
+	if err == nil {
+		return
+	}
+	if os.Getenv("REFLOW_REQUIRE_KINDLING") == "1" {
+		t.Fatalf("kindling is required but unavailable: %v", err)
+	}
+	t.Skipf("kindling is not available: %v", err)
+}
+
+func TestConvertAZW3NeedsKindlingBeforeConverting(t *testing.T) {
+	t.Setenv("KINDLING_BIN", filepath.Join(t.TempDir(), "missing-kindling-cli"))
+
+	for _, name := range []string{"book.azw3", "BOOK.AZW3"} {
+		t.Run(name, func(t *testing.T) {
+			in := writePDF(t, 1)
+			dir := t.TempDir()
+			out := filepath.Join(dir, name)
+
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"convert", "-o", out, in}, &stdout, &stderr); code != exitFailure {
+				t.Fatalf("exit code = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("output file exists after failure: %v", err)
+			}
+			msg := stderr.String()
+			for _, want := range []string{"make kindling", "kindling-cli", "KINDLING_BIN"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("stderr = %q, want it to mention %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, " bytes") || strings.Contains(msg, "pages,") {
+				t.Errorf("stderr = %q, want the failure before conversion", msg)
+			}
+		})
+	}
+}
+
+func TestConvertFailingKindlingLeavesNoOutput(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "kindling-cli")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'kindling failed' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINDLING_BIN", fake)
+
+	in := writePDF(t, 1)
+	out := filepath.Join(dir, "book.azw3")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"convert", "-q", "-o", out, in}, &stdout, &stderr); code != exitFailure {
+		t.Fatalf("exit code = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("output file exists after failure: %v", err)
+	}
+	epub := filepath.Join(dir, "book.epub")
+	if !strings.Contains(stderr.String(), "-o "+epub+" still works") {
+		t.Errorf("stderr = %q, want it to offer -o %s", stderr.String(), epub)
+	}
+}
+
+func TestConvertBuildsAZW3EndToEnd(t *testing.T) {
+	requireKindlingCLI(t)
+
+	in := writePDF(t, 1)
+	out := filepath.Join(t.TempDir(), "book.azw3")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"convert", "-q", "-o", out, in}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if len(data) < 68 || string(data[60:68]) != "BOOKMOBI" {
+		t.Fatalf("output is not a PalmDB book with BOOKMOBI at byte 60 (len %d)", len(data))
+	}
+	if bytes.HasPrefix(data, []byte("PK")) {
+		t.Error("AZW3 output is a ZIP/EPUB, not a Kindle book")
+	}
+	if !strings.Contains(stdout.String(), "wrote "+out) {
+		t.Errorf("stdout = %q, want the wrote line to name %s", stdout.String(), out)
 	}
 }
