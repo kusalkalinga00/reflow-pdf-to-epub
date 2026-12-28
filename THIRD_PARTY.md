@@ -21,6 +21,17 @@ travels where, and under which licence.
 | [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) | Apache-2.0 | Reads pages with no text layer. The image installs `tesseract-ocr` and `tesseract-ocr-eng` from Debian, whose licence files are in `/usr/share/doc/tesseract-ocr/`. |
 | [EPUBCheck](https://github.com/w3c/epubcheck) | BSD-3-Clause | Validates every book before it is written. The image carries the jar and its licence in `/opt/epubcheck/`. |
 | Java runtime | GPL-2.0 with the Classpath Exception | `default-jre-headless` from Debian, needed only to run EPUBCheck. |
+| [kindling-cli](https://crates.io/crates/kindling-mobi/0.46.4) | MIT | Turns a finished EPUB into AZW3. Version 0.46.4, built from source in the image; the crate index and licence files are in `/usr/share/doc/reflow/kindling/`. |
+
+Reflow runs kindling-cli as a separate process and links none of its code.
+Its source comments say parts of its KF8 writer follow Calibre's (GPL-3.0).
+It links these MPL-2.0 crates, whose source is on crates.io: lightningcss
+1.0.0-alpha.71, lightningcss-derive 1.0.0-alpha.43, parcel_selectors 0.28.2,
+selectors 0.36.1, cssparser 0.33.0 and 0.36.0, cssparser-macros 0.6.1,
+cssparser-color 0.1.0, and dtoa-short 0.3.5. The image's
+`/usr/share/doc/reflow/kindling/CRATES.tsv` indexes each crate, and the
+Apache-2.0 and MPL-2.0 texts are copied beside it from Debian's shared
+licences.
 
 ## Development and build tools
 
