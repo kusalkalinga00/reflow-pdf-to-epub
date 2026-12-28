@@ -387,11 +387,10 @@ them quietly.
 
 ## Install and run
 
-Reflow is one binary plus three things it shells out to: PDFium for rendering,
-Tesseract for scans and a JRE for EPUBCheck. AZW3 output additionally uses
-kindling-cli, which is optional and not needed for EPUB conversion. The
-container image carries all of them, which is the shortest path from a clone to
-a working book.
+Reflow is one binary that needs PDFium for rendering and runs two other tools:
+Tesseract for scans and EPUBCheck on a JRE. AZW3 output also runs kindling-cli,
+which is optional. The container image carries all of them, which is the
+shortest path from a clone to a working book.
 
 ### Docker (recommended)
 
@@ -617,7 +616,7 @@ every job.
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 28,600 lines of Go and 36,900 lines of tests in 24 packages; 904 test functions, run with
+About 30,800 lines of Go and 40,000 lines of tests in 25 packages; 966 test functions, run with
 `-race` in CI.
 
 ---
@@ -629,7 +628,7 @@ About 28,600 lines of Go and 36,900 lines of tests in 24 packages; 904 test func
 | `PKG_CONFIG_PATH` | build | Where PDFium's `.pc` file lives; `make` sets it |
 | `EPUBCHECK_JAR` | run | The EPUBCheck jar; without it validation is disabled and logged |
 | `EPUBCHECK_DIR` / `EPUBCHECK_VERSION` | build | Where `make deps` installs EPUBCheck, and which version |
-| `KINDLING_BIN` | run | The `kindling-cli` binary for AZW3 output; without it Kindle downloads are off and `-o book.azw3` fails |
+| `KINDLING_BIN` | run | The `kindling-cli` to use for AZW3 output. Unset, `PATH` and then `.kindling/` are searched; with none, Kindle output is off |
 | `KINDLING_DIR` / `KINDLING_VERSION` | build | Where `make kindling` installs kindling-cli, and which pinned version (`0.46.4`) |
 | `PDFIUM_DIR` / `PDFIUM_TAG` / `PDFIUM_VERSION` | build | Pinned PDFium (`chromium/8152`, `159.0.8152.0`) |
 | `REFLOW_USER` / `REFLOW_PASSWORD` | `serve` | HTTP Basic login for the web app and API; off until a password is set |
@@ -773,5 +772,4 @@ full set under `/usr/share/doc/reflow/`.
 AZW3 output runs kindling-cli, a separate MIT-licensed program installed
 beside Reflow rather than linked into the binary; its own licence and dependency
 notices are under `/usr/share/doc/reflow/kindling/` in the image, and release
-archives do not include it. The Kindle decoder was written from public format
-descriptions and does not use GPL code from KindleUnpack or Calibre.
+archives do not include it.
