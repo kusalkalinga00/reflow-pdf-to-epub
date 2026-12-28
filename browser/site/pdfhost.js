@@ -60,6 +60,8 @@ export class PdfHost {
 		this._pdfBuffer = null;
 		this._pdfBytes = null;
 		this._pdfLength = 0;
+		this._pdfViewBuffer = null;
+		this._pdfViewData = null;
 
 		this.imports = this._buildImports(this.module);
 		this.instance = new WebAssembly.Instance(this.module, this.imports);
@@ -103,6 +105,8 @@ export class PdfHost {
 			this._pdfBuffer = buffer;
 			this._pdfBytes = new Uint8Array(buffer);
 			this._pdfLength = buffer.byteLength;
+			this._pdfViewBuffer = null;
+			this._pdfViewData = null;
 		}
 	}
 
@@ -411,6 +415,8 @@ export class PdfHost {
 			this._pdfBuffer = buffer;
 			this._pdfBytes = new Uint8Array(buffer);
 			this._pdfLength = buffer.byteLength;
+			this._pdfViewBuffer = null;
+			this._pdfViewData = null;
 		}
 		buffer = this._goMemory.buffer;
 		if (buffer !== this._goBuffer) {
@@ -445,6 +451,8 @@ export class PdfHost {
 			this._pdfBuffer = buffer;
 			this._pdfBytes = new Uint8Array(buffer);
 			this._pdfLength = buffer.byteLength;
+			this._pdfViewBuffer = null;
+			this._pdfViewData = null;
 		}
 		buffer = this._goMemory.buffer;
 		if (buffer !== this._goBuffer) {
