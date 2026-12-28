@@ -30,14 +30,18 @@ type job struct {
 	password string
 	source   []byte
 
-	mu       sync.Mutex
-	state    string // queued, running, done, error, canceled
-	progress convert.Progress
-	pages    int
-	chapters int
-	quality  score.Report
-	epub     []byte
-	err      error
+	mu            sync.Mutex
+	state         string // queued, running, done, error, canceled
+	progress      convert.Progress
+	pages         int
+	chapters      int
+	quality       score.Report
+	epub          []byte
+	azw3          []byte
+	kindleBuild   *kindleBuild
+	kindleEnabled bool
+	closed        bool // set when the store drops the job
+	err           error
 
 	cancel   context.CancelFunc
 	finished time.Time
@@ -62,6 +66,7 @@ type jobStatus struct {
 	Pages    int           `json:"pages,omitempty"`
 	Chapters int           `json:"chapters,omitempty"`
 	Quality  *score.Report `json:"quality,omitempty"`
+	Kindle   bool          `json:"kindle,omitempty"`
 	Error    string        `json:"error,omitempty"`
 	Code     string        `json:"code,omitempty"`
 }
@@ -82,6 +87,7 @@ func (j *job) status() jobStatus {
 	if j.state == jobDone {
 		quality := j.quality
 		s.Quality = &quality
+		s.Kindle = j.kindleEnabled
 	}
 	if j.err != nil {
 		s.Error = convert.Explain(j.err)
@@ -122,6 +128,9 @@ func (j *job) finish(result convert.Result) {
 	j.chapters = len(result.Chapters)
 	j.quality = result.Quality
 	j.epub = result.EPUB
+	// The source PDF is no longer needed; dropping it makes room for a cached
+	// AZW3 built from the finished book.
+	j.source = nil
 	j.finished = time.Now()
 	j.progress = convert.Progress{Stage: "done", Done: result.Pages, Total: result.Pages}
 }
@@ -176,12 +185,22 @@ func newJobStore(ttl time.Duration, max int) *jobStore {
 // slot holds a live conversion.
 func (s *jobStore) add(j *job) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	dropped, added := s.addLocked(j)
+	s.mu.Unlock()
+	for _, old := range dropped {
+		old.cancelKindleBuild()
+	}
+	return added
+}
 
+// addLocked mutates the store; the caller holds s.mu and cancels dropped jobs
+// after unlocking.
+func (s *jobStore) addLocked(j *job) (dropped []*job, added bool) {
 	now := time.Now()
 	for id, old := range s.jobs {
 		if finished, ok := old.finishedAt(); ok && now.Sub(finished) > s.ttl {
 			delete(s.jobs, id)
+			dropped = append(dropped, old)
 		}
 	}
 
@@ -198,13 +217,14 @@ func (s *jobStore) add(j *job) bool {
 			}
 		}
 		if oldest == nil {
-			return false
+			return dropped, false
 		}
 		delete(s.jobs, oldest.id)
+		dropped = append(dropped, oldest)
 	}
 
 	s.jobs[j.id] = j
-	return true
+	return dropped, true
 }
 
 func (s *jobStore) get(id string) (*job, bool) {
@@ -216,8 +236,12 @@ func (s *jobStore) get(id string) (*job, bool) {
 
 func (s *jobStore) remove(id string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	j := s.jobs[id]
 	delete(s.jobs, id)
+	s.mu.Unlock()
+	if j != nil {
+		j.cancelKindleBuild()
+	}
 }
 
 // handleJobStart accepts a conversion and returns its id immediately.
@@ -242,11 +266,12 @@ func (s *Server) handleJobStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j := &job{
-		id:       id,
-		name:     header.Filename,
-		password: password,
-		source:   source,
-		state:    jobQueued,
+		id:            id,
+		name:          header.Filename,
+		password:      password,
+		source:        source,
+		state:         jobQueued,
+		kindleEnabled: s.kindle != nil,
 	}
 	if !s.jobs.add(j) {
 		w.Header().Set("Retry-After", "30")

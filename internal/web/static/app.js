@@ -39,6 +39,10 @@ const resultFile = document.getElementById("result-file");
 const resultSize = document.getElementById("result-size");
 const facts = document.getElementById("facts");
 const download = document.getElementById("download");
+const kindleButton = document.getElementById("kindle");
+const kindleNote = document.getElementById("kindle-note");
+const kindleLabel = document.getElementById("kindle-label");
+const kindleBusy = document.getElementById("kindle-busy");
 const scoreEl = document.getElementById("score");
 const tierEl = document.getElementById("tier");
 const warningsList = document.getElementById("warnings");
@@ -53,6 +57,9 @@ let runToken = 0;
 let runActive = false;
 let runJobId = null;
 let objectURL = null;
+let resultJobId = null;
+let kindleBlob = null;
+let kindleSeq = 0;
 
 let runStartedAt = 0;
 let clockTimer = 0;
@@ -77,6 +84,21 @@ const FAILED_HINTS = {
   "not-found": "Convert the PDF again.",
 };
 const FALLBACK_HINT = "Try again. If it keeps failing, the PDF may be damaged.";
+const KINDLE_NOTES = {
+  idle: "AZW3 is for copying to a Kindle over USB. For Send to Kindle, use the EPUB.",
+  preparing: "Preparing the Kindle file. Large books take longer.",
+  saved: "Kindle file saved. Copy it to your Kindle over USB.",
+  expired: "This conversion has expired. Convert the PDF again to get the Kindle file.",
+};
+const KINDLE_FAILED_NOTES = {
+  unreachable: "Reflow is not responding. Check that the server is still running, then try again.",
+  busy: "Other books are converting. Wait a moment and try again.",
+  other: "Couldn’t make the Kindle file. Try again.",
+};
+const KINDLE_ANNOUNCE = {
+  preparing: "Preparing the Kindle file.",
+  saved: "Kindle file saved.",
+};
 const KNOWN_CODES = new Set([
   "password",
   "password-too-long",
@@ -93,6 +115,8 @@ const KNOWN_CODES = new Set([
   "no-file",
   "method",
   "network",
+  "kindle-unavailable",
+  "kindle-failed",
 ]);
 const RETRY_CODES = new Set([
   "busy",
@@ -154,6 +178,124 @@ function formatSize(bytes) {
 
 function epubName(name) {
   return name.replace(/\.pdf$/i, "") + ".epub";
+}
+
+function kindleName(name) {
+  return epubName(name).replace(/\.epub$/i, ".azw3");
+}
+
+function setKindleState(state, reason) {
+  kindleButton.dataset.state = state;
+  let note = KINDLE_NOTES[state] || "";
+  let error = false;
+  if (state === "failed") {
+    note = KINDLE_FAILED_NOTES[reason] || KINDLE_FAILED_NOTES.other;
+    error = true;
+  } else if (state === "expired") {
+    error = true;
+  }
+  kindleNote.textContent = note;
+  kindleNote.classList.toggle("is-error", error);
+
+  const preparing = state === "preparing";
+  if (preparing || state === "expired") {
+    kindleButton.setAttribute("aria-disabled", "true");
+  } else {
+    kindleButton.removeAttribute("aria-disabled");
+  }
+  kindleLabel.classList.toggle("is-off", preparing);
+  kindleBusy.classList.toggle("is-off", !preparing);
+  // The span that is not showing stays out of the accessible name.
+  if (preparing) {
+    kindleLabel.setAttribute("aria-hidden", "true");
+    kindleBusy.removeAttribute("aria-hidden");
+  } else {
+    kindleLabel.removeAttribute("aria-hidden");
+    kindleBusy.setAttribute("aria-hidden", "true");
+  }
+
+  if (state === "preparing" || state === "saved") {
+    announce(KINDLE_ANNOUNCE[state]);
+  } else if (state === "failed" || state === "expired") {
+    announce(note);
+  }
+}
+
+function resetKindle() {
+  kindleSeq++;
+  kindleBlob = null;
+  setKindleState("idle");
+}
+
+function saveKindleFile(blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = kindleName(currentFile ? currentFile.name : "book.pdf");
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Safari can cancel the save if its object URL is revoked too soon.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function readKindleError(response) {
+  let code = "";
+  try {
+    const body = await response.json();
+    if (body && typeof body === "object" && typeof body.code === "string") {
+      code = body.code;
+    }
+  } catch {
+    /* not JSON; the status still distinguishes busy */
+  }
+  return code;
+}
+
+async function requestKindle() {
+  if (!resultJobId) return;
+  const seq = ++kindleSeq;
+  setKindleState("preparing");
+
+  let response;
+  try {
+    response = await fetch("/api/jobs/" + encodeURIComponent(resultJobId) + "/azw3", { cache: "no-store" });
+  } catch {
+    if (seq !== kindleSeq) return;
+    setKindleState("failed", "unreachable");
+    return;
+  }
+  if (seq !== kindleSeq) return;
+
+  if (!response.ok) {
+    const code = await readKindleError(response);
+    if (seq !== kindleSeq) return;
+    if (code === "not-found") {
+      setKindleState("expired");
+      return;
+    }
+    if (response.status === 503) {
+      setKindleState("failed", "busy");
+      return;
+    }
+    setKindleState("failed", "other");
+    return;
+  }
+
+  let blob;
+  try {
+    blob = await response.blob();
+  } catch {
+    if (seq !== kindleSeq) return;
+    setKindleState("failed", "unreachable");
+    return;
+  }
+  if (seq !== kindleSeq) return;
+
+  kindleBlob = blob;
+  setKindleState("saved");
+  saveKindleFile(blob);
 }
 
 function isPDF(file) {
@@ -288,6 +430,8 @@ function releaseResult() {
   }
   download.removeAttribute("href");
   download.removeAttribute("download");
+  resultJobId = null;
+  resetKindle();
 }
 
 function openPicker() {
@@ -547,6 +691,7 @@ async function finishRun(token, status) {
   runActive = false;
   runJobId = null;
   releaseResult();
+  resultJobId = id;
   objectURL = URL.createObjectURL(blob);
   renderResult(status, blob.size);
   showView("result");
@@ -615,6 +760,10 @@ function renderResult(status, blobSize) {
 
   download.href = objectURL;
   download.setAttribute("download", name);
+
+  const hasKindle = status && status.kindle === true;
+  kindleButton.hidden = !hasKindle;
+  kindleNote.hidden = !hasKindle;
 }
 
 function tierLabel(tier) {
@@ -760,6 +909,16 @@ function cancelFromServer(token) {
 
 cancelButton.addEventListener("click", cancelRun);
 
+kindleButton.addEventListener("click", () => {
+  if (kindleButton.getAttribute("aria-disabled") === "true") return;
+  if (kindleBlob) {
+    setKindleState("saved");
+    saveKindleFile(kindleBlob);
+    return;
+  }
+  requestKindle();
+});
+
 passwordForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (runActive || !currentFile) return;
@@ -831,3 +990,4 @@ window.addEventListener("keydown", (event) => {
 });
 
 showView("idle");
+resetKindle();

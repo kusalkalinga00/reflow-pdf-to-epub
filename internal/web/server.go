@@ -49,16 +49,21 @@ type Options struct {
 	// door, not encryption: run it behind TLS or on loopback.
 	Username string
 	Password string
+	// Kindle turns a finished EPUB into an AZW3 on request. Nil hides the option.
+	Kindle KindleBuilder
 }
 
 // Server serves the UI and the conversion endpoint.
 type Server struct {
-	converter Converter
-	maxUpload int64
-	timeout   time.Duration
-	slots     chan struct{}
-	jobs      *jobStore
-	handler   http.Handler
+	converter     Converter
+	maxUpload     int64
+	timeout       time.Duration
+	slots         chan struct{}
+	kindle        KindleBuilder
+	kindleSlots   chan struct{}
+	kindleTimeout time.Duration
+	jobs          *jobStore
+	handler       http.Handler
 }
 
 // New builds a Server.
@@ -74,11 +79,14 @@ func New(converter Converter, opts Options) *Server {
 	}
 
 	s := &Server{
-		converter: converter,
-		maxUpload: opts.MaxUpload,
-		timeout:   opts.ConvertTimeout,
-		slots:     make(chan struct{}, opts.Concurrency),
-		jobs:      newJobStore(0, 0),
+		converter:     converter,
+		maxUpload:     opts.MaxUpload,
+		timeout:       opts.ConvertTimeout,
+		slots:         make(chan struct{}, opts.Concurrency),
+		kindle:        opts.Kindle,
+		kindleSlots:   make(chan struct{}, 1),
+		kindleTimeout: kindleBuildTimeout,
+		jobs:          newJobStore(0, 0),
 	}
 
 	mux := http.NewServeMux()
@@ -88,6 +96,7 @@ func New(converter Converter, opts Options) *Server {
 	mux.HandleFunc("POST /api/jobs", s.handleJobStart)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleJobStatus)
 	mux.HandleFunc("GET /api/jobs/{id}/epub", s.handleJobEPUB)
+	mux.HandleFunc("GET /api/jobs/{id}/azw3", s.handleJobAZW3)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.handleJobCancel)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("/", s.staticHandler())
@@ -267,6 +276,12 @@ func epubName(name string) string {
 		}
 	}
 	return strings.TrimSpace(b.String()) + ".epub"
+}
+
+// azw3Name uses the same sanitising as epubName so the two downloads of one
+// job cannot disagree about the book's name.
+func azw3Name(name string) string {
+	return strings.TrimSuffix(epubName(name), ".epub") + ".azw3"
 }
 
 // basicAuth requires HTTP Basic credentials on every path but /healthz.
