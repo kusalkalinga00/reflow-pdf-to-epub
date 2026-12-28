@@ -590,6 +590,47 @@ func TestBuiltinRejectsBrokenBooks(t *testing.T) {
 	}
 }
 
+func TestBuiltinSkipsExternalReferences(t *testing.T) {
+	good := goodBook(t)
+	book := editChapterOne(t, good, replace(t, `<p>The road bent north.</p>`,
+		`<p>The road bent north. `+
+			`<a href="https://example.com/source">site</a> `+
+			`<a href="mailto:author@example.com">mail</a> `+
+			`<img src="data:image/png;base64,AAAA" alt="dot"/></p>`))
+
+	report, err := validate.Builtin{}.CheckBook(context.Background(), book)
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("external references are not internal links: %s", report.Summary())
+	}
+}
+
+func TestBuiltinRejectsCorruptArchiveMember(t *testing.T) {
+	good := goodBook(t)
+	entries := readEntries(t, good)
+	for i := range entries {
+		if entries[i].name == "OEBPS/css/book.css" {
+			entries[i].method = zip.Store
+		}
+	}
+	stored := writeEntries(t, entries)
+	at := bytes.Index(stored, []byte("body {"))
+	if at < 0 {
+		t.Fatal("stored stylesheet is not visible in the archive")
+	}
+	stored[at+5] = 'X'
+
+	report, err := validate.Builtin{}.CheckBook(context.Background(), stored)
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if report.OK() || !hasMessage(report, ruleArchive) {
+		t.Fatalf("corrupt member report = %+v, want %s", report.Messages, ruleArchive)
+	}
+}
+
 func TestBuiltinRejectsOversizedMemberWithoutDecompressing(t *testing.T) {
 	// The central directory claims a container larger than the per-member
 	// bound while the stored payload is tiny, so the checker must refuse it

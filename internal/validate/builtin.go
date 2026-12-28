@@ -202,6 +202,7 @@ func (s *bookChecker) run(ctx context.Context) Report {
 	s.checkUnlistedMembers()
 	s.checkDocuments()
 	s.checkReferences()
+	s.checkArchiveReadable()
 
 	return s.report
 }
@@ -397,6 +398,8 @@ func (s *bookChecker) checkSpine(spine *etree.Element) {
 			s.errorf(idNCX, s.opfPath, "spine toc names unknown manifest item %q", toc)
 		case item.mediaType != mediaTypeNCX:
 			s.errorf(idNCX, item.resolved, "spine toc item %q has media-type %q, want %q", toc, item.mediaType, mediaTypeNCX)
+		case item.resolved != "" && s.byName[item.resolved] == nil:
+			s.errorf(idNCX, item.resolved, "spine toc item %q points at missing NCX file %q", toc, item.resolved)
 		}
 	}
 }
@@ -466,6 +469,17 @@ func (s *bookChecker) checkUnlistedMembers() {
 }
 
 func (s *bookChecker) checkDocuments() {
+	wantXML := make(map[string]bool)
+	for _, item := range s.items {
+		if item.resolved == "" {
+			continue
+		}
+		switch item.mediaType {
+		case mediaTypeXHTML, mediaTypeNCX, mediaTypeOPF:
+			wantXML[item.resolved] = true
+		}
+	}
+
 	for _, f := range s.files {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
@@ -475,9 +489,11 @@ func (s *bookChecker) checkDocuments() {
 			continue
 		}
 		switch strings.ToLower(path.Ext(name)) {
-		case ".xhtml", ".html", ".ncx", ".opf":
+		case ".xhtml", ".htm", ".html", ".ncx", ".opf":
 		default:
-			continue
+			if !wantXML[name] {
+				continue
+			}
 		}
 		data, ok := s.readFile(name)
 		if !ok {
@@ -537,6 +553,55 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 
 	s.docs[name] = &parsedDoc{root: root, anchors: anchors}
 	s.docOrder = append(s.docOrder, name)
+}
+
+// checkArchiveReadable streams any member that was not already parsed, so a
+// corrupt compressed stream or an oversized file cannot hide in an asset the
+// structural checks only looked up by name.
+func (s *bookChecker) checkArchiveReadable() {
+	for _, f := range s.files {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		name := cleanPath(f.Name)
+		if name == "" || s.byName[name] != f {
+			continue
+		}
+		if _, ok := s.cache[name]; ok {
+			continue
+		}
+		if s.limitHit {
+			return
+		}
+		if f.UncompressedSize64 > maxMemberBytes {
+			s.reportLimit(name)
+			return
+		}
+		rc, err := f.Open()
+		if err != nil {
+			s.errorf(idArchive, name, "archive member %q cannot be opened: %v", name, err)
+			continue
+		}
+		n, err := io.CopyN(io.Discard, rc, maxMemberBytes+1)
+		closeErr := rc.Close()
+		if err != nil && err != io.EOF {
+			s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, err)
+			continue
+		}
+		if closeErr != nil {
+			s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, closeErr)
+			continue
+		}
+		if n > maxMemberBytes {
+			s.reportLimit(name)
+			return
+		}
+		s.totalRead += n
+		if s.totalRead > maxArchiveBytes {
+			s.reportLimit(name)
+			return
+		}
+	}
 }
 
 func (s *bookChecker) checkReferences() {

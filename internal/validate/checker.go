@@ -6,3 +6,8 @@ import "context"
 type Checker interface {
 	CheckBook(ctx context.Context, book []byte) (Report, error)
 }
+
+var (
+	_ Checker = (*EpubCheck)(nil)
+	_ Checker = Builtin{}
+)

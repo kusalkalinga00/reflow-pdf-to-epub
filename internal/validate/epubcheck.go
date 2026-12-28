@@ -48,6 +48,14 @@ func (r Report) OK() bool { return r.Fatal == 0 && r.Errors == 0 }
 func (r Report) Summary() string {
 	name := r.source
 	if name == "" {
+		for _, m := range r.Messages {
+			if strings.HasPrefix(m.ID, "RFL-") {
+				name = "builtin"
+				break
+			}
+		}
+	}
+	if name == "" {
 		name = "epubcheck"
 	}
 	if r.OK() {
