@@ -165,9 +165,7 @@
     const rawCode = typeof data.code === "string" ? data.code : "";
     const code = WORKER_CODES.has(rawCode) ? rawCode : "internal";
     if (code === "password") {
-      const fallback = passwordSent ? PASSWORD_WRONG : PASSWORD_PROMPT;
-      const message = typeof data.message === "string" && data.message ? data.message : fallback;
-      return { code, message };
+      return { code, message: passwordSent ? PASSWORD_WRONG : PASSWORD_PROMPT };
     }
     return { code, message: SAFE_MESSAGES[code] };
   }

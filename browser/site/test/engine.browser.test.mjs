@@ -470,12 +470,13 @@ test("browser engine asks for a password, re-reads the file and uses a fresh wor
   worker1.send({
     type: "error",
     code: "password",
-    message: "This PDF is password-protected. Enter its password to continue.",
+    message: "raw worker detail that must not be shown",
   });
   const prompt = first.at(-1);
   assert.equal(prompt.state, "error");
   assert.equal(prompt.code, "password");
   assert.equal(prompt.error, "This PDF is password-protected. Enter its password to continue.");
+  assert.equal(prompt.error.includes("raw"), false);
   assert.equal(worker1.terminatedCount, 1);
 
   const second = [];
@@ -488,12 +489,13 @@ test("browser engine asks for a password, re-reads the file and uses a fresh wor
   worker2.send({
     type: "error",
     code: "password",
-    message: "That password did not open the PDF.",
+    message: "another raw worker detail",
   });
   const wrong = second.at(-1);
   assert.equal(wrong.state, "error");
   assert.equal(wrong.code, "password");
   assert.equal(wrong.error, "That password did not open the PDF.");
+  assert.equal(wrong.error.includes("raw"), false);
   assert.equal(worker2.terminatedCount, 1);
 
   const third = [];
