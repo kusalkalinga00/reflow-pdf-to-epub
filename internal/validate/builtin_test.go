@@ -832,6 +832,54 @@ func TestBuiltinRejectsOversizedMemberWithoutDecompressing(t *testing.T) {
 	if report.OK() || !hasMessage(report, ruleSizeLimit) {
 		t.Fatalf("oversized member report = %+v, want %s", report.Messages, ruleSizeLimit)
 	}
+	if got := report.Messages[len(report.Messages)-1].Message; !strings.Contains(got, "64 MiB") || !strings.Contains(got, "document") {
+		t.Fatalf("document limit wording = %q, want 64 MiB per-document wording", got)
+	}
+}
+
+func TestBuiltinReportsTotalLimitWording(t *testing.T) {
+	// A streamed member whose central-directory size exceeds the 2 GiB total
+	// is refused before decompression with wording naming the total limit.
+	entries := readEntries(t, goodBook(t))
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		if e.name == "OEBPS/css/book.css" {
+			payload := []byte("x")
+			w, err := zw.CreateRaw(&zip.FileHeader{
+				Name:               e.name,
+				Method:             zip.Store,
+				CRC32:              crc32.ChecksumIEEE(payload),
+				CompressedSize64:   uint64(len(payload)),
+				UncompressedSize64: (2 << 30) + 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		w := createEntry(t, zw, e)
+		if _, err := w.Write(e.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := validate.Builtin{}.CheckBook(context.Background(), buf.Bytes())
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if report.OK() || !hasMessage(report, ruleSizeLimit) {
+		t.Fatalf("total limit report = %+v, want %s", report.Messages, ruleSizeLimit)
+	}
+	if got := report.Messages[len(report.Messages)-1].Message; !strings.Contains(got, "2 GiB") || !strings.Contains(got, "total") {
+		t.Fatalf("total limit wording = %q, want 2 GiB total wording", got)
+	}
 }
 
 func TestBuiltinAcceptsLargeStreamedMember(t *testing.T) {

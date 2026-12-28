@@ -769,7 +769,7 @@ func (s *bookChecker) checkStreamedMembers() {
 		}
 		remaining := maxTotalBytes - s.totalRead
 		if remaining <= 0 || f.UncompressedSize64 > uint64(remaining) {
-			s.reportLimit(name)
+			s.reportTotalLimit(name)
 			return
 		}
 		rc, err := f.Open()
@@ -787,7 +787,7 @@ func (s *bookChecker) checkStreamedMembers() {
 				s.totalRead += int64(n)
 				if s.totalRead > maxTotalBytes {
 					_ = rc.Close()
-					s.reportLimit(name)
+					s.reportTotalLimit(name)
 					return
 				}
 			}
@@ -879,7 +879,7 @@ func (s *bookChecker) readDocument(name string) ([]byte, bool) {
 		return nil, false
 	}
 	if f.UncompressedSize64 > maxDocumentBytes {
-		s.reportLimit(name)
+		s.reportDocumentLimit(name)
 		return nil, false
 	}
 
@@ -900,24 +900,32 @@ func (s *bookChecker) readDocument(name string) ([]byte, bool) {
 		return nil, false
 	}
 	if int64(len(data)) > maxDocumentBytes {
-		s.reportLimit(name)
+		s.reportDocumentLimit(name)
 		return nil, false
 	}
 	s.totalRead += int64(len(data))
 	if s.totalRead > maxTotalBytes {
-		s.reportLimit(name)
+		s.reportTotalLimit(name)
 		return nil, false
 	}
 	s.readNames[name] = true
 	return data, true
 }
 
-func (s *bookChecker) reportLimit(name string) {
+func (s *bookChecker) reportDocumentLimit(name string) {
 	if s.limitHit {
 		return
 	}
 	s.limitHit = true
-	s.errorf(idSizeLimit, name, "decompressed book exceeds the %d MB limit", maxTotalBytes>>20)
+	s.errorf(idSizeLimit, name, "XML document exceeds the %d MiB per-document limit", maxDocumentBytes>>20)
+}
+
+func (s *bookChecker) reportTotalLimit(name string) {
+	if s.limitHit {
+		return
+	}
+	s.limitHit = true
+	s.errorf(idSizeLimit, name, "decompressed archive exceeds the %d GiB total limit", maxTotalBytes>>30)
 }
 
 func parseXML(data []byte) (*etree.Element, error) {

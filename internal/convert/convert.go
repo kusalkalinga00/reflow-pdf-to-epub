@@ -34,8 +34,8 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
-// ErrInvalidOutput means the book was built but the reference validator
-// rejected it. It is never handed to the caller.
+// ErrInvalidOutput means the book was built but the validator rejected it.
+// It is never handed to the caller.
 var ErrInvalidOutput = errors.New("the generated EPUB failed validation")
 
 // ErrStopped means the process doing the conversion died without an answer.
@@ -93,7 +93,7 @@ type Result struct {
 
 	// Quality is the measured verdict: score, tier, and what was noticed.
 	Quality score.Report
-	// Validation is the external validator's verdict, when one ran.
+	// Validation is the validator's verdict, when one ran.
 	Validation *validate.Report
 
 	Duration time.Duration
@@ -312,8 +312,8 @@ func hasRenderedContent(doc idm.Document) bool {
 	return doc.Features.ImagesSkipped > 0
 }
 
-// checkOutput runs the external validator over a finished book and fails
-// closed: an artifact the reference validator rejects is not a book.
+// checkOutput runs the configured validator over a finished book and fails
+// closed: an artifact the validator rejects is not a book.
 func (c *Converter) checkOutput(ctx context.Context, data []byte, report func(Progress)) (*validate.Report, error) {
 	if c.opts.Validator == nil {
 		return nil, nil
