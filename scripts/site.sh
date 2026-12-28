@@ -118,13 +118,13 @@ cp "$go_license" dist/site/licenses/go/LICENSE
 linked_modules="$(GOOS=js GOARCH=wasm CGO_ENABLED=0 go list -modfile=.browser/go.mod -deps \
 	-f '{{if .Module}}{{.Module.Path}}|{{.Module.Dir}}{{end}}' ./browser | sort -u)"
 [ -n "$linked_modules" ] || missing "go list -deps" "linked Go modules"
-while IFS='|' read -r module_path module_dir; do
+while IFS='|' read -r module_path linked_dir; do
 	[ -n "$module_path" ] || continue
-	[ -d "$module_dir" ] || missing "$module_dir" "linked Go module $module_path"
+	[ -d "$linked_dir" ] || missing "$linked_dir" "linked Go module $module_path"
 	dest="dist/site/licenses/go-modules/$module_path"
 	mkdir -p "$dest"
 	license_found=0
-	for f in "$module_dir"/*; do
+	for f in "$linked_dir"/*; do
 		[ -f "$f" ] || continue
 		base="$(basename "$f")"
 		lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
@@ -139,7 +139,7 @@ while IFS='|' read -r module_path module_dir; do
 		esac
 	done
 	if [ "$license_found" -ne 1 ]; then
-		echo "site: linked Go module $module_path has no licence file in $module_dir" >&2
+		echo "site: linked Go module $module_path has no licence file in $linked_dir" >&2
 		exit 1
 	fi
 done <<<"$linked_modules"
