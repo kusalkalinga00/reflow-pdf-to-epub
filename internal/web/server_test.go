@@ -167,7 +167,7 @@ func TestEveryServerErrorCodeIsHandledInAppJS(t *testing.T) {
 	// Read the codes from the handlers, so a new one cannot be forgotten here.
 	sent := regexp.MustCompile(`writeError\(w, [^,]+, "([a-z-]+)"|return "([a-z-]+)"`)
 	codes := map[string]bool{}
-	for _, name := range []string{"server.go", "jobs.go"} {
+	for _, name := range []string{"server.go", "jobs.go", "kindle.go"} {
 		source, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -849,4 +849,115 @@ func TestAPanickingConversionDoesNotTakeTheServerDown(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the panicking job never reported an error")
+}
+
+func TestKindleControlsAreInTheResultActions(t *testing.T) {
+	srv := httptest.NewServer(web.New(&stubConverter{}, web.Options{}).Handler())
+	t.Cleanup(srv.Close)
+	index := servedFile(t, srv, "/")
+
+	downloadAt := strings.Index(index, `id="download"`)
+	kindleAt := strings.Index(index, `id="kindle"`)
+	anotherAt := strings.Index(index, `id="convert-another"`)
+	if downloadAt < 0 || kindleAt < 0 || anotherAt < 0 {
+		t.Fatalf("result actions are missing: download=%d kindle=%d another=%d", downloadAt, kindleAt, anotherAt)
+	}
+	if !(downloadAt < kindleAt && kindleAt < anotherAt) {
+		t.Errorf("action order is download=%d kindle=%d another=%d, want download before kindle before another", downloadAt, kindleAt, anotherAt)
+	}
+
+	button := regexp.MustCompile(`(?s)<button\b[^>]*\bid="kindle"[^>]*>(.*?)</button>`).FindStringSubmatch(index)
+	if len(button) != 2 {
+		t.Fatal("index.html has no Kindle button")
+	}
+	openTag := button[0][:strings.Index(button[0], ">")]
+	for _, want := range []string{`type="button"`, `aria-describedby="kindle-note"`, `hidden`, `data-state="idle"`} {
+		if !strings.Contains(openTag, want) {
+			t.Errorf("Kindle button is missing %s in %q", want, openTag)
+		}
+	}
+	for _, class := range []string{"btn", "quiet", "swap"} {
+		if !regexp.MustCompile(`class="[^"]*\b` + class + `\b[^"]*"`).MatchString(openTag) {
+			t.Errorf("Kindle button class is missing %q in %q", class, openTag)
+		}
+	}
+	for _, want := range []string{"Download for Kindle", "Preparing…", `class="is-off"`, `aria-hidden="true"`} {
+		if !strings.Contains(button[1], want) {
+			t.Errorf("Kindle button content is missing %q in %q", want, button[1])
+		}
+	}
+
+	note := regexp.MustCompile(`(?s)<p\b[^>]*\bid="kindle-note"[^>]*>(.*?)</p>`).FindStringSubmatch(index)
+	if len(note) != 2 {
+		t.Fatal("index.html has no Kindle note")
+	}
+	noteTag := note[0][:strings.Index(note[0], ">")]
+	if !strings.Contains(noteTag, `class="note"`) || !strings.Contains(noteTag, `hidden`) {
+		t.Errorf("Kindle note tag = %q, want class note and hidden", noteTag)
+	}
+	if strings.Contains(noteTag, "aria-live") || strings.Contains(noteTag, `role="status"`) {
+		t.Errorf("Kindle note is a live region: %q", noteTag)
+	}
+	if got := strings.TrimSpace(note[1]); got != "AZW3 is for copying to a Kindle over USB. For Send to Kindle, use the EPUB." {
+		t.Errorf("Kindle note = %q", got)
+	}
+
+	afterAnother := index[anotherAt:]
+	if !regexp.MustCompile(`(?s)</button>\s*</div>\s*<p class="note" id="kindle-note"`).MatchString(afterAnother) {
+		t.Error("Kindle note does not directly follow the result actions")
+	}
+}
+
+func TestKindleScriptKnowsCodesAndCopy(t *testing.T) {
+	srv := httptest.NewServer(web.New(&stubConverter{}, web.Options{}).Handler())
+	t.Cleanup(srv.Close)
+	script := servedFile(t, srv, "/app.js")
+
+	for _, code := range []string{"kindle-unavailable", "kindle-failed"} {
+		if !strings.Contains(script, `"`+code+`"`) {
+			t.Errorf("app.js does not know error code %q", code)
+		}
+	}
+	for _, text := range []string{
+		"AZW3 is for copying to a Kindle over USB. For Send to Kindle, use the EPUB.",
+		"Preparing the Kindle file. Large books take longer.",
+		"Preparing the Kindle file.",
+		"Kindle file saved. Copy it to your Kindle over USB.",
+		"Kindle file saved.",
+		"Reflow is not responding. Check that the server is still running, then try again.",
+		"Other books are converting. Wait a moment and try again.",
+		"Couldn’t make the Kindle file. Try again.",
+		"This conversion has expired. Convert the PDF again to get the Kindle file.",
+	} {
+		if !strings.Contains(script, text) {
+			t.Errorf("app.js is missing copy %q", text)
+		}
+	}
+	for _, want := range []string{
+		`"preparing"`, `"saved"`, `"failed"`, `"expired"`,
+		`aria-disabled`, `ObjectURL`, `/azw3`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("app.js is missing %s", want)
+		}
+	}
+}
+
+func TestKindleStylesAreInCSS(t *testing.T) {
+	srv := httptest.NewServer(web.New(&stubConverter{}, web.Options{}).Handler())
+	t.Cleanup(srv.Close)
+	css := servedFile(t, srv, "/app.css")
+
+	for _, want := range []string{
+		".btn.swap {", "display: inline-grid;", "grid-area: 1 / 1;", ".swap > .is-off",
+		"visibility: hidden;", `cursor: progress`, `[data-state="expired"]`, "#kindle-note.is-error",
+		"[hidden]", "display: none !important;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css is missing %q", want)
+		}
+	}
+	if strings.Contains(css, "#kindle-note.is-error") && regexp.MustCompile(`#kindle-note\.is-error\s*\{[^}]*--danger`).MatchString(css) {
+		t.Error("Kindle note error uses --danger")
+	}
 }
