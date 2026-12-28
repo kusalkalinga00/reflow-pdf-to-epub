@@ -243,8 +243,9 @@ h2 {
 }
 
 #kindle-note {
-  max-width: 34em;
+  max-width: 40em;
   min-height: 3em;
+  text-wrap: pretty;
 }
 
 #kindle-note.is-error {
