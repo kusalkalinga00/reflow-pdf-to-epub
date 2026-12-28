@@ -525,6 +525,7 @@ type jobPoll struct {
 	Total    int    `json:"total"`
 	Pages    int    `json:"pages"`
 	Chapters int    `json:"chapters"`
+	Kindle   bool   `json:"kindle"`
 	Error    string `json:"error"`
 	Code     string `json:"code"`
 	Quality  struct {
