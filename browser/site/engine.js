@@ -104,23 +104,31 @@
     globalThis.WebAssembly !== null &&
     typeof globalThis.WebAssembly.compile === "function";
 
-  // Probe whether the Worker constructor understands {type: "module"}.
-  // Some engines only know classic workers and ignore or reject the option;
-  // a data URL keeps the probe off the network. A policy that blocks data:
-  // workers throws SecurityError, which still means module workers exist.
+  // Probe whether the Worker constructor reads the {type} option. The getter
+  // aborts construction, so a modern engine loads nothing; older engines that
+  // ignore the options dictionary do construct a worker, which is terminated.
   function moduleWorkersSupported() {
     if (typeof globalThis.Worker !== "function") return false;
+    let seen = false;
+    let probe = null;
     try {
-      const probe = new globalThis.Worker("data:text/javascript,", { type: "module" });
+      probe = new globalThis.Worker("worker.js", {
+        get type() {
+          seen = true;
+          throw new Error("probe");
+        },
+      });
+    } catch {
+      /* the getter stopped construction */
+    }
+    if (probe && typeof probe.terminate === "function") {
       try {
         probe.terminate();
       } catch {
-        /* the probe never ran */
+        /* already gone */
       }
-      return true;
-    } catch (error) {
-      return Boolean(error && error.name === "SecurityError");
     }
+    return seen;
   }
 
   const supported = wasmSupported && moduleWorkersSupported();

@@ -68,15 +68,16 @@ function makeEnv(options = {}) {
 
   class FakeWorker {
     constructor(url, options) {
+      const type = options && options.type;
       this.url = String(url);
-      this.options = options;
+      this.options = { type };
       this.messages = [];
       this.terminatedCount = 0;
       this.onmessage = null;
       this.onerror = null;
       this.onmessageerror = null;
       allWorkers.push(this);
-      if (!this.url.startsWith("data:")) workers.push(this);
+      workers.push(this);
     }
     postMessage(message, transfer) {
       const record = { message, transfer };
@@ -153,8 +154,6 @@ function makeEnv(options = {}) {
   vm.createContext(sandbox);
   vm.runInContext(ENGINE_SOURCE, sandbox, { filename: "engine.js" });
 
-  const probeWorkers = allWorkers.filter((worker) => worker.url.startsWith("data:"));
-
   return {
     engine: sandbox.ReflowEngine,
     fetchCalls,
@@ -162,7 +161,6 @@ function makeEnv(options = {}) {
     compiledModules,
     workers,
     allWorkers,
-    probeWorkers,
     FakeWorker,
   };
 }
@@ -173,6 +171,7 @@ test("browser engine preloads only app.wasm and pdfium.wasm and compiles both on
   assert.equal(env.engine.supported, true);
   assert.deepEqual(env.fetchCalls, [BASE + "app.wasm", BASE + "pdfium.wasm"]);
   assert.equal(env.workers.length, 0);
+  assert.equal(env.allWorkers.length, 0);
 
   await flush();
   assert.deepEqual(env.fetchCalls, [BASE + "app.wasm", BASE + "pdfium.wasm"]);
@@ -545,15 +544,22 @@ test("browser engine reports unsupported when WebAssembly or module workers are 
   assert.equal(noWorker.fetchCalls.length, 0);
   assert.equal(noWorker.workers.length, 0);
 
+  const legacyWorkers = [];
   class NoModuleWorker {
-    constructor(url, options) {
-      if (options && options.type === "module") throw new Error("module workers unsupported");
-      throw new Error("unexpected constructor call");
+    constructor(url) {
+      this.url = String(url);
+      this.terminatedCount = 0;
+      legacyWorkers.push(this);
+    }
+    terminate() {
+      this.terminatedCount++;
     }
   }
   const noModule = makeEnv({ Worker: NoModuleWorker });
   assert.equal(noModule.engine.supported, false);
   assert.equal(noModule.fetchCalls.length, 0);
+  assert.equal(legacyWorkers.length, 1);
+  assert.equal(legacyWorkers[0].terminatedCount, 1);
 
   const statuses = [];
   const { file, reads } = makeFile();
@@ -567,8 +573,9 @@ test("browser engine reports unsupported when WebAssembly or module workers are 
 test("browser engine maps a throwing worker constructor or module clone failure to unsupported", async () => {
   class ThrowingForWorker {
     constructor(url, options) {
-      if (!String(url).startsWith("data:")) throw new Error("constructor failed");
-      if (options && options.type === "module") return;
+      const type = options && options.type;
+      if (type === "module") throw new Error("constructor failed");
+      throw new Error("unexpected options");
     }
     terminate() {}
   }

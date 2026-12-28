@@ -37,8 +37,9 @@ function loadServerEngine() {
 function loadBrowserEngine() {
   class FakeWorker {
     constructor(url, options) {
+      const type = options && options.type;
       this.url = String(url);
-      this.options = options;
+      this.options = { type };
     }
     postMessage() {}
     terminate() {}
