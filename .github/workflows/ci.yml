@@ -34,7 +34,7 @@ jobs:
 
       - name: Check formatting
         run: |
-          unformatted="$(find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"
+          unformatted="$(find . -type d \( -name ".?*" -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"
           if [ -n "$unformatted" ]; then
             echo "These files need gofmt:"
             echo "$unformatted"

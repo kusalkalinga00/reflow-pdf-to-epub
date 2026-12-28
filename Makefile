@@ -85,11 +85,11 @@ vet: deps
 
 ## fmt: rewrite files with gofmt
 fmt:
-	@find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -w
+	@find . -type d \( -name ".?*" -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -w
 
 ## fmt-check: fail if any file needs formatting
 fmt-check:
-	@out="$$(find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"; \
+	@out="$$(find . -type d \( -name ".?*" -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"; \
 	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 ## tidy: verify go.mod and go.sum need no changes
