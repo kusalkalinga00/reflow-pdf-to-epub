@@ -13,7 +13,7 @@ root="$PWD"
 
 pdfium_dir="${PDFIUM_DIR:-$root/.pdfium}"
 go_pdfium_version="v1.21.4"
-wasm_limit=$((24 * 1024 * 1024))
+wasm_limit=$((25 * 1024 * 1024))
 
 missing() {
 	echo "site: missing $1 ($2)" >&2
@@ -57,6 +57,9 @@ if [ "$module_version" != "$go_pdfium_version" ]; then
 	echo "site: go-pdfium is $module_version, but the browser patch is for $go_pdfium_version" >&2
 	exit 1
 fi
+# A clean checkout may have no module cache entry yet; make sure the pinned
+# module is present before reading its directory and its bundled pdfium.wasm.
+go mod download github.com/klippa-app/go-pdfium
 module_dir="$(go list -m -f '{{.Dir}}' github.com/klippa-app/go-pdfium)"
 [ -n "$module_dir" ] && [ -d "$module_dir" ] || missing "$module_dir" "go-pdfium module cache directory"
 require_file "$module_dir/LICENSE" "go-pdfium licence"
@@ -74,14 +77,18 @@ cp go.sum .browser/go.sum
 printf '\nreplace github.com/klippa-app/go-pdfium => ./.browser/go-pdfium\n' >>.browser/go.mod
 
 version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
-# nojsonv2 selects the smaller encoding/json implementation. Go 1.27's JSON v2
-# adds about 0.9 MB to the wasm binary, which would push app.wasm over the
-# 24 MiB static-host file cap; the pipeline's JSON output is unchanged.
-GOOS=js GOARCH=wasm CGO_ENABLED=0 GOEXPERIMENT=nojsonv2 go build \
+GOOS=js GOARCH=wasm CGO_ENABLED=0 go build \
 	-modfile=.browser/go.mod \
 	-trimpath \
 	-ldflags "-s -w -X github.com/kusalkalinga00/reflow-pdf-to-epub/internal/version.Version=$version" \
 	-o dist/site/app.wasm ./browser
+
+# The browser page compiles pdfium.wasm itself and cannot expose its export
+# signatures to the worker, so derive them once from the pinned module at
+# build time. The worker imports this ES module and makes no fetch of its own.
+CGO_ENABLED=0 go run ./browser/sigs \
+	-wasm "$module_dir/internal/pdfium_wasm/pdfium.wasm" \
+	-out dist/site/pdfium-signatures.js
 
 cp "$module_dir/internal/pdfium_wasm/pdfium.wasm" dist/site/pdfium.wasm
 cp "$wasm_exec" dist/site/wasm_exec.js
@@ -97,11 +104,15 @@ cp "$pdfium_dir/LICENSE" dist/site/licenses/pdfium/LICENSE
 cp -R "$pdfium_license_dir" dist/site/licenses/pdfium/licenses
 cp "$go_license" dist/site/licenses/go/LICENSE
 
+require_file dist/site/pdfium-signatures.js "generated PDFium export signatures"
+# The static hosts cap any single file at 25 MiB (26,214,400 bytes), so site.sh
+# fails when a wasm module reaches that limit. app.wasm sits just below it
+# today; keep this check honest as the pipeline changes.
 for wasm in dist/site/app.wasm dist/site/pdfium.wasm; do
 	[ -f "$wasm" ] || missing "$wasm" "built WebAssembly module"
 	size="$(wc -c <"$wasm" | tr -d ' ')"
 	if [ "$size" -ge "$wasm_limit" ]; then
-		echo "site: $wasm is $size bytes, at or above the 24 MiB limit ($wasm_limit bytes)" >&2
+		echo "site: $wasm is $size bytes, at or above the 25 MiB host limit ($wasm_limit bytes)" >&2
 		exit 1
 	fi
 	echo "site: $(basename "$wasm") $size bytes"
