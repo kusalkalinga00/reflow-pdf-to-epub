@@ -160,9 +160,9 @@ func TestIndexHasNoInlineStyleOrScript(t *testing.T) {
 	}
 }
 
-func TestEveryServerErrorCodeIsHandledInAppJS(t *testing.T) {
+func TestEveryServerErrorCodeIsHandledInEngineJS(t *testing.T) {
 	srv := newServer(t, web.Options{})
-	script := servedFile(t, srv, "/app.js")
+	script := servedFile(t, srv, "/engine.js")
 
 	// Read the codes from the handlers, so a new one cannot be forgotten here.
 	sent := regexp.MustCompile(`writeError\(w, [^,]+, "([a-z-]+)"|return "([a-z-]+)"`)
@@ -181,7 +181,7 @@ func TestEveryServerErrorCodeIsHandledInAppJS(t *testing.T) {
 	}
 	for code := range codes {
 		if !strings.Contains(script, `"`+code+`"`) {
-			t.Errorf("app.js does not handle error code %q", code)
+			t.Errorf("engine.js does not handle error code %q", code)
 		}
 	}
 }
@@ -911,11 +911,12 @@ func TestKindleControlsAreInTheResultActions(t *testing.T) {
 func TestKindleScriptKnowsCodesAndCopy(t *testing.T) {
 	srv := httptest.NewServer(web.New(&stubConverter{}, web.Options{}).Handler())
 	t.Cleanup(srv.Close)
-	script := servedFile(t, srv, "/app.js")
+	app := servedFile(t, srv, "/app.js")
+	engine := servedFile(t, srv, "/engine.js")
 
 	for _, code := range []string{"kindle-unavailable", "kindle-failed"} {
-		if !strings.Contains(script, `"`+code+`"`) {
-			t.Errorf("app.js does not know error code %q", code)
+		if !strings.Contains(engine, `"`+code+`"`) {
+			t.Errorf("engine.js does not know error code %q", code)
 		}
 	}
 	for _, text := range []string{
@@ -929,17 +930,104 @@ func TestKindleScriptKnowsCodesAndCopy(t *testing.T) {
 		"Couldn’t make the Kindle file. Try again.",
 		"This conversion has expired. Convert the PDF again to get the Kindle file.",
 	} {
-		if !strings.Contains(script, text) {
-			t.Errorf("app.js is missing copy %q", text)
+		if !strings.Contains(engine, text) {
+			t.Errorf("engine.js is missing copy %q", text)
 		}
 	}
 	for _, want := range []string{
 		`"preparing"`, `"saved"`, `"failed"`, `"expired"`,
-		`aria-disabled`, `ObjectURL`, `/azw3`,
+		`aria-disabled`, `ObjectURL`,
 	} {
-		if !strings.Contains(script, want) {
+		if !strings.Contains(app, want) {
 			t.Errorf("app.js is missing %s", want)
 		}
+	}
+	if !strings.Contains(engine, `/azw3`) {
+		t.Error("engine.js is missing the Kindle request")
+	}
+}
+
+func TestEngineScriptIsServed(t *testing.T) {
+	srv := newServer(t, web.Options{})
+
+	resp, err := http.Get(srv.URL + "/engine.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("content type = %q, want JavaScript", ct)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	for _, want := range []string{"ReflowEngine", "uploadHeading", "kindle", "/api/jobs"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("engine.js is missing %q", want)
+		}
+	}
+}
+
+func TestIndexUsesOnlyRelativeURLs(t *testing.T) {
+	srv := newServer(t, web.Options{})
+	index := servedFile(t, srv, "/")
+
+	assets := regexp.MustCompile(`(?is)<(?:link|script|img)\b[^>]*\b(?:href|src)="([^"]+)"`)
+	matches := assets.FindAllStringSubmatch(index, -1)
+	if len(matches) == 0 {
+		t.Fatal("index.html has no linked assets")
+	}
+	absolute := regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+	for _, match := range matches {
+		url := match[1]
+		if strings.HasPrefix(url, "/") || absolute.MatchString(url) {
+			t.Errorf("index.html references %q; asset URLs must be relative", url)
+		}
+	}
+
+	for _, want := range []string{`href="app.css"`, `src="engine.js"`, `src="app.js"`} {
+		if !strings.Contains(index, want) {
+			t.Errorf("index.html is missing %s", want)
+		}
+	}
+	if strings.Index(index, `src="engine.js"`) > strings.Index(index, `src="app.js"`) {
+		t.Error("index.html loads app.js before engine.js")
+	}
+}
+
+func TestIndexHasMetaCSPAndWorkingNote(t *testing.T) {
+	srv := newServer(t, web.Options{})
+	index := servedFile(t, srv, "/")
+
+	meta := regexp.MustCompile(`(?is)<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"`).FindStringSubmatch(index)
+	if len(meta) != 2 {
+		t.Fatal("index.html has no Content-Security-Policy meta tag")
+	}
+	for _, want := range []string{
+		"default-src 'none'",
+		"style-src 'self'",
+		"script-src 'self' 'wasm-unsafe-eval'",
+		"worker-src 'self'",
+		"img-src 'self' data:",
+		"connect-src 'self'",
+		"base-uri 'none'",
+		"form-action 'self'",
+	} {
+		if !strings.Contains(meta[1], want) {
+			t.Errorf("meta CSP is missing %q in %q", want, meta[1])
+		}
+	}
+
+	note := regexp.MustCompile(`<p\s+class="note"\s+id="working-note"\s+hidden></p>`).MatchString(index)
+	if !note {
+		t.Error("index.html is missing the hidden working note")
+	}
+	elapsedAt := strings.Index(index, `id="elapsed"`)
+	noteAt := strings.Index(index, `id="working-note"`)
+	if elapsedAt < 0 || noteAt < elapsedAt {
+		t.Error("working note is not directly after #elapsed")
 	}
 }
 

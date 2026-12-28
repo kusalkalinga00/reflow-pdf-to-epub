@@ -1,5 +1,8 @@
 "use strict";
 
+const engine = globalThis.ReflowEngine;
+const copy = engine.copy;
+
 const stage = document.getElementById("stage");
 const views = {
   idle: document.getElementById("view-idle"),
@@ -11,12 +14,16 @@ const views = {
 const live = document.getElementById("status");
 const fileInput = document.getElementById("file");
 
+const idleNote = document.querySelector("#view-idle .note");
+const footerNote = document.querySelector(".foot p");
+
 const workingFile = document.getElementById("working-file");
 const workingSize = document.getElementById("working-size");
 const workingTitle = document.getElementById("working-title");
 const stepsList = document.getElementById("steps");
 const stepEls = Array.from(stepsList.children);
 const elapsed = document.getElementById("elapsed");
+const workingNote = document.getElementById("working-note");
 const cancelButton = document.getElementById("cancel");
 const workingArt = document.getElementById("working-art");
 const workingMap = document.getElementById("working-map");
@@ -30,9 +37,12 @@ const passwordInput = document.getElementById("password");
 const passwordMessage = document.getElementById("password-message");
 
 const failedFile = document.getElementById("failed-file");
+const failedFileLine = failedFile.closest(".file");
 const failedSize = document.getElementById("failed-size");
 const failedTitle = document.getElementById("failed-title");
 const failedHint = document.getElementById("failed-hint");
+const failedActions = views.failed.querySelector(".actions");
+const failedChoose = views.failed.querySelector("[data-choose]");
 const retryButton = document.getElementById("retry");
 
 const resultFile = document.getElementById("result-file");
@@ -55,16 +65,17 @@ let currentPassword = "";
 let runAttemptedPassword = false;
 let runToken = 0;
 let runActive = false;
-let runJobId = null;
+let activeRun = null;
+let resultHandle = null;
+let runWaiting = false;
 let objectURL = null;
-let resultJobId = null;
 let kindleBlob = null;
 let kindleSeq = 0;
 
 let runStartedAt = 0;
 let clockTimer = 0;
 let runStep = 0;
-let runPhase = "uploading";
+let runPhase = "opening";
 let runHeading = "";
 let lastAnnouncedPhase = "";
 let mapTotal = 0;
@@ -73,61 +84,6 @@ let mapCells = [];
 let mapRestartedForRendering = false;
 let dragDepth = 0;
 
-const FAILED_HINTS = {
-  "too-large": "Split the PDF into parts, or start Reflow with a higher -max-mb.",
-  "too-many-pages": "Split the PDF into parts and convert them one at a time.",
-  "invalid": "Choose a file that ends in .pdf and opens in a PDF reader.",
-  "no-text": "There are no words or images in this file to build a book from.",
-  "busy": "Other books are converting. Wait a moment and try again.",
-  "timeout": "Try a smaller part of the PDF.",
-  "network": "Check that the server is still running, then try again.",
-  "not-found": "Convert the PDF again.",
-};
-const FALLBACK_HINT = "Try again. If it keeps failing, the PDF may be damaged.";
-const KINDLE_NOTES = {
-  idle: "AZW3 is for copying to a Kindle over USB. For Send to Kindle, use the EPUB.",
-  preparing: "Preparing the Kindle file. Large books take longer.",
-  saved: "Kindle file saved. Copy it to your Kindle over USB.",
-  expired: "This conversion has expired. Convert the PDF again to get the Kindle file.",
-};
-const KINDLE_FAILED_NOTES = {
-  unreachable: "Reflow is not responding. Check that the server is still running, then try again.",
-  busy: "Other books are converting. Wait a moment and try again.",
-  other: "Couldn’t make the Kindle file. Try again.",
-};
-const KINDLE_ANNOUNCE = {
-  preparing: "Preparing the Kindle file.",
-  saved: "Kindle file saved.",
-};
-const KNOWN_CODES = new Set([
-  "password",
-  "password-too-long",
-  "too-large",
-  "too-many-pages",
-  "invalid",
-  "no-text",
-  "timeout",
-  "internal",
-  "busy",
-  "not-found",
-  "not-ready",
-  "upload",
-  "no-file",
-  "method",
-  "network",
-  "kindle-unavailable",
-  "kindle-failed",
-]);
-const RETRY_CODES = new Set([
-  "busy",
-  "timeout",
-  "internal",
-  "network",
-  "not-found",
-  "not-ready",
-  "no-file",
-  "upload",
-]);
 const STEP_BY_STAGE = {
   "": 1,
   "reading": 1,
@@ -136,6 +92,14 @@ const STEP_BY_STAGE = {
   "writing": 3,
   "validating": 3,
 };
+
+function applyCopy() {
+  if (idleNote) idleNote.textContent = copy.idleNote;
+  if (footerNote) footerNote.textContent = copy.footer;
+  if (copy.uploadStep) stepEls[0].textContent = copy.uploadStep;
+  if (copy.uploadHeading) workingTitle.textContent = copy.uploadHeading;
+  workingNote.hidden = true;
+}
 
 // One place switches the single stage; the new view's heading takes focus
 // unless we are still on the initial load or the view has its own input.
@@ -185,11 +149,14 @@ function kindleName(name) {
 }
 
 function setKindleState(state, reason) {
+  const notes = copy.kindleNotes || {};
+  const failedNotes = copy.kindleFailedNotes || {};
+  const announces = copy.kindleAnnounce || {};
   kindleButton.dataset.state = state;
-  let note = KINDLE_NOTES[state] || "";
+  let note = notes[state] || "";
   let error = false;
   if (state === "failed") {
-    note = KINDLE_FAILED_NOTES[reason] || KINDLE_FAILED_NOTES.other;
+    note = failedNotes[reason] || failedNotes.other || "";
     error = true;
   } else if (state === "expired") {
     error = true;
@@ -215,7 +182,7 @@ function setKindleState(state, reason) {
   }
 
   if (state === "preparing" || state === "saved") {
-    announce(KINDLE_ANNOUNCE[state]);
+    announce(announces[state]);
   } else if (state === "failed" || state === "expired") {
     announce(note);
   }
@@ -240,62 +207,24 @@ function saveKindleFile(blob) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-async function readKindleError(response) {
-  let code = "";
-  try {
-    const body = await response.json();
-    if (body && typeof body === "object" && typeof body.code === "string") {
-      code = body.code;
-    }
-  } catch {
-    /* not JSON; the status still distinguishes busy */
-  }
-  return code;
-}
-
-async function requestKindle() {
-  if (!resultJobId) return;
+function requestKindle() {
+  if (!resultHandle || typeof engine.kindle !== "function") return;
   const seq = ++kindleSeq;
   setKindleState("preparing");
 
-  let response;
-  try {
-    response = await fetch("/api/jobs/" + encodeURIComponent(resultJobId) + "/azw3", { cache: "no-store" });
-  } catch {
-    if (seq !== kindleSeq) return;
-    setKindleState("failed", "unreachable");
-    return;
-  }
-  if (seq !== kindleSeq) return;
-
-  if (!response.ok) {
-    const code = await readKindleError(response);
-    if (seq !== kindleSeq) return;
-    if (code === "not-found") {
-      setKindleState("expired");
-      return;
+  engine.kindle(resultHandle).then(
+    (blob) => {
+      if (seq !== kindleSeq) return;
+      kindleBlob = blob;
+      setKindleState("saved");
+      saveKindleFile(blob);
+    },
+    (error) => {
+      if (seq !== kindleSeq) return;
+      const reason = error && error.reason ? error.reason : "other";
+      setKindleState("failed", reason);
     }
-    if (response.status === 503) {
-      setKindleState("failed", "busy");
-      return;
-    }
-    setKindleState("failed", "other");
-    return;
-  }
-
-  let blob;
-  try {
-    blob = await response.blob();
-  } catch {
-    if (seq !== kindleSeq) return;
-    setKindleState("failed", "unreachable");
-    return;
-  }
-  if (seq !== kindleSeq) return;
-
-  kindleBlob = blob;
-  setKindleState("saved");
-  saveKindleFile(blob);
+  );
 }
 
 function isPDF(file) {
@@ -349,6 +278,16 @@ function setWorkingHeading(text) {
   if (runHeading === text) return;
   runHeading = text;
   workingTitle.textContent = text;
+}
+
+function setWorkingNote(text) {
+  if (!text) {
+    workingNote.textContent = "";
+    workingNote.hidden = true;
+    return;
+  }
+  workingNote.textContent = text;
+  workingNote.hidden = false;
 }
 
 function setTitleForHeading(heading) {
@@ -415,12 +354,29 @@ function resetRun() {
   stopClock();
   resetSteps();
   clearMap();
-  runPhase = "uploading";
+  runPhase = "opening";
+  runWaiting = false;
   runHeading = "";
-  setWorkingHeading("Uploading…");
+  setWorkingHeading(copy.uploadHeading);
+  setWorkingNote("");
   lastAnnouncedPhase = "";
   mapRestartedForRendering = false;
   elapsed.textContent = "0:00 elapsed";
+}
+
+function showWaiting() {
+  runWaiting = true;
+  clearMap();
+  setWorkingHeading(copy.waitHeading);
+  setTitleForHeading(copy.waitHeading);
+  setWorkingNote(copy.waitNote);
+  announceStage("waiting", copy.waitAnnounce);
+}
+
+function beginConverting() {
+  if (!runWaiting) return;
+  runWaiting = false;
+  setWorkingNote(copy.workingNote);
 }
 
 function releaseResult() {
@@ -430,12 +386,12 @@ function releaseResult() {
   }
   download.removeAttribute("href");
   download.removeAttribute("download");
-  resultJobId = null;
+  resultHandle = null;
   resetKindle();
 }
 
 function openPicker() {
-  if (runActive) return;
+  if (!engine.supported || runActive) return;
   fileInput.value = "";
   fileInput.click();
 }
@@ -451,12 +407,12 @@ fileInput.addEventListener("change", () => {
 });
 
 function handleChosenFile(file) {
-  if (!file || runActive) return;
+  if (!engine.supported || !file || runActive) return;
   if (!isPDF(file)) {
     runToken++;
     stopClock();
     runActive = false;
-    runJobId = null;
+    activeRun = null;
     currentFile = file;
     currentPassword = "";
     runAttemptedPassword = false;
@@ -467,14 +423,9 @@ function handleChosenFile(file) {
   startConversion(file, "", false);
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-async function startConversion(file, password, fromPassword) {
+function startConversion(file, password, fromPassword) {
   const token = ++runToken;
   runActive = true;
-  runJobId = null;
   currentFile = file;
   currentPassword = password || "";
   runAttemptedPassword = fromPassword || currentPassword !== "";
@@ -484,112 +435,49 @@ async function startConversion(file, password, fromPassword) {
   workingFile.textContent = file.name;
   workingSize.textContent = formatSize(file.size);
   showView("working");
-  document.title = "Uploading… · " + file.name;
+  document.title = copy.uploadHeading + " · " + file.name;
   announce("Conversion started.");
   startClock(token);
 
-  const body = new FormData();
-  body.append("file", file);
-  if (currentPassword) body.append("password", currentPassword);
-
-  let response;
-  try {
-    response = await fetch("/api/jobs", { method: "POST", body });
-  } catch {
+  const handle = engine.start(file, currentPassword, (status) => {
     if (token !== runToken) return;
-    failRun(token, { code: "network", message: "" });
-    return;
+    handleStatus(token, status);
+  });
+  activeRun = handle;
+  if (token !== runToken || !runActive) return;
+  if (handle && handle.waiting && copy.waitHeading) {
+    showWaiting();
+  } else {
+    setWorkingNote(copy.workingNote);
   }
-  if (token !== runToken) {
-    // Canceled during upload: let the job settle, then remove it.
-    discardJobResponse(response);
-    return;
-  }
-  if (!response.ok) {
-    const error = await readError(response);
-    if (token !== runToken) return;
-    failRun(token, error);
-    return;
-  }
-
-  let status;
-  try {
-    status = await response.json();
-  } catch {
-    if (token !== runToken) return;
-    failRun(token, { code: "internal", message: "Conversion failed." });
-    return;
-  }
-  if (token !== runToken) {
-    if (status && status.id) deleteJob(status.id);
-    return;
-  }
-  if (!status || !status.id) {
-    failRun(token, { code: "internal", message: "Conversion failed." });
-    return;
-  }
-  runJobId = status.id;
-  await pollRun(token, status.id, status);
 }
 
-async function pollRun(token, id, first) {
-  let status = first;
-  for (;;) {
-    if (token !== runToken) return;
-    if (status.state === "error") {
-      failRun(token, {
-        code: status.code || "",
-        message: status.error || "Conversion failed.",
-      });
-      return;
-    }
-    if (status.state === "canceled") {
-      cancelFromServer(token);
-      return;
-    }
-    if (status.state === "done") {
-      await finishRun(token, status);
-      return;
-    }
-    renderWorkingStatus(status);
-
-    await sleep(400);
-    if (token !== runToken) return;
-
-    let response;
-    try {
-      response = await fetch("/api/jobs/" + encodeURIComponent(id), { cache: "no-store" });
-    } catch {
-      if (token !== runToken) return;
-      failRun(token, { code: "network", message: "" });
-      return;
-    }
-    if (token !== runToken) return;
-    if (!response.ok) {
-      const error = await readError(response);
-      if (token !== runToken) return;
-      failRun(token, error);
-      return;
-    }
-    try {
-      status = await response.json();
-    } catch {
-      if (token !== runToken) return;
-      failRun(token, { code: "internal", message: "Conversion failed." });
-      return;
-    }
+function handleStatus(token, status) {
+  if (token !== runToken || !status) return;
+  if (status.state === "error") {
+    failRun(token, { code: status.code || "", message: status.error || "" });
+    return;
   }
+  if (status.state === "canceled") {
+    cancelFromRun(token);
+    return;
+  }
+  if (status.state === "done") {
+    finishRun(token, status);
+    return;
+  }
+  renderWorkingStatus(status);
 }
 
 function renderWorkingStatus(status) {
   if (status.state === "queued") {
-    const heading = "Waiting for a free converter…";
-    setWorkingHeading(heading);
-    setTitleForHeading(heading);
-    announceStage("queued", "Waiting for a free converter.");
+    setWorkingHeading(copy.queuedHeading);
+    setTitleForHeading(copy.queuedHeading);
+    announceStage("queued", copy.queuedAnnounce);
     return;
   }
   if (status.state !== "running") return;
+  beginConverting();
 
   const rawStage = typeof status.stage === "string" ? status.stage : "";
   const phase = rawStage === "" ? "opening" : rawStage;
@@ -616,16 +504,16 @@ function renderWorkingStatus(status) {
     return;
   }
 
-  let heading = runHeading || "Opening the PDF…";
+  let heading = runHeading || copy.openingHeading;
   let hasPageCount = false;
   if (rawStage === "") {
-    heading = "Opening the PDF…";
+    heading = copy.openingHeading;
   } else if (rawStage === "reading") {
     if (total > 0) {
       heading = "Reading page " + mapFilled + " of " + total;
       hasPageCount = true;
     } else {
-      heading = "Opening the PDF…";
+      heading = copy.openingHeading;
     }
   } else if (rawStage === "laying out") {
     heading = "Laying out the book…";
@@ -659,39 +547,17 @@ function renderWorkingStatus(status) {
   else if (rawStage === "validating") announceStage("validating", "Checking the EPUB.");
 }
 
-async function finishRun(token, status) {
-  const id = status.id || runJobId;
-  let response;
-  try {
-    response = await fetch("/api/jobs/" + encodeURIComponent(id) + "/epub", { cache: "no-store" });
-  } catch {
-    if (token !== runToken) return;
-    failRun(token, { code: "network", message: "" });
-    return;
-  }
+function finishRun(token, status) {
   if (token !== runToken) return;
-  if (!response.ok) {
-    const error = await readError(response);
-    if (token !== runToken) return;
-    failRun(token, error);
+  const blob = status && status.epub;
+  if (!blob) {
+    failRun(token, { code: "internal", message: "" });
     return;
   }
-
-  let blob;
-  try {
-    blob = await response.blob();
-  } catch {
-    if (token !== runToken) return;
-    failRun(token, { code: "network", message: "" });
-    return;
-  }
-  if (token !== runToken) return;
-
   stopClock();
   runActive = false;
-  runJobId = null;
   releaseResult();
-  resultJobId = id;
+  resultHandle = activeRun;
   objectURL = URL.createObjectURL(blob);
   renderResult(status, blob.size);
   showView("result");
@@ -783,7 +649,7 @@ function failRun(token, error) {
   if (token !== runToken) return;
   stopClock();
   runActive = false;
-  runJobId = null;
+  activeRun = null;
   const code = error && error.code ? error.code : "";
   const message = error && error.message ? error.message : "";
   if (code === "password" || code === "password-too-long") {
@@ -794,7 +660,7 @@ function failRun(token, error) {
 }
 
 function showPassword(message, code) {
-  const text = message || "This PDF is password-protected. Enter its password to continue.";
+  const text = message || copy.passwordPrompt;
   passwordFile.textContent = currentFile ? currentFile.name : "";
   passwordSize.textContent = currentFile ? formatSize(currentFile.size) : "";
   passwordInput.value = "";
@@ -812,11 +678,22 @@ function showPassword(message, code) {
   showView("password");
 }
 
+function failureSpec(code) {
+  return copy.failed && copy.failed[code];
+}
+
 function showFailed(code, message) {
-  let heading = message || "Conversion failed";
-  if (code === "network") heading = "Reflow is not responding";
-  else if (code === "not-found") heading = "This conversion has expired";
-  const hint = FAILED_HINTS[code] || FALLBACK_HINT;
+  const spec = failureSpec(code);
+  let heading = message || copy.failedFallbackHeading;
+  if (spec && spec.heading) heading = spec.heading;
+  else if (copy.failedHeadings && copy.failedHeadings[code]) heading = copy.failedHeadings[code];
+  const hint =
+    (spec && spec.hint) ||
+    (copy.failedHints && copy.failedHints[code]) ||
+    copy.fallbackHint;
+  failedFileLine.hidden = !!(spec && spec.hideFile);
+  failedActions.hidden = !!(spec && spec.hideActions);
+  failedChoose.hidden = !!(spec && spec.hideChoose);
   failedFile.textContent = currentFile ? currentFile.name : "";
   failedSize.textContent = currentFile ? formatSize(currentFile.size) : "";
   failedTitle.textContent = heading;
@@ -828,79 +705,30 @@ function showFailed(code, message) {
 }
 
 function canRetry(code) {
-  return RETRY_CODES.has(code) || !KNOWN_CODES.has(code);
-}
-
-async function readError(response) {
-  let message = "";
-  let code = "";
-  try {
-    const body = await response.json();
-    if (body && typeof body === "object") {
-      if (typeof body.error === "string") message = body.error;
-      if (typeof body.code === "string") code = body.code;
-    }
-  } catch {
-    /* not JSON; fall back to the status code */
-  }
-  if (!code) {
-    if (response.status === 413) code = "too-large";
-    else if (response.status === 503) code = "busy";
-    else if (response.status === 404) code = "not-found";
-    else if (response.status === 409) code = "not-ready";
-    else if (response.status >= 500) code = "internal";
-  }
-  if (!message) {
-    if (code === "too-large") message = "That file is too large.";
-    else if (code === "too-many-pages") message = "This PDF has more pages than the limit.";
-    else if (code === "invalid") message = "This file is not a readable PDF.";
-    else if (code === "no-text") message = "This PDF has no extractable text.";
-    else if (code === "timeout") message = "The conversion timed out.";
-    else if (code === "busy") message = "The converter is busy. Try again in a moment.";
-    else if (code === "not-found") message = "No such conversion.";
-    else if (code === "not-ready") message = "That conversion is not finished yet.";
-    else if (code === "password") message = "This PDF is password-protected. Enter its password to continue.";
-    else if (code === "password-too-long") message = "That password is too long.";
-    else message = "Conversion failed.";
-  }
-  return { code, message };
-}
-
-function deleteJob(id) {
-  if (!id) return;
-  fetch("/api/jobs/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => {
-    /* the job expires on its own */
-  });
-}
-
-async function discardJobResponse(response) {
-  if (!response || !response.ok) return;
-  try {
-    const body = await response.json();
-    if (body && body.id) deleteJob(body.id);
-  } catch {
-    /* no job id to clean up */
-  }
+  const spec = failureSpec(code);
+  if (spec && typeof spec.retry === "boolean") return spec.retry;
+  if (copy.retryCodes && copy.retryCodes.includes(code)) return true;
+  if (copy.retryUnknown) return !(copy.knownCodes && copy.knownCodes.includes(code));
+  return false;
 }
 
 function cancelRun() {
   if (!runActive) return;
-  const id = runJobId;
   runToken++;
   runActive = false;
-  runJobId = null;
   stopClock();
-  if (id) deleteJob(id);
+  if (activeRun && typeof activeRun.cancel === "function") activeRun.cancel();
+  activeRun = null;
   document.title = "Reflow: PDF to EPUB 3";
   showView("idle");
   announce("Conversion canceled.");
 }
 
-function cancelFromServer(token) {
+function cancelFromRun(token) {
   if (token !== runToken) return;
   runToken++;
   runActive = false;
-  runJobId = null;
+  activeRun = null;
   stopClock();
   document.title = "Reflow: PDF to EPUB 3";
   showView("idle");
@@ -955,14 +783,14 @@ function clearDrag() {
 }
 
 window.addEventListener("dragenter", (event) => {
-  if (!hasFiles(event)) return;
+  if (!engine.supported || !hasFiles(event)) return;
   event.preventDefault();
   dragDepth++;
   if (!runActive) stage.classList.add("is-over");
 });
 
 window.addEventListener("dragover", (event) => {
-  if (!hasFiles(event)) return;
+  if (!engine.supported || !hasFiles(event)) return;
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = runActive ? "none" : "copy";
   if (runActive) stage.classList.remove("is-over");
@@ -978,7 +806,7 @@ window.addEventListener("dragleave", (event) => {
 window.addEventListener("drop", (event) => {
   event.preventDefault();
   clearDrag();
-  if (runActive) return;
+  if (!engine.supported || runActive) return;
   const files = event.dataTransfer && event.dataTransfer.files;
   if (files && files.length > 0) handleChosenFile(files[0]);
 });
@@ -989,5 +817,10 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") clearDrag();
 });
 
-showView("idle");
+applyCopy();
 resetKindle();
+if (engine.supported) {
+  showView("idle");
+} else {
+  showFailed("unsupported", "");
+}
