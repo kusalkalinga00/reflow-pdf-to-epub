@@ -964,3 +964,47 @@ func TestBuiltinCapsRecordedMessages(t *testing.T) {
 		t.Errorf("last message = %q, want it to say findings were left out", last.Message)
 	}
 }
+
+func TestBuiltinAcceptsPercentEncodedUnicodeAndOddIdentifiers(t *testing.T) {
+	const (
+		oldName = "text/chapter-002.xhtml"
+		newName = "text/chápter (002).xhtml"
+		encoded = "text/ch%C3%A1pter%20%28002%29.xhtml"
+	)
+
+	entries := readEntries(t, goodBook(t))
+	for i := range entries {
+		switch entries[i].name {
+		case "OEBPS/text/chapter-001.xhtml":
+			body := string(entries[i].data)
+			body = replace(t, `<p>The road bent north.</p>`,
+				`<p>The road bent north.`+
+					`<span id="página-1"></span>`+
+					`<span id="页面-①"></span>`+
+					`<span id="sec.1+odd&amp;2"></span>`+
+					`<span id="100%"></span>`+
+					`<a href="#p%C3%A1gina-1">a</a>`+
+					`<a href="#页面-①">b</a>`+
+					`<a href="#sec.1+odd&amp;2">c</a>`+
+					`<a href="#100%25">d</a></p>`)(body)
+			entries[i].data = []byte(body)
+		case "OEBPS/text/chapter-002.xhtml":
+			entries[i].name = "OEBPS/" + newName
+		case "OEBPS/package.opf":
+			entries[i].data = []byte(replace(t, `href="`+oldName+`"`, `href="`+encoded+`"`)(string(entries[i].data)))
+		case "OEBPS/nav.xhtml":
+			entries[i].data = []byte(replaceAll(t, oldName, encoded)(string(entries[i].data)))
+		case "OEBPS/toc.ncx":
+			entries[i].data = []byte(replaceAll(t, oldName, encoded)(string(entries[i].data)))
+		}
+	}
+
+	checker := validate.Builtin{}
+	report, err := checker.CheckBook(context.Background(), writeEntries(t, entries))
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("encoded, unicode or odd identifiers were rejected: %s", checker.Summary(report))
+	}
+}
