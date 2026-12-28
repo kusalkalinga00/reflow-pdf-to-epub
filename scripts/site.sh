@@ -112,6 +112,38 @@ cp "$pdfium_dir/LICENSE" dist/site/licenses/pdfium/LICENSE
 cp -R "$pdfium_license_dir" dist/site/licenses/pdfium/licenses
 cp "$go_license" dist/site/licenses/go/LICENSE
 
+# Every Go module whose packages are linked into app.wasm gets its own licence
+# directory, taken from the module directory Go itself resolves for the js
+# build. A linked module without a licence file fails the build.
+linked_modules="$(GOOS=js GOARCH=wasm CGO_ENABLED=0 go list -modfile=.browser/go.mod -deps \
+	-f '{{if .Module}}{{.Module.Path}}|{{.Module.Dir}}{{end}}' ./browser | sort -u)"
+[ -n "$linked_modules" ] || missing "go list -deps" "linked Go modules"
+while IFS='|' read -r module_path module_dir; do
+	[ -n "$module_path" ] || continue
+	[ -d "$module_dir" ] || missing "$module_dir" "linked Go module $module_path"
+	dest="dist/site/licenses/go-modules/$module_path"
+	mkdir -p "$dest"
+	license_found=0
+	for f in "$module_dir"/*; do
+		[ -f "$f" ] || continue
+		base="$(basename "$f")"
+		lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+		case "$lower" in
+		license* | licence* | copying*)
+			cp "$f" "$dest/$base"
+			license_found=1
+			;;
+		notice*)
+			cp "$f" "$dest/$base"
+			;;
+		esac
+	done
+	if [ "$license_found" -ne 1 ]; then
+		echo "site: linked Go module $module_path has no licence file in $module_dir" >&2
+		exit 1
+	fi
+done <<<"$linked_modules"
+
 require_file dist/site/pdfium-signatures.js "generated PDFium export signatures"
 # The static hosts cap any single file at 25 MiB (26,214,400 bytes), so site.sh
 # fails when a wasm module reaches that limit. app.wasm sits just below it
