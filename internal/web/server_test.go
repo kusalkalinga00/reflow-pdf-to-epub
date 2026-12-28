@@ -995,6 +995,11 @@ func TestIndexUsesOnlyRelativeURLs(t *testing.T) {
 	if strings.Index(index, `src="engine.js"`) > strings.Index(index, `src="app.js"`) {
 		t.Error("index.html loads app.js before engine.js")
 	}
+	for _, tag := range regexp.MustCompile(`(?is)<script\b[^>]*>`).FindAllString(index, -1) {
+		if !strings.Contains(tag, "defer") || !strings.Contains(tag, `blocking="render"`) {
+			t.Errorf("script tag %q must be deferred and block rendering", tag)
+		}
+	}
 }
 
 func TestIndexHasMetaCSPAndWorkingNote(t *testing.T) {

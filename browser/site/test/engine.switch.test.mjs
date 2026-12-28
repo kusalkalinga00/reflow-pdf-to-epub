@@ -213,6 +213,7 @@ test("index.html switches engines with relative URLs and safe CSP", () => {
   assert.equal(indexSource.includes('href="/app.css"'), false);
   assert.equal(indexSource.includes('src="/app.js"'), false);
   assert.equal(indexSource.indexOf('src="engine.js"') < indexSource.indexOf('src="app.js"'), true);
+  assert.equal((indexSource.match(/<script\b[^>]*>/g) || []).every((tag) => tag.includes("defer") && tag.includes('blocking="render"')), true);
 
   const meta = indexSource.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/);
   assert.ok(meta);
