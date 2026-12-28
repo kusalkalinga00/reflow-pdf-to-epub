@@ -150,7 +150,6 @@ func (c *EpubCheck) Check(ctx context.Context, path string) (Report, error) {
 		Errors:   payload.Checker.Errors,
 		Warnings: payload.Checker.Warnings,
 		Messages: payload.Messages,
-		source:   "epubcheck",
 	}, nil
 }
 
