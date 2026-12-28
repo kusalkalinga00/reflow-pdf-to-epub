@@ -881,8 +881,8 @@ go-pdfium (MIT), and at runtime Tesseract (Apache-2.0) and EPUBCheck
 installed, and where each licence text lives. The container image carries the
 full set under `/usr/share/doc/reflow/`. The static site built by `make site`
 ships PDFium as WebAssembly, go-pdfium's browser host, and Go's `wasm_exec.js`
-and runtime; its `licenses/` directory carries the Reflow, Go, go-pdfium and
-PDFium licence texts.
+and runtime; its `licenses/` directory carries the licence texts of Reflow, Go,
+go-pdfium, PDFium and every Go module linked into `app.wasm`.
 
 AZW3 output runs kindling-cli, a separate MIT-licensed program installed
 beside Reflow rather than linked into the binary; its own licence and dependency

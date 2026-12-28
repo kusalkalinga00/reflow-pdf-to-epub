@@ -25,7 +25,8 @@ above, it redistributes:
 | Go runtime and `wasm_exec.js` | Go 1.27 | BSD-3-Clause | The Go runtime inside `dist/site/app.wasm` and the loader `dist/site/wasm_exec.js`; licence at `dist/site/licenses/go/LICENSE`. |
 
 `dist/site/licenses/` also holds Reflow's `LICENSE`, `NOTICE` and `THIRD_PARTY.md`, go-pdfium's
-`LICENSE`, and PDFium's `LICENSE` with its `licenses/` directory.
+`LICENSE`, PDFium's `LICENSE` with its `licenses/` directory, and the licence of every Go module
+linked into `app.wasm` under `go-modules/`.
 
 ## Used at runtime, installed separately
 
