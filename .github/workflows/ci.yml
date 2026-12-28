@@ -87,6 +87,12 @@ jobs:
           ./scripts/epubcheck.sh
           echo "EPUBCHECK_JAR=$PWD/.epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
 
+      - name: Install kindling
+        run: |
+          ./scripts/kindling.sh
+          echo "KINDLING_BIN=$PWD/.kindling/kindling-0.46.4/kindling-cli" >> "$GITHUB_ENV"
+          echo "REFLOW_REQUIRE_KINDLING=1" >> "$GITHUB_ENV"
+
       - name: Install Tesseract
         run: |
           sudo apt-get update
@@ -159,6 +165,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm reflow:ci version
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec --entrypoint kindling-cli reflow:ci --version
           docker run -d --rm --name reflow-ci -p 127.0.0.1:8080:8080 reflow:ci
           trap 'docker stop reflow-ci >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 30); do
