@@ -1,5 +1,52 @@
 # syntax=docker/dockerfile:1
 
+# kindling-cli turns a finished EPUB into AZW3. The pinned crate needs Rust
+# 1.88, so it is built here and copied into the runtime stage. Nothing from
+# the Reflow source is copied in, so source edits reuse this stage's cache.
+FROM rust:1.88-bookworm AS kindling
+
+RUN cargo install kindling-mobi --version 0.46.4 --locked --root /out
+
+# Collect every crate's licence files and index them, because eleven of them
+# publish no licence file and their terms are still in force. The index names
+# the licence declared in each Cargo.toml and where its source lives.
+RUN set -eu; \
+	cargo_home="${CARGO_HOME:-/usr/local/cargo}"; \
+	mkdir -p /out/licenses; \
+	: > /out/CRATES.body; \
+	for reg in "$cargo_home"/registry/src/*/; do \
+		[ -d "$reg" ] || continue; \
+		for crate in "$reg"*/; do \
+			[ -f "$crate/Cargo.toml" ] || continue; \
+			info=$(awk ' \
+				/^\[package\]/ { pkg=1; next } \
+				/^\[/ { pkg=0 } \
+				pkg && /^name = "/ { s=$0; sub(/^name = "/, "", s); sub(/".*$/, "", s); name=s } \
+				pkg && /^version = "/ { s=$0; sub(/^version = "/, "", s); sub(/".*$/, "", s); version=s } \
+				pkg && /^license = "/ { s=$0; sub(/^license = "/, "", s); sub(/".*$/, "", s); license=s } \
+				END { print name; print version; print license } \
+			' "$crate/Cargo.toml"); \
+			name=$(printf '%s\n' "$info" | sed -n '1p'); \
+			version=$(printf '%s\n' "$info" | sed -n '2p'); \
+			license=$(printf '%s\n' "$info" | sed -n '3p'); \
+			id="$name-$version"; \
+			for f in "$crate"*; do \
+				[ -f "$f" ] || continue; \
+				lower=$(basename "$f" | tr '[:upper:]' '[:lower:]'); \
+				case "$lower" in \
+				license*|licence*|copying*|notice*|unlicense*) \
+					mkdir -p "/out/licenses/$id"; \
+					cp "$f" "/out/licenses/$id/";; \
+				esac; \
+			done; \
+			printf '%s\t%s\thttps://crates.io/crates/%s/%s\n' \
+				"$id" "$license" "$name" "$version" >> /out/CRATES.body; \
+		done; \
+	done; \
+	LC_ALL=C sort -o /out/CRATES.body /out/CRATES.body; \
+	{ printf 'crate\tlicense\tsource\n'; cat /out/CRATES.body; } > /out/licenses/CRATES.tsv; \
+	rm /out/CRATES.body
+
 # Reflow needs CGO (PDFium) and shells out to Tesseract and EPUBCheck, so the
 # image is built for its target platform and the runtime carries those tools.
 FROM golang:1.27-bookworm AS build
@@ -77,6 +124,15 @@ COPY --from=build /out/epubcheck /opt/epubcheck
 ENV EPUBCHECK_JAR=/opt/epubcheck/epubcheck.jar
 
 COPY --from=build /out/reflow /usr/local/bin/reflow
+
+# kindling-cli runs as a separate process and links none of Reflow's code.
+# Its crate index and licence texts come from the build stage; the two
+# multi-crate licences are copied too, so the set is complete even if the
+# slim base drops /usr/share/common-licenses.
+COPY --from=kindling /out/bin/kindling-cli /usr/local/bin/kindling-cli
+ENV KINDLING_BIN=/usr/local/bin/kindling-cli
+COPY --from=kindling /out/licenses /usr/share/doc/reflow/kindling
+COPY --from=kindling /usr/share/common-licenses/Apache-2.0 /usr/share/common-licenses/MPL-2.0 /usr/share/doc/reflow/kindling/
 
 # Apache-2.0 requires the licence and NOTICE to travel with copies of the
 # software, and the bundled PDFium builds carry their own licence set.
