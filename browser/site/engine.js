@@ -174,6 +174,7 @@
     let canceled = false;
     let settled = false;
     let worker = null;
+    let workerSpoke = false;
 
     function terminate() {
       if (!worker) return;
@@ -202,11 +203,22 @@
       terminal({ state: "error", code: "internal", error: STOPPED_MESSAGE, kindle: false });
     }
 
+    function workerFailure() {
+      if (canceled || settled) return;
+      if (!workerSpoke) {
+        terminal({ state: "error", code: "load", error: SAFE_MESSAGES.load, kindle: false });
+        return;
+      }
+      crash();
+    }
+
     function attach(current) {
       current.onmessage = (event) => {
         if (canceled || settled) return;
+        workerSpoke = true;
         const data = event && event.data;
         if (!data || typeof data !== "object") return;
+        if (data.type === "ready") return;
 
         if (data.type === "progress") {
           const total = Number(data.total) || 0;
@@ -252,11 +264,11 @@
 
       current.onerror = (event) => {
         if (event && typeof event.preventDefault === "function") event.preventDefault();
-        crash();
+        workerFailure();
       };
 
       current.onmessageerror = () => {
-        crash();
+        workerFailure();
       };
     }
 

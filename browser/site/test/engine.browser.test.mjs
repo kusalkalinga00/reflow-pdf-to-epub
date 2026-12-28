@@ -398,55 +398,82 @@ test("browser engine cancel during conversion terminates the worker and ignores 
   assert.equal(worker.terminatedCount, 1);
 });
 
-test("browser engine maps worker crash, messageerror and unknown codes to internal and retries with a fresh worker", async () => {
+test("browser engine maps a worker error before any message to load and after a message to internal", async () => {
   const env = makeEnv();
   await flush();
 
   const { file, reads } = makeFile();
-  const statuses = [];
-  env.engine.start(file, "", (status) => statuses.push(status));
+
+  const earlyCrash = [];
+  env.engine.start(file, "", (status) => earlyCrash.push(status));
   await flush();
   const worker1 = env.workers[0];
+  assert.equal(reads.count, 1);
+  worker1.crash("Error: failed to load script");
+  const loadFailure = earlyCrash.at(-1);
+  assert.equal(loadFailure.state, "error");
+  assert.equal(loadFailure.code, "load");
+  assert.equal(loadFailure.error, "The converter didn’t download");
+  assert.equal(loadFailure.error.includes("exploded"), false);
+  assert.equal(worker1.terminatedCount, 1);
 
-  worker1.send({ type: "error", code: "mystery", message: "TypeError: raw exception text" });
-  const unknown = statuses.at(-1);
+  const earlyMessageError = [];
+  env.engine.start(file, "", (status) => earlyMessageError.push(status));
+  await flush();
+  const worker2 = env.workers[1];
+  assert.notEqual(worker2, worker1);
+  worker2.messageError();
+  assert.equal(earlyMessageError.at(-1).code, "load");
+  assert.equal(worker2.terminatedCount, 1);
+
+  const readyStatuses = [];
+  env.engine.start(file, "", (status) => readyStatuses.push(status));
+  await flush();
+  const worker3 = env.workers[2];
+  assert.notEqual(worker3, worker2);
+  assert.equal(worker3.messages.length, 1);
+  const beforeReady = readyStatuses.length;
+  worker3.send({ type: "ready" });
+  assert.equal(readyStatuses.length, beforeReady);
+  assert.equal(worker3.messages[0].message.type, "convert");
+  worker3.crash("Error: exploded after ready");
+  const crashedAfterReady = readyStatuses.at(-1);
+  assert.equal(crashedAfterReady.state, "error");
+  assert.equal(crashedAfterReady.code, "internal");
+  assert.equal(crashedAfterReady.error, "The converter stopped unexpectedly.");
+  assert.equal(worker3.terminatedCount, 1);
+
+  const messageErrorStatuses = [];
+  env.engine.start(file, "", (status) => messageErrorStatuses.push(status));
+  await flush();
+  const worker4 = env.workers[3];
+  worker4.send({ type: "ready" });
+  worker4.messageError();
+  assert.equal(messageErrorStatuses.at(-1).code, "internal");
+  assert.equal(worker4.terminatedCount, 1);
+
+  const unknownStatuses = [];
+  env.engine.start(file, "", (status) => unknownStatuses.push(status));
+  await flush();
+  const worker5 = env.workers[4];
+  worker5.send({ type: "error", code: "mystery", message: "TypeError: raw exception text" });
+  const unknown = unknownStatuses.at(-1);
   assert.equal(unknown.state, "error");
   assert.equal(unknown.code, "internal");
   assert.equal(unknown.error, "The converter stopped unexpectedly.");
   assert.equal(unknown.error.includes("raw"), false);
-  assert.equal(worker1.terminatedCount, 1);
-
-  const crashStatuses = [];
-  env.engine.start(file, "", (status) => crashStatuses.push(status));
-  await flush();
-  const worker2 = env.workers[1];
-  assert.notEqual(worker2, worker1);
-  assert.equal(reads.count, 2);
-
-  worker2.crash("Error: exploded");
-  const crashed = crashStatuses.at(-1);
-  assert.equal(crashed.state, "error");
-  assert.equal(crashed.code, "internal");
-  assert.equal(crashed.error, "The converter stopped unexpectedly.");
-  assert.equal(worker2.terminatedCount, 1);
-
-  const okStatuses = [];
-  env.engine.start(file, "", (status) => okStatuses.push(status));
-  await flush();
-  const worker3 = env.workers[2];
-  assert.notEqual(worker3, worker2);
-  worker3.messageError();
-  assert.equal(okStatuses.at(-1).code, "internal");
-  assert.equal(worker3.terminatedCount, 1);
+  assert.equal(worker5.terminatedCount, 1);
 
   const finalStatuses = [];
   env.engine.start(file, "", (status) => finalStatuses.push(status));
   await flush();
-  const worker4 = env.workers[3];
-  worker4.send({ type: "progress", stage: "reading", done: 1, total: 1 });
-  worker4.send({ type: "done", epub: new Uint8Array([9]).buffer, pages: 1, chapters: 1, quality: { score: 70 } });
+  const worker6 = env.workers[5];
+  worker6.send({ type: "ready" });
+  worker6.send({ type: "progress", stage: "reading", done: 1, total: 1 });
+  worker6.send({ type: "done", epub: new Uint8Array([9]).buffer, pages: 1, chapters: 1, quality: { score: 70 } });
   assert.equal(finalStatuses.at(-1).state, "done");
   assert.equal(finalStatuses.at(-1).epub.size, 1);
+  assert.equal(reads.count, 6);
 });
 
 test("browser engine asks for a password, re-reads the file and uses a fresh worker on each attempt", async () => {
