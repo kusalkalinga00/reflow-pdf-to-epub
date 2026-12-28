@@ -55,14 +55,15 @@ type Options struct {
 
 // Server serves the UI and the conversion endpoint.
 type Server struct {
-	converter   Converter
-	maxUpload   int64
-	timeout     time.Duration
-	slots       chan struct{}
-	kindle      KindleBuilder
-	kindleSlots chan struct{}
-	jobs        *jobStore
-	handler     http.Handler
+	converter     Converter
+	maxUpload     int64
+	timeout       time.Duration
+	slots         chan struct{}
+	kindle        KindleBuilder
+	kindleSlots   chan struct{}
+	kindleTimeout time.Duration
+	jobs          *jobStore
+	handler       http.Handler
 }
 
 // New builds a Server.
@@ -78,13 +79,14 @@ func New(converter Converter, opts Options) *Server {
 	}
 
 	s := &Server{
-		converter:   converter,
-		maxUpload:   opts.MaxUpload,
-		timeout:     opts.ConvertTimeout,
-		slots:       make(chan struct{}, opts.Concurrency),
-		kindle:      opts.Kindle,
-		kindleSlots: make(chan struct{}, 1),
-		jobs:        newJobStore(0, 0),
+		converter:     converter,
+		maxUpload:     opts.MaxUpload,
+		timeout:       opts.ConvertTimeout,
+		slots:         make(chan struct{}, opts.Concurrency),
+		kindle:        opts.Kindle,
+		kindleSlots:   make(chan struct{}, 1),
+		kindleTimeout: kindleBuildTimeout,
+		jobs:          newJobStore(0, 0),
 	}
 
 	mux := http.NewServeMux()

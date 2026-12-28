@@ -70,8 +70,12 @@ func (s *Server) handleJobAZW3(w http.ResponseWriter, r *http.Request) {
 	var ctx context.Context
 	start := false
 	if build == nil {
+		timeout := s.kindleTimeout
+		if timeout <= 0 {
+			timeout = kindleBuildTimeout
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), kindleBuildTimeout)
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
 		build = &kindleBuild{done: make(chan struct{}), cancel: cancel}
 		j.kindleBuild = build
 		start = true
@@ -127,7 +131,9 @@ func (s *Server) buildKindle(ctx context.Context, j *job, build *kindleBuild, ep
 		azw3, err = s.kindle.Build(ctx, epub)
 	}()
 
-	if err == nil && ctx.Err() != nil {
+	// A builder that was killed at its deadline should report the deadline as
+	// the timeout code; a file it did produce is still usable.
+	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
 
