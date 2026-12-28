@@ -109,8 +109,13 @@
           <dl class="facts num" id="facts"></dl>
           <div class="actions">
             <a class="btn" id="download" download>Download EPUB</a>
+            <button type="button" class="btn quiet swap" id="kindle" aria-describedby="kindle-note" data-state="idle" hidden>
+              <span id="kindle-label">Download for Kindle</span>
+              <span class="is-off" id="kindle-busy" aria-hidden="true">Preparing…</span>
+            </button>
             <button class="btn quiet" id="convert-another" type="button" data-choose>Convert another</button>
           </div>
+          <p class="note" id="kindle-note" hidden>AZW3 is for copying to a Kindle over USB. For Send to Kindle, use the EPUB.</p>
         </div>
         <section class="panel" aria-label="Quality report">
           <div class="verdict">

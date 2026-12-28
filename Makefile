@@ -1,4 +1,4 @@
-.PHONY: all build test vet fmt fmt-check tidy check run clean deps docker
+.PHONY: all build test vet fmt fmt-check tidy check run clean deps docker kindling
 
 BIN := reflow
 PKG := github.com/kusalkalinga00/reflow-pdf-to-epub
@@ -20,6 +20,17 @@ EPUBCHECK_VERSION ?= 5.4.0
 EPUBCHECK_JAR := $(EPUBCHECK_DIR)/epubcheck-$(EPUBCHECK_VERSION)/epubcheck.jar
 export EPUBCHECK_JAR
 
+# kindling-cli turns a finished EPUB into AZW3. It is optional, so build and
+# test work without it; export its path only when it is already installed so
+# the tests that need it run, and never override a caller's choice.
+KINDLING_DIR ?= $(CURDIR)/.kindling
+KINDLING_VERSION ?= 0.46.4
+KINDLING_CLI := $(KINDLING_DIR)/kindling-$(KINDLING_VERSION)/kindling-cli
+ifneq ($(wildcard $(KINDLING_CLI)),)
+KINDLING_BIN ?= $(KINDLING_CLI)
+export KINDLING_BIN
+endif
+
 all: check build
 
 ## deps: download the pinned PDFium SDK if it is not already present
@@ -30,6 +41,10 @@ $(PDFIUM_PC):
 
 $(EPUBCHECK_JAR):
 	EPUBCHECK_DIR=$(EPUBCHECK_DIR) EPUBCHECK_VERSION=$(EPUBCHECK_VERSION) ./scripts/epubcheck.sh
+
+## kindling: install the pinned kindling-cli into .kindling/ for AZW3 output
+kindling:
+	KINDLING_DIR=$(KINDLING_DIR) KINDLING_VERSION=$(KINDLING_VERSION) ./scripts/kindling.sh
 
 ## build: compile the CLI into bin/
 build: deps
@@ -100,4 +115,4 @@ clean:
 
 ## clean-all: remove build output and downloaded SDKs
 clean-all: clean
-	rm -rf $(PDFIUM_DIR) $(EPUBCHECK_DIR)
+	rm -rf $(PDFIUM_DIR) $(EPUBCHECK_DIR) $(KINDLING_DIR)

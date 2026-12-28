@@ -706,7 +706,9 @@ be shown, scope is cut, not the date — with the cut recorded in this document.
    third-party model?
 4. **Open-source strategy.** Publish the engine as a library from day one, or keep the
    differentiator closed? Affects architecture (clean public interface) and community.
-5. **Extra formats.** `.kepub`, `.azw3`, and `.docx` output — in scope for v1.1 or later?
+5. **Extra formats.** `.azw3` is answered: Kindle AZW3 output is built with
+   kindling-cli and verified against the EPUB, from the CLI (`-o book.azw3`) and
+   the web app. `.kepub` and `.docx` stay open — in scope for v1.1 or later?
 6. **Hosting region and vendor.** Single EU region? Which object store — R2, S3, B2?
 7. **Branding.** "Reflow" is a placeholder; the repo name suggests a family of small
    tools, which may argue for a shared shell and a distinct sub-brand.

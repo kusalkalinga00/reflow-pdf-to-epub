@@ -21,7 +21,8 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/kusalkalinga00/reflow-pdf-to-epub:latest
 ```
 
-Prefer a terminal? `reflow convert book.pdf -o book.epub` does the same job. See
+Prefer a terminal? `reflow convert book.pdf -o book.epub` does the same job, and
+`-o book.azw3` makes a Kindle file when kindling-cli is installed. See
 [Install and run](#install-and-run) for building from source.
 
 ---
@@ -222,6 +223,7 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 | Render | `render` | Paragraphs (split at first-line indents, wrapped maths joined), chapters, outline headings, footnotes, asides, equations, inline sub/superscripts, section and page anchors | Structure lost between extraction and the EPUB |
 | Assemble | `epub` | Container, OPF, nav, NCX, accessibility metadata, archive | A book a reader opens to a blank page |
 | Judge | `score`, `validate` | Tiers, score, issues, EPUBCheck | A book that validates nowhere but ships anyway |
+| Kindle | `kindle` | EPUB to AZW3 with kindling-cli, deterministic PalmDB timestamps, and a decoded comparison of text, images and contents | A Kindle file that silently drops content, differs between identical runs, or is handed over when it does not match |
 
 Every stage is a library call with its own tests, which is why the corpus can convert a 300-page
 book inside a unit-test budget.
@@ -385,9 +387,10 @@ them quietly.
 
 ## Install and run
 
-Reflow is one binary plus three things it shells out to: PDFium for rendering,
-Tesseract for scans and a JRE for EPUBCheck. The container image carries all of
-them, which is the shortest path from a clone to a working book.
+Reflow is one binary that needs PDFium for rendering and runs two other tools:
+Tesseract for scans and EPUBCheck on a JRE. AZW3 output also runs kindling-cli,
+which is optional. The container image carries all of them, which is the
+shortest path from a clone to a working book.
 
 ### Docker (recommended)
 
@@ -408,8 +411,9 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/kusalkalinga00/reflow-pdf-to-epub:latest
 ```
 
-The image is about 650 MB: PDFium, Tesseract and a headless JRE. OCR is English
-by default — extend the image with `tesseract-ocr-<lang>` for more languages.
+The image is about 650 MB: PDFium, Tesseract, a headless JRE and kindling-cli
+for AZW3. OCR is English by default — extend the image with
+`tesseract-ocr-<lang>` for more languages.
 `/healthz` answers for proxies and orchestrators.
 
 The package is public, so no login is needed to pull it. Images are published
@@ -460,6 +464,7 @@ Go 1.27+, a C toolchain, `pkg-config`, and optionally Tesseract and a JRE:
 
 ```sh
 make deps       # pinned PDFium SDK into .pdfium/ (gitignored)
+make kindling   # optional: pinned kindling-cli into .kindling/ for AZW3
 make build      # bin/reflow
 make check      # gofmt, go.mod tidy, vet, tests with -race
 make up         # or: make docker, then make docker-run
@@ -473,8 +478,12 @@ make run ARGS='inspect "a file with spaces.pdf"'   # paths with spaces
 the `ARGS=` form so the shell keeps it together.
 
 `make deps` also fetches EPUBCheck 5.4.0. Tesseract is optional: without it,
-scanned pages stay empty and the report says which pages are missing. Release
-archives are produced by `.github/workflows/release.yml` on a `v*` tag.
+scanned pages stay empty and the report says which pages are missing.
+`make kindling` installs the pinned kindling-cli separately and is never part
+of `make deps`, so build and test work without it; on Linux arm64 there is no
+prebuilt binary, so it builds kindling-mobi with cargo when cargo is installed.
+Release archives are produced by `.github/workflows/release.yml` on a `v*` tag
+and do not include kindling.
 
 ---
 
@@ -482,12 +491,18 @@ archives are produced by `.github/workflows/release.yml` on a `v*` tag.
 
 | Command | What it does |
 |---|---|
-| `reflow convert [-o file.epub] [-q] [-password pass] [-ocr] [-validate] <file.pdf>` | Convert a document |
+| `reflow convert [-o file.epub\|file.azw3] [-q] [-password pass] [-ocr] [-validate] <file.pdf>` | Convert a document; `.azw3` makes a Kindle file with kindling-cli |
 | `reflow inspect [-json] <file.pdf>` | Pages, version, size, title/author, encryption, tagging, outlines |
 | `reflow extract [-json] [-o file] [-layout] <file.pdf>` | The intermediate document model, for debugging extraction |
 | `reflow corpus [-dir folder] [-json] [-no-expect] [-reference]` | Run the quality corpus and print metrics |
 | `reflow serve [-addr host:port] [-jobs n] [-max-mb n] [-ocr] [-validate] [-user name] [-password pass]` | The local web app |
 | `reflow version` | Build metadata |
+
+With `-o book.azw3` (the extension is matched in any case) the same conversion is written as a
+Kindle AZW3; any other extension behaves as before and the default stays `.epub`. Every AZW3 is
+decoded again and its text, images and contents compared with the EPUB before it is handed over;
+a mismatch is refused. If kindling-cli is missing the command says how to install it before
+converting anything, and a failed build leaves no file behind.
 
 `inspect` is the cheap first look:
 
@@ -517,7 +532,9 @@ reflow serve
 
 A single page: choose a PDF or drop it anywhere and it converts at once — no settings, no Convert
 button. Watch the page map fill, cancel if you change your mind, and download the EPUB with its
-score, warnings and what carried over.
+score, warnings and what carried over. When kindling-cli is available there is also a Download
+for Kindle button for the AZW3; copy it to a Kindle over USB, while Send to Kindle takes the EPUB.
+The server says at startup whether Kindle downloads are on.
 
 **While it converts**, the page map fills in one cell per page:
 
@@ -530,7 +547,7 @@ score, warnings and what carried over.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-result-dark.png">
-  <img src="docs/screenshots/web-result.png" alt="The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 112 figures, 2 tables, 169 links, 94 out of 100 Structured, one warning under Worth checking and four notes under What carried over">
+  <img src="docs/screenshots/web-result.png" alt="The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 141 figures, 2 tables, 525 code blocks, 169 links, buttons for the EPUB and the Kindle file, 94 out of 100 Structured, one warning under Worth checking and six notes under What carried over">
 </picture>
 
 The same server has an API: one request that waits for the book, or a job you can poll and cancel
@@ -542,6 +559,7 @@ The same server has an API: one request that waits for the book, or a job you ca
 | `POST /api/jobs` | same upload → `202 {"id": ...}` |
 | `GET /api/jobs/{id}` | state, stage, page progress, score, error code |
 | `GET /api/jobs/{id}/epub` | the finished book; `409` until ready |
+| `GET /api/jobs/{id}/azw3` | the Kindle file, built on first request; `404` no such job or `kindle-unavailable`, `409` `not-ready`, `500` `kindle-failed`, `504` `timeout` |
 | `DELETE /api/jobs/{id}` | cancel a running conversion |
 
 A job reports real progress — `reading` with pages done and total (plus `rendering` for page-image
@@ -589,15 +607,16 @@ every job.
 │   ├── convert/           the pipeline
 │   ├── worker/            per-conversion child process and framed protocol
 │   ├── web/               local server, job API, single-page UI
+│   ├── kindle/            AZW3 build via kindling-cli, KF8 decoder, content verifier
 │   ├── testpdf/           deterministic PDF fixtures
 │   └── version/           build metadata
 ├── corpus/private/        real books and their truth (gitignored)
-├── scripts/               pinned PDFium and EPUBCheck downloads
-├── Dockerfile             the image: CLI + PDFium + Tesseract + JRE
+├── scripts/               pinned PDFium, EPUBCheck and kindling downloads
+├── Dockerfile             the image: CLI + PDFium + Tesseract + JRE + kindling-cli
 └── Makefile               deps · build · test · vet · check · docker
 ```
 
-About 28,600 lines of Go and 36,900 lines of tests in 24 packages; 904 test functions, run with
+About 30,800 lines of Go and 40,000 lines of tests in 25 packages; 966 test functions, run with
 `-race` in CI.
 
 ---
@@ -609,6 +628,8 @@ About 28,600 lines of Go and 36,900 lines of tests in 24 packages; 904 test func
 | `PKG_CONFIG_PATH` | build | Where PDFium's `.pc` file lives; `make` sets it |
 | `EPUBCHECK_JAR` | run | The EPUBCheck jar; without it validation is disabled and logged |
 | `EPUBCHECK_DIR` / `EPUBCHECK_VERSION` | build | Where `make deps` installs EPUBCheck, and which version |
+| `KINDLING_BIN` | run | The `kindling-cli` to use for AZW3 output. Unset, `PATH` and then `.kindling/` are searched; with none, Kindle output is off |
+| `KINDLING_DIR` / `KINDLING_VERSION` | build | Where `make kindling` installs kindling-cli, and which pinned version (`0.46.4`) |
 | `PDFIUM_DIR` / `PDFIUM_TAG` / `PDFIUM_VERSION` | build | Pinned PDFium (`chromium/8152`, `159.0.8152.0`) |
 | `REFLOW_USER` / `REFLOW_PASSWORD` | `serve` | HTTP Basic login for the web app and API; off until a password is set |
 | `REFLOW_PDFTOTEXT` | corpus | An alternative `pdftotext` for `-reference` mode |
@@ -645,6 +666,8 @@ between releases.
 **`epubcheck: validation disabled`** — `EPUBCHECK_JAR` points at nothing and no `epubcheck` is on
 `PATH`. Run `make deps`, or export the jar path. Validation is fail-closed only when it can run;
 when it cannot, the run says so instead of pretending.
+
+**The Kindle button is missing, or `reflow convert -o book.azw3` cannot find kindling** — kindling-cli was not found in `KINDLING_BIN`, on `PATH` or under `.kindling/`. Run `make kindling`, install kindling-cli, or set `KINDLING_BIN`; the server prints `reflow: Kindle downloads are off: ...` when it is unavailable. Kindle output is optional and EPUB conversion is unaffected.
 
 **A scanned page comes back empty** — Tesseract is not installed, or the language pack is missing.
 Install `tesseract-ocr`; the report already counts those pages as blank.
@@ -720,6 +743,13 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   are recovered as tables first, so the case is untested by the corpus.
 - **The strip rule assumes margin-aligned runs are headers.** A narrow sidebar running the whole
   page would misplace it.
+- **Kindle output is AZW3 (KF8) only.** There is no MOBI or KFX export. AZW3 is for copying to a
+  Kindle over USB, while Send to Kindle takes the EPUB; images over 128 KB are recompressed for
+  the standard view, with the originals kept for high-resolution screens.
+- **The Kindle contents and verifier have limits.** Contents entries follow their position in the
+  book, and labels are cut at 500 bytes. The verifier decodes the AZW3 and compares its text,
+  images and contents with the EPUB, but does not render the book, and it has not been checked on
+  a physical Kindle.
 - **`ace` is not wired.** Its Electron runner crashes on current Node and its Puppeteer runner
   needs a Chrome that is not present; the accessibility contract is enforced in the writer instead.
 - **Windows is not built.** PDFium exists for Windows, but the Tesseract and EPUBCheck paths have
@@ -738,3 +768,8 @@ go-pdfium (MIT), and at runtime Tesseract (Apache-2.0) and EPUBCheck
 (BSD-3-Clause). [THIRD_PARTY.md](THIRD_PARTY.md) says what is linked, what is
 installed, and where each licence text lives. The container image carries the
 full set under `/usr/share/doc/reflow/`.
+
+AZW3 output runs kindling-cli, a separate MIT-licensed program installed
+beside Reflow rather than linked into the binary; its own licence and dependency
+notices are under `/usr/share/doc/reflow/kindling/` in the image, and release
+archives do not include it.
