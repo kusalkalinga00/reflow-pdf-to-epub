@@ -84,3 +84,23 @@ func TestScanDocumentClassifiesKindleEmbedImages(t *testing.T) {
 		t.Errorf("stats = %+v, want total 3 embedded 1 unrewritten 2", stats)
 	}
 }
+
+func TestIndexClosingTagIsCaseInsensitiveWithoutBoundaryFalseMatches(t *testing.T) {
+	s := `<title>One</title><SCRIPT>x</SCRIPT><style>y</STYLE ><scriptx>no</scriptx>`
+	cases := []struct {
+		from int
+		name string
+		want int
+	}{
+		{1, "title", 10},
+		{20, "script", 27},
+		{40, "style", 44},
+		{60, "scriptx", 64},
+		{60, "script", -1},
+	}
+	for _, tc := range cases {
+		if got := indexClosingTag(s, tc.from, tc.name); got != tc.want {
+			t.Errorf("indexClosingTag(from=%d, name=%q) = %d, want %d", tc.from, tc.name, got, tc.want)
+		}
+	}
+}

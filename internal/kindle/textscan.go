@@ -245,24 +245,34 @@ func tagEnd(s string, from int) int {
 }
 
 func indexClosingTag(s string, from int, name string) int {
-	lower := strings.ToLower(s[from:])
-	needle := "</" + name
-	off := 0
-	for {
-		idx := strings.Index(lower[off:], needle)
-		if idx < 0 {
-			return -1
+	needleLen := len(name) + 2
+	for i := from; i+needleLen <= len(s); i++ {
+		if s[i] != '<' || s[i+1] != '/' {
+			continue
 		}
-		pos := from + off + idx
-		after := pos + len(needle)
+		match := true
+		for k := 0; k < len(name); k++ {
+			c := s[i+2+k]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != name[k] {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		after := i + needleLen
 		if after >= len(s) {
-			return pos
+			return i
 		}
 		if c := s[after]; c == '>' || c == '/' || isASCIIWhitespace(c) {
-			return pos
+			return i
 		}
-		off += idx + len(needle)
 	}
+	return -1
 }
 
 func appendNoSpace(b *strings.Builder, s string) {
