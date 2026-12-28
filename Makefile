@@ -1,4 +1,4 @@
-.PHONY: all build test vet fmt fmt-check tidy check run clean deps docker kindling
+.PHONY: all build test vet fmt fmt-check tidy check run clean deps docker kindling site
 
 BIN := reflow
 PKG := github.com/kusalkalinga00/reflow-pdf-to-epub
@@ -46,6 +46,10 @@ $(EPUBCHECK_JAR):
 kindling:
 	KINDLING_DIR=$(KINDLING_DIR) KINDLING_VERSION=$(KINDLING_VERSION) ./scripts/kindling.sh
 
+## site: build the static browser converter into dist/site
+site: deps
+	./scripts/site.sh
+
 ## build: compile the CLI into bin/
 build: deps
 	go build -trimpath -ldflags "-X $(PKG)/internal/version.Version=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)" -o bin/$(BIN) ./cmd/reflow
@@ -85,7 +89,7 @@ fmt:
 
 ## fmt-check: fail if any file needs formatting
 fmt-check:
-	@out="$$(gofmt -l .)"; \
+	@out="$$(find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"; \
 	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 ## tidy: verify go.mod and go.sum need no changes
@@ -111,7 +115,7 @@ run: deps
 
 ## clean: remove build output, keeping the PDFium download
 clean:
-	rm -rf bin
+	rm -rf bin dist
 
 ## clean-all: remove build output and downloaded SDKs
 clean-all: clean

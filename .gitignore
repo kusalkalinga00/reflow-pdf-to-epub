@@ -1,6 +1,8 @@
 # Build output
 /bin/
 /reflow
+/dist/
+/.browser/
 
 # Local conversion artifacts
 /out/

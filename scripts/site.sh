@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Builds the static browser site into dist/site.
+#
+# The whole conversion pipeline is compiled for GOOS=js GOARCH=wasm. PDFium
+# comes from the pinned go-pdfium module's bundled pdfium.wasm, driven through
+# the small host bridge in browser/site/pdfhost.js. The go-pdfium module is
+# copied out of the read-only module cache into .browser/ and patched there so
+# the main go.mod never carries a replace directive.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+root="$PWD"
+
+pdfium_dir="${PDFIUM_DIR:-$root/.pdfium}"
+go_pdfium_version="v1.21.4"
+wasm_limit=$((24 * 1024 * 1024))
+
+missing() {
+	echo "site: missing $1 ($2)" >&2
+	exit 1
+}
+
+require_file() {
+	[ -f "$1" ] || missing "$1" "$2"
+}
+
+# Check every input before deleting or rewriting anything, so a broken
+# checkout fails with the missing path instead of a partial site.
+for f in internal/web/static/index.html internal/web/static/app.css internal/web/static/app.js; do
+	require_file "$f" "page asset"
+done
+require_file browser/site/engine.js "page engine"
+require_file browser/site/_headers "static host headers"
+require_file browser/site/worker.js "web worker"
+require_file browser/site/pdfhost.js "PDFium host bridge"
+require_file browser/pdfium/webassembly.go.txt "patched go-pdfium webassembly.go"
+require_file browser/pdfium/js.go.txt "patched go-pdfium js runtime"
+require_file browser/main.go "Go wasm entry point"
+require_file go.mod "Go module file"
+require_file go.sum "Go module checksums"
+require_file LICENSE "licence"
+require_file NOTICE "notice"
+require_file THIRD_PARTY.md "third-party notices"
+
+goroot="$(go env GOROOT)"
+wasm_exec="$goroot/lib/wasm/wasm_exec.js"
+require_file "$wasm_exec" "Go wasm runtime support"
+go_license="$goroot/LICENSE"
+require_file "$go_license" "Go licence"
+
+pdfium_license_dir="$pdfium_dir/licenses"
+[ -d "$pdfium_license_dir" ] || missing "$pdfium_license_dir" "PDFium licence files (run make deps)"
+require_file "$pdfium_dir/LICENSE" "PDFium SDK licence (run make deps)"
+
+module_version="$(go list -m -f '{{.Version}}' github.com/klippa-app/go-pdfium)"
+if [ "$module_version" != "$go_pdfium_version" ]; then
+	echo "site: go-pdfium is $module_version, but the browser patch is for $go_pdfium_version" >&2
+	exit 1
+fi
+module_dir="$(go list -m -f '{{.Dir}}' github.com/klippa-app/go-pdfium)"
+[ -n "$module_dir" ] && [ -d "$module_dir" ] || missing "$module_dir" "go-pdfium module cache directory"
+require_file "$module_dir/LICENSE" "go-pdfium licence"
+require_file "$module_dir/internal/pdfium_wasm/pdfium.wasm" "PDFium WebAssembly module"
+
+rm -rf .browser dist/site
+mkdir -p .browser dist/site/licenses
+
+cp -R "$module_dir/." .browser/go-pdfium/
+chmod -R u+w .browser/go-pdfium
+cp browser/pdfium/webassembly.go.txt .browser/go-pdfium/webassembly/webassembly.go
+cp browser/pdfium/js.go.txt .browser/go-pdfium/webassembly/js.go
+cp go.mod .browser/go.mod
+cp go.sum .browser/go.sum
+printf '\nreplace github.com/klippa-app/go-pdfium => ./.browser/go-pdfium\n' >>.browser/go.mod
+
+version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+# nojsonv2 selects the smaller encoding/json implementation. Go 1.27's JSON v2
+# adds about 0.9 MB to the wasm binary, which would push app.wasm over the
+# 24 MiB static-host file cap; the pipeline's JSON output is unchanged.
+GOOS=js GOARCH=wasm CGO_ENABLED=0 GOEXPERIMENT=nojsonv2 go build \
+	-modfile=.browser/go.mod \
+	-trimpath \
+	-ldflags "-s -w -X github.com/kusalkalinga00/reflow-pdf-to-epub/internal/version.Version=$version" \
+	-o dist/site/app.wasm ./browser
+
+cp "$module_dir/internal/pdfium_wasm/pdfium.wasm" dist/site/pdfium.wasm
+cp "$wasm_exec" dist/site/wasm_exec.js
+cp internal/web/static/index.html internal/web/static/app.css internal/web/static/app.js dist/site/
+cp browser/site/engine.js dist/site/engine.js
+cp browser/site/_headers dist/site/_headers
+cp browser/site/worker.js browser/site/pdfhost.js dist/site/
+
+cp LICENSE NOTICE THIRD_PARTY.md dist/site/licenses/
+mkdir -p dist/site/licenses/go-pdfium dist/site/licenses/pdfium dist/site/licenses/go
+cp "$module_dir/LICENSE" dist/site/licenses/go-pdfium/LICENSE
+cp "$pdfium_dir/LICENSE" dist/site/licenses/pdfium/LICENSE
+cp -R "$pdfium_license_dir" dist/site/licenses/pdfium/licenses
+cp "$go_license" dist/site/licenses/go/LICENSE
+
+for wasm in dist/site/app.wasm dist/site/pdfium.wasm; do
+	[ -f "$wasm" ] || missing "$wasm" "built WebAssembly module"
+	size="$(wc -c <"$wasm" | tr -d ' ')"
+	if [ "$size" -ge "$wasm_limit" ]; then
+		echo "site: $wasm is $size bytes, at or above the 24 MiB limit ($wasm_limit bytes)" >&2
+		exit 1
+	fi
+	echo "site: $(basename "$wasm") $size bytes"
+done
