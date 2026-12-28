@@ -34,6 +34,10 @@ type Report struct {
 	Errors   int       `json:"errors"`
 	Warnings int       `json:"warnings"`
 	Messages []Message `json:"messages,omitempty"`
+
+	// source names the validator for Summary. It stays out of the JSON so the
+	// report wire format is unchanged.
+	source string
 }
 
 // OK reports whether the book is free of fatal errors and errors. Warnings do
@@ -42,8 +46,12 @@ func (r Report) OK() bool { return r.Fatal == 0 && r.Errors == 0 }
 
 // Summary is a short, human-readable explanation of a failure.
 func (r Report) Summary() string {
+	name := r.source
+	if name == "" {
+		name = "epubcheck"
+	}
 	if r.OK() {
-		return fmt.Sprintf("epubcheck: %d warnings", r.Warnings)
+		return fmt.Sprintf("%s: %d warnings", name, r.Warnings)
 	}
 
 	var parts []string
@@ -58,9 +66,9 @@ func (r Report) Summary() string {
 		}
 	}
 	if len(parts) == 0 {
-		return fmt.Sprintf("epubcheck: %d fatal, %d errors", r.Fatal, r.Errors)
+		return fmt.Sprintf("%s: %d fatal, %d errors", name, r.Fatal, r.Errors)
 	}
-	return fmt.Sprintf("epubcheck: %d fatal, %d errors: %s", r.Fatal, r.Errors, strings.Join(parts, "; "))
+	return fmt.Sprintf("%s: %d fatal, %d errors: %s", name, r.Fatal, r.Errors, strings.Join(parts, "; "))
 }
 
 // EpubCheck runs the reference EPUB validator.
@@ -134,5 +142,27 @@ func (c *EpubCheck) Check(ctx context.Context, path string) (Report, error) {
 		Errors:   payload.Checker.Errors,
 		Warnings: payload.Checker.Warnings,
 		Messages: payload.Messages,
+		source:   "epubcheck",
 	}, nil
+}
+
+// CheckBook writes the book to a temporary file and validates it there.
+// EPUBCheck reads a path, so the bytes are staged first and removed before
+// CheckBook returns.
+func (c *EpubCheck) CheckBook(ctx context.Context, book []byte) (Report, error) {
+	tmp, err := os.CreateTemp("", "reflow-validate-*.epub")
+	if err != nil {
+		return Report{}, err
+	}
+	defer os.Remove(tmp.Name())
+
+	if _, err := tmp.Write(book); err != nil {
+		tmp.Close()
+		return Report{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return Report{}, err
+	}
+
+	return c.Check(ctx, tmp.Name())
 }

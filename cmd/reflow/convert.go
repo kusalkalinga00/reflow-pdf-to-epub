@@ -94,11 +94,13 @@ document you can already read; it is used for this run only.
 		}
 	}
 
-	var validator *validate.EpubCheck
+	var validator validate.Checker
 	if *useValidation {
-		validator, err = validate.NewEpubCheck()
-		if err != nil {
-			progress("validation skipped: %v", err)
+		v, vErr := validate.NewEpubCheck()
+		if vErr != nil {
+			progress("validation skipped: %v", vErr)
+		} else {
+			validator = v
 		}
 	}
 
