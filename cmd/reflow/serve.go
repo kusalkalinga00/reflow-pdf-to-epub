@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ingest"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/kindle"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ocr"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/web"
@@ -88,11 +89,20 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 	}
 	defer func() { _ = runner.Close() }()
 
+	var kindleBuilder web.KindleBuilder
+	if kb, kErr := kindle.New(); kErr != nil {
+		fmt.Fprintf(stderr, "reflow: Kindle downloads are off: %v\n", kErr)
+	} else {
+		kindleBuilder = kindleAdapter{builder: kb, logf: logf}
+		fmt.Fprintln(stdout, "kindle: AZW3 downloads are on")
+	}
+
 	server := web.New(runner, web.Options{
 		MaxUpload:   int64(*maxMB) << 20,
 		Concurrency: runner.Size(),
 		Username:    *user,
 		Password:    *password,
+		Kindle:      kindleBuilder,
 	})
 
 	if !loopbackAddr(*addr) {
@@ -158,6 +168,22 @@ Basic authentication. That is a lock, not encryption: use it behind TLS.
 
 	fmt.Fprintln(stdout, "stopped")
 	return exitOK
+}
+
+// kindleAdapter logs real AZW3 build failures without changing the error the
+// web layer sees. A cancelled build is expected when a job is cancelled, so it
+// is not logged.
+type kindleAdapter struct {
+	builder web.KindleBuilder
+	logf    func(format string, args ...any)
+}
+
+func (a kindleAdapter) Build(ctx context.Context, epub []byte) ([]byte, error) {
+	out, err := a.builder.Build(ctx, epub)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+		a.logf("reflow: kindle build failed: %v\n", err)
+	}
+	return out, err
 }
 
 // lockedLogf serializes worker diagnostics: several conversions can fail at
