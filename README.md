@@ -547,7 +547,7 @@ The server says at startup whether Kindle downloads are on.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-result-dark.png">
-  <img src="docs/screenshots/web-result.png" alt="The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 112 figures, 2 tables, 169 links, 94 out of 100 Structured, one warning under Worth checking and four notes under What carried over">
+  <img src="docs/screenshots/web-result.png" alt="The Reflow result: field-guide.epub ready to download with 299 pages, 16 chapters, 141 figures, 2 tables, 525 code blocks, 169 links, buttons for the EPUB and the Kindle file, 94 out of 100 Structured, one warning under Worth checking and six notes under What carried over">
 </picture>
 
 The same server has an API: one request that waits for the book, or a job you can poll and cancel
