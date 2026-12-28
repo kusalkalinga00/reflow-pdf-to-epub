@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { runConversion } from "./worker-client.mjs";
 import { compareEPUB } from "./epub.mjs";
+import { withPDFiumTags } from "./go-env.mjs";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -53,7 +54,7 @@ test("browser EPUB matches native", { skip: skip ? `dist/site is missing ${missi
 	try {
 		await execFileAsync("go", ["run", "./browser/testgen", "-out", fixturesDir], {
 			cwd: repoRoot,
-			env: process.env,
+			env: withPDFiumTags(process.env),
 			maxBuffer: 16 * 1024 * 1024,
 		});
 	} catch (err) {
