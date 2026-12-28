@@ -236,7 +236,8 @@ function saveKindleFile(blob) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Safari can cancel the save if its object URL is revoked too soon.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 async function readKindleError(response) {
