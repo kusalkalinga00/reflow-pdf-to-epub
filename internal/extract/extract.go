@@ -23,7 +23,6 @@ import (
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
-	"github.com/klippa-app/go-pdfium/single_threaded"
 	"github.com/klippa-app/go-pdfium/structs"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/idm"
@@ -84,7 +83,10 @@ func NewPDFium(opts Options) (*PDFium, error) {
 		opts.OCRDPI = 300
 	}
 
-	pool := single_threaded.Init(single_threaded.Config{})
+	pool, err := startPool(opts)
+	if err != nil {
+		return nil, fmt.Errorf("start pdfium: %w", err)
+	}
 	instance, err := pool.GetInstance(opts.Timeout)
 	if err != nil {
 		pool.Close()
@@ -124,16 +126,13 @@ func (e *PDFium) ExtractDoc(ctx context.Context, src io.ReaderAt, size int64, op
 		return idm.Document{}, fmt.Errorf("extract: empty document")
 	}
 
-	open := &requests.OpenDocument{
-		FileReader:     io.NewSectionReader(src, 0, size),
-		FileReaderSize: size,
-	}
 	password := e.opts.Password
 	if opts.Password != "" {
 		password = opts.Password
 	}
-	if password != "" {
-		open.Password = &password
+	open, err := openRequest(src, size, password)
+	if err != nil {
+		return idm.Document{}, fmt.Errorf("open pdf: %w", err)
 	}
 
 	// The extractor is reused across documents; one document's unreadable
@@ -183,6 +182,9 @@ func (e *PDFium) ExtractDoc(ctx context.Context, src io.ReaderAt, size int64, op
 	out.Features.ImagesSkipped = e.skippedImages
 	out.Features.LinksSkipped = e.skippedLinks
 
+	if err := engineHealthy(); err != nil {
+		return idm.Document{}, err
+	}
 	if err := out.Validate(); err != nil {
 		return out, err
 	}
@@ -1295,12 +1297,9 @@ func (e *PDFium) RenderPages(ctx context.Context, src io.ReaderAt, size int64, o
 	if opts.Password != "" {
 		password = opts.Password
 	}
-	open := &requests.OpenDocument{
-		FileReader:     io.NewSectionReader(src, 0, size),
-		FileReaderSize: size,
-	}
-	if password != "" {
-		open.Password = &password
+	open, err := openRequest(src, size, password)
+	if err != nil {
+		return nil, fmt.Errorf("open pdf: %w", err)
 	}
 
 	doc, err := e.instance.OpenDocument(open)
@@ -1347,5 +1346,8 @@ func (e *PDFium) RenderPages(ctx context.Context, src io.ReaderAt, size int64, o
 		}
 	}
 
+	if err := engineHealthy(); err != nil {
+		return nil, err
+	}
 	return pages, nil
 }
