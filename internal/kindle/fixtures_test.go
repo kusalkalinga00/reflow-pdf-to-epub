@@ -194,3 +194,54 @@ kindle:embed:AAAA?mime=image/jpg
 		},
 	}
 }
+
+func unorderedOutlineBook() epub.Book {
+	return epub.Book{
+		Metadata: epub.Metadata{
+			Title:      "Unordered Outline Fixture",
+			Authors:    []string{"A. Author"},
+			Language:   "en",
+			Identifier: "urn:uuid:44444444-5555-4666-8777-888888888888",
+			Modified:   fixtureModified,
+		},
+		Chapters: []epub.Chapter{
+			{
+				ID:    "ch1",
+				Title: "Chapter One",
+				Body: `<span id="sec-early"></span><h1>Chapter One</h1><p>Early anchor text.</p>
+<span id="sec-mid"></span><h2>Mid</h2><p>Middle anchor text.</p>
+<span id="sec-late"></span><h2>Late</h2><p>Late anchor text.</p>`,
+				Sections: []epub.Section{
+					{Title: "Top Late", Level: 2, Href: "text/chapter-001.xhtml#sec-late"},
+					{Title: "Deep Early", Level: 3, Href: "text/chapter-001.xhtml#sec-early"},
+					{Title: "Deeper Mid", Level: 4, Href: "text/chapter-001.xhtml#sec-mid"},
+				},
+			},
+		},
+	}
+}
+
+func droppedEntriesBook() epub.Book {
+	return epub.Book{
+		Metadata: epub.Metadata{
+			Title:      "Dropped Entries Fixture",
+			Authors:    []string{"A. Author"},
+			Language:   "en",
+			Identifier: "urn:uuid:55555555-6666-4777-8888-999999999999",
+			Modified:   fixtureModified,
+		},
+		Chapters: []epub.Chapter{
+			{
+				ID:    "ch1",
+				Title: "Chapter Kept",
+				Body: `<span id="sec-keep"></span><h1>Chapter Kept</h1><p>Kept section text.</p>
+<span id="sec-gone"></span><p>Gone anchor text.</p>`,
+				Sections: []epub.Section{
+					{Title: "Kept Section", Level: 2, Href: "text/chapter-001.xhtml#sec-keep"},
+					{Title: "Missing Section", Level: 2, Href: "text/chapter-001.xhtml#sec-gone"},
+					{Title: "Repeated Section", Level: 2, Href: "text/chapter-001.xhtml#sec-keep"},
+				},
+			},
+		},
+	}
+}

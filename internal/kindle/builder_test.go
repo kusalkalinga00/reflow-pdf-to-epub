@@ -200,6 +200,77 @@ func TestBuildComparesLabelsAfterKindlingByteCut(t *testing.T) {
 	}
 }
 
+func TestBuildOutOfPositionOutlineVerifiesWithClampedDepths(t *testing.T) {
+	b := requireKindling(t)
+	root := newTempRoot(t)
+	data := bookBytes(t, unorderedOutlineBook())
+
+	out, err := b.Build(context.Background(), data)
+	if err != nil {
+		t.Fatalf("Build out-of-position outline: %v", err)
+	}
+	assertTempDirEmpty(t, root)
+
+	decoded, err := decodeKF8(out)
+	if err != nil {
+		t.Fatalf("decodeKF8: %v", err)
+	}
+	want := []outlineEntry{
+		{Depth: 0, Label: "Chapter One"},
+		{Depth: 1, Label: "Deep Early"},
+		{Depth: 2, Label: "Deeper Mid"},
+		{Depth: 1, Label: "Top Late"},
+	}
+	if len(decoded.outline) != len(want) {
+		t.Fatalf("outline = %+v, want %+v", decoded.outline, want)
+	}
+	for i := range want {
+		if normalizeLabel(decoded.outline[i].Label) != want[i].Label || decoded.outline[i].Depth != want[i].Depth {
+			t.Errorf("outline[%d] = (%d, %q), want (%d, %q)",
+				i, decoded.outline[i].Depth, decoded.outline[i].Label, want[i].Depth, want[i].Label)
+		}
+	}
+}
+
+func TestBuildExpectsKindlingDroppedMissingAndRepeatedAnchors(t *testing.T) {
+	b := requireKindling(t)
+	root := newTempRoot(t)
+	original := bookBytes(t, droppedEntriesBook())
+	edited := rewriteEPUBEntry(t, original, "OEBPS/text/chapter-001.xhtml", func(data []byte) []byte {
+		return bytes.ReplaceAll(data, []byte(`<span id="sec-gone"></span>`), nil)
+	})
+	if bytes.Equal(edited, original) {
+		t.Fatal("test edit did not remove the missing anchor")
+	}
+
+	out, err := b.Build(context.Background(), edited)
+	if err != nil {
+		t.Fatalf("Build dropped-anchor book: %v", err)
+	}
+	assertTempDirEmpty(t, root)
+	decoded, err := decodeKF8(out)
+	if err != nil {
+		t.Fatalf("decodeKF8: %v", err)
+	}
+	if len(decoded.outline) != 2 {
+		t.Fatalf("outline = %+v, want chapter plus one kept section", decoded.outline)
+	}
+	if normalizeLabel(decoded.outline[1].Label) != "Kept Section" || decoded.outline[1].Depth != 1 {
+		t.Errorf("outline[1] = (%d, %q), want (1, Kept Section)",
+			decoded.outline[1].Depth, decoded.outline[1].Label)
+	}
+
+	// The unedited EPUB still expects the missing-anchor entry, so the edited
+	// book is a real loss and must be rejected.
+	originalSide, err := parseEPUB(original)
+	if err != nil {
+		t.Fatalf("parseEPUB original: %v", err)
+	}
+	if err := verify(originalSide, out); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("verify err = %v, want ErrMismatch for a dropped non-repeated entry", err)
+	}
+}
+
 func TestBuildImageOnlyBook(t *testing.T) {
 	b := requireKindling(t)
 	root := newTempRoot(t)

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +28,18 @@ type manifestItem struct {
 	id         string
 	href       string
 	properties string
+}
+
+type navPoint struct {
+	file     string
+	fragment string
+	label    string
+	depth    int
+}
+
+type spineDoc struct {
+	path    string
+	content []byte
 }
 
 func parseEPUB(data []byte) (*epubSide, error) {
@@ -84,6 +97,7 @@ func parseEPUB(data []byte) (*epubSide, error) {
 	baseDir := path.Dir(opfPath)
 	var text strings.Builder
 	images := 0
+	var docs []spineDoc
 	for _, ref := range directChildren(spineEl, "itemref") {
 		idref := attrByLocal(ref, "idref")
 		item, ok := manifest[idref]
@@ -101,6 +115,7 @@ func parseEPUB(data []byte) (*epubSide, error) {
 		docText, docImages := scanText(docData)
 		text.WriteString(docText)
 		images += docImages
+		docs = append(docs, spineDoc{path: docPath, content: docData})
 		side.spineCount++
 	}
 	side.text = text.String()
@@ -109,15 +124,16 @@ func parseEPUB(data []byte) (*epubSide, error) {
 	if navHref == "" {
 		return nil, fmt.Errorf("package document has no navigation item")
 	}
-	navData, err := readEPUBFile(files, resolveHref(baseDir, navHref))
+	navPath := resolveHref(baseDir, navHref)
+	navData, err := readEPUBFile(files, navPath)
 	if err != nil {
 		return nil, err
 	}
-	outline, err := parseNav(navData)
+	points, err := parseNav(navData, path.Dir(navPath))
 	if err != nil {
 		return nil, err
 	}
-	side.outline = outline
+	side.outline = expectedOutline(docs, points)
 	return side, nil
 }
 
@@ -222,7 +238,7 @@ func unescapePath(p string) string {
 	return p
 }
 
-func parseNav(data []byte) ([]outlineEntry, error) {
+func parseNav(data []byte, baseDir string) ([]navPoint, error) {
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(data); err != nil {
 		return nil, fmt.Errorf("navigation document is not well-formed XML")
@@ -243,13 +259,13 @@ func parseNav(data []byte) ([]outlineEntry, error) {
 	}
 	ol := findFirst(toc, "ol")
 	if ol == nil {
-		return []outlineEntry{}, nil
+		return []navPoint{}, nil
 	}
-	return parseNavList(ol, 0)
+	return parseNavList(ol, 0, baseDir)
 }
 
-func parseNavList(ol *etree.Element, depth int) ([]outlineEntry, error) {
-	var out []outlineEntry
+func parseNavList(ol *etree.Element, depth int, baseDir string) ([]navPoint, error) {
+	var out []navPoint
 	for _, li := range directChildren(ol, "li") {
 		var link *etree.Element
 		for _, child := range directChildren(li, "a") {
@@ -259,12 +275,19 @@ func parseNavList(ol *etree.Element, depth int) ([]outlineEntry, error) {
 		if link == nil {
 			return nil, fmt.Errorf("navigation entry has no link")
 		}
-		out = append(out, outlineEntry{
-			Depth: depth,
-			Label: normalizeLabel(collectText(link)),
-		})
+		href := attrByLocal(link, "href")
+		file, fragment := splitNavHref(baseDir, href)
+		label := normalizeLabel(collectText(link))
+		if file != "" && label != "" {
+			out = append(out, navPoint{
+				file:     file,
+				fragment: fragment,
+				label:    label,
+				depth:    depth,
+			})
+		}
 		for _, nested := range directChildren(li, "ol") {
-			sub, err := parseNavList(nested, depth+1)
+			sub, err := parseNavList(nested, depth+1, baseDir)
 			if err != nil {
 				return nil, err
 			}
@@ -272,6 +295,180 @@ func parseNavList(ol *etree.Element, depth int) ([]outlineEntry, error) {
 		}
 	}
 	return out, nil
+}
+
+func splitNavHref(baseDir, href string) (string, string) {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return "", ""
+	}
+	file, fragment, hasFrag := strings.Cut(href, "#")
+	if !hasFrag {
+		fragment = ""
+	}
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return "", fragment
+	}
+	return path.Clean(path.Join(baseDir, unescapePath(file))), fragment
+}
+
+// expectedOutline reproduces how kindling turns EPUB nav entries into NCX
+// nodes for one chapter. The first entry for a document becomes the base node
+// at its start; later entries are ordered by the byte position of their
+// anchor tag, keeping the first of equal positions. Entries whose anchors are
+// missing are dropped. Depths are then clamped so a node can only deepen by
+// one level at a time, exactly as kindling's resolve_ncx_hierarchy does.
+func expectedOutline(docs []spineDoc, points []navPoint) []outlineEntry {
+	grouped := make([][]navPoint, len(docs))
+	index := make(map[string]int, len(docs))
+	for i, doc := range docs {
+		index[doc.path] = i
+	}
+	for _, p := range points {
+		if i, ok := index[p.file]; ok {
+			grouped[i] = append(grouped[i], p)
+		}
+	}
+
+	type node struct {
+		depth int
+		label string
+	}
+	var nodes []node
+	for i, doc := range docs {
+		pts := grouped[i]
+		if len(pts) == 0 {
+			continue
+		}
+		first := pts[0]
+		nodes = append(nodes, node{depth: first.depth, label: first.label})
+
+		type extra struct {
+			pos   int
+			depth int
+			label string
+		}
+		var extras []extra
+		for _, p := range pts[1:] {
+			if p.label == "" || p.fragment == "" {
+				continue
+			}
+			pos, ok := findAnchorOffset(doc.content, p.fragment)
+			if !ok {
+				continue
+			}
+			extras = append(extras, extra{pos: pos, depth: p.depth, label: p.label})
+		}
+		sort.SliceStable(extras, func(a, b int) bool {
+			return extras[a].pos < extras[b].pos
+		})
+		lastPos := -1
+		for _, e := range extras {
+			if e.pos <= lastPos {
+				continue
+			}
+			lastPos = e.pos
+			nodes = append(nodes, node{depth: e.depth, label: e.label})
+		}
+	}
+
+	outline := make([]outlineEntry, 0, len(nodes))
+	prev := 0
+	for i, n := range nodes {
+		depth := n.depth
+		if i == 0 {
+			depth = 0
+		} else if depth > prev+1 {
+			depth = prev + 1
+		}
+		outline = append(outline, outlineEntry{Depth: depth, Label: n.label})
+		prev = depth
+	}
+	return outline
+}
+
+// bodyInner returns the bytes kindling calls the fragment payload: between
+// the first <body> open tag and the last </body> close tag.
+func bodyInner(doc []byte) []byte {
+	s := string(doc)
+	search := 0
+	for {
+		i := strings.Index(s[search:], "<body")
+		if i < 0 {
+			return nil
+		}
+		i += search
+		after := i + len("<body")
+		if after < len(s) {
+			if c := s[after]; c == '>' || c == '/' || isBodyDelimiter(c) {
+				end := tagEnd(s, after)
+				if end < 0 {
+					return nil
+				}
+				closeAt := strings.LastIndex(s, "</body>")
+				if closeAt <= end {
+					return nil
+				}
+				return []byte(s[end+1 : closeAt])
+			}
+		}
+		search = i + 1
+		if search >= len(s) {
+			return nil
+		}
+	}
+}
+
+func isBodyDelimiter(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// findAnchorOffset mirrors kindling's anchor lookup on a fragment payload:
+// an id/name reference preceded by ASCII whitespace, reported at its tag's
+// opening '<'.
+func findAnchorOffset(doc []byte, anchor string) (int, bool) {
+	payload := bodyInner(doc)
+	if len(payload) == 0 || anchor == "" {
+		return 0, false
+	}
+	s := string(payload)
+	best := -1
+	patterns := []string{
+		`id="` + anchor + `"`,
+		`id='` + anchor + `'`,
+		`name="` + anchor + `"`,
+		`name='` + anchor + `'`,
+	}
+	for _, pattern := range patterns {
+		start := 0
+		for start < len(s) {
+			rel := strings.Index(s[start:], pattern)
+			if rel < 0 {
+				break
+			}
+			pos := start + rel
+			if pos > 0 && isRustASCIIWhitespace(s[pos-1]) {
+				tagStart := strings.LastIndexByte(s[:pos], '<')
+				if tagStart < 0 {
+					tagStart = pos
+				}
+				if best < 0 || tagStart < best {
+					best = tagStart
+				}
+				break
+			}
+			start = pos + 1
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
+func isRustASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
 
 func hasToken(field, token string) bool {
