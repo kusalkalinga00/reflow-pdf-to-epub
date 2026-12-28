@@ -451,6 +451,31 @@ func mutations() []mutation {
 			},
 		},
 		{
+			name:      "modified-offset",
+			id:        ruleModified,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `2026-11-16T10:00:00Z`, `2026-11-16T10:00:00+00:00`))
+			},
+		},
+		{
+			name:      "modified-fractional-seconds",
+			id:        ruleModified,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				return editOPF(t, good, replace(t, `2026-11-16T10:00:00Z`, `2026-11-16T10:00:00.000Z`))
+			},
+		},
+		{
+			name:      "modified-duplicate",
+			id:        ruleModified,
+			epubcheck: true,
+			apply: func(t *testing.T, good []byte) []byte {
+				meta := `<meta property="dcterms:modified">2026-11-16T10:00:00Z</meta>`
+				return editOPF(t, good, replace(t, meta, meta+"\n    "+meta))
+			},
+		},
+		{
 			name:      "xhtml-malformed",
 			id:        ruleWellFormed,
 			epubcheck: true,

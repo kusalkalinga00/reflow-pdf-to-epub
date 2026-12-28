@@ -438,23 +438,36 @@ func (s *bookChecker) checkMetadata(root, metadata *etree.Element) {
 		s.errorf(idLanguage, s.opfPath, "metadata has no language")
 	}
 
-	foundModified, validModified := false, false
+	modifiedCount := 0
+	modifiedRaw := ""
 	for _, meta := range descendants(metadata, "meta") {
-		if attrByLocal(meta, "property") != "dcterms:modified" {
+		if attrByLocal(meta, "property") != "dcterms:modified" || attrByLocal(meta, "refines") != "" {
 			continue
 		}
-		foundModified = true
-		if _, err := time.Parse(time.RFC3339, strings.TrimSpace(collectText(meta))); err == nil {
-			validModified = true
-			break
+		modifiedCount++
+		if modifiedCount == 1 {
+			modifiedRaw = strings.TrimSpace(collectText(meta))
 		}
 	}
 	switch {
-	case !foundModified:
-		s.errorf(idModified, s.opfPath, "metadata has no dcterms:modified")
-	case !validModified:
-		s.errorf(idModified, s.opfPath, "dcterms:modified is not an RFC 3339 timestamp")
+	case modifiedCount == 0:
+		s.errorf(idModified, s.opfPath, "metadata has no unrefined dcterms:modified")
+	case modifiedCount > 1:
+		s.errorf(idModified, s.opfPath, "metadata has %d unrefined dcterms:modified entries, want exactly 1", modifiedCount)
+	case !validModified(modifiedRaw):
+		s.errorf(idModified, s.opfPath, "dcterms:modified %q is not in CCYY-MM-DDThh:mm:ssZ form", modifiedRaw)
 	}
+}
+
+// validModified requires the exact CCYY-MM-DDThh:mm:ssZ form EPUB 3 mandates:
+// no timezone offset and no fractional seconds.
+func validModified(raw string) bool {
+	const layout = "2006-01-02T15:04:05Z"
+	if len(raw) != len(layout) || raw[len(raw)-1] != 'Z' {
+		return false
+	}
+	_, err := time.Parse(layout, raw)
+	return err == nil
 }
 
 func (s *bookChecker) checkUnlistedMembers() {
