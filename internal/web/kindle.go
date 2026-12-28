@@ -67,13 +67,22 @@ func (s *Server) handleJobAZW3(w http.ResponseWriter, r *http.Request) {
 	}
 
 	build := j.kindleBuild
+	var ctx context.Context
+	start := false
 	if build == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), kindleBuildTimeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), kindleBuildTimeout)
 		build = &kindleBuild{done: make(chan struct{}), cancel: cancel}
 		j.kindleBuild = build
-		go s.buildKindle(ctx, j, build, j.epub)
+		start = true
 	}
 	j.mu.Unlock()
+
+	if start {
+		// Start after unlocking so the job lock is never held while the
+		// builder runs.
+		go s.buildKindle(ctx, j, build, j.epub)
+	}
 
 	select {
 	case <-build.done:
@@ -104,6 +113,10 @@ func (s *Server) buildKindle(ctx context.Context, j *job, build *kindleBuild, ep
 				err = fmt.Errorf("kindle build crashed: %v", recovered)
 			}
 		}()
+		if ctx.Err() != nil {
+			err = ctx.Err()
+			return
+		}
 		select {
 		case s.kindleSlots <- struct{}{}:
 			defer func() { <-s.kindleSlots }()
