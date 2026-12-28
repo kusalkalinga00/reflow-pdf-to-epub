@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/convert"
+	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/kindle"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/ocr"
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
@@ -20,14 +21,15 @@ func convertCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `usage: reflow convert [-o file.epub] [-password pass] <file.pdf>
+		fmt.Fprint(stderr, `usage: reflow convert [-o file.epub|file.azw3] [-password pass] <file.pdf>
 
-Convert a PDF into a reflowable EPUB 3 ebook. -password opens an encrypted
+Convert a PDF into a reflowable EPUB 3 ebook, or into a Kindle AZW3 when -o
+ends in .azw3 (kindling-cli is needed for AZW3). -password opens an encrypted
 document you can already read; it is used for this run only.
 `)
 	}
 
-	outPath := fs.String("o", "", "output EPUB path (default: the input name with .epub)")
+	outPath := fs.String("o", "", "output path: .epub, or .azw3 with kindling-cli (default: the input name with .epub)")
 	quiet := fs.Bool("q", false, "suppress progress messages")
 	useOCR := fs.Bool("ocr", true, "read pages with no text layer using tesseract")
 	useValidation := fs.Bool("validate", true, "reject the book if EPUBCheck finds errors")
@@ -45,6 +47,18 @@ document you can already read; it is used for this run only.
 	dest := *outPath
 	if dest == "" {
 		dest = strings.TrimSuffix(path, filepath.Ext(path)) + ".epub"
+	}
+
+	// Locate kindling before converting so a missing tool fails at once rather
+	// than after a long conversion that could not be delivered.
+	var kindleBuilder *kindle.Builder
+	if isAZW3Path(dest) {
+		var err error
+		kindleBuilder, err = kindle.New()
+		if err != nil {
+			fmt.Fprintf(stderr, "reflow: %v; run `make kindling`, install kindling-cli or set KINDLING_BIN\n", err)
+			return exitFailure
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -105,7 +119,18 @@ document you can already read; it is used for this run only.
 		progress("  %s: %s", strings.ToUpper(string(issue.Severity)), issue.Message)
 	}
 
-	if err := writeFileAtomic(dest, result.EPUB); err != nil {
+	outData := result.EPUB
+	if kindleBuilder != nil {
+		azw3, err := kindleBuilder.Build(ctx, result.EPUB)
+		if err != nil {
+			fmt.Fprintln(stderr, "reflow:", err)
+			fmt.Fprintf(stderr, "reflow: -o %s still works\n", epubPathFor(dest))
+			return exitFailure
+		}
+		outData = azw3
+	}
+
+	if err := writeFileAtomic(dest, outData); err != nil {
 		fmt.Fprintln(stderr, "reflow:", err)
 		return exitFailure
 	}
@@ -114,6 +139,14 @@ document you can already read; it is used for this run only.
 		dest, result.Pages, len(result.Chapters), plural(len(result.Chapters)),
 		result.Quality.Tier, result.Quality.Score)
 	return exitOK
+}
+
+func isAZW3Path(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".azw3")
+}
+
+func epubPathFor(path string) string {
+	return strings.TrimSuffix(path, filepath.Ext(path)) + ".epub"
 }
 
 func plural(n int) string {

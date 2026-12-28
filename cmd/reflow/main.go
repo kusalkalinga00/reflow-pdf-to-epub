@@ -16,13 +16,13 @@ const (
 	exitUsage   = 2
 )
 
-const usageText = `reflow converts PDF files into reflowable EPUB 3 ebooks.
+const usageText = `reflow converts PDF files into reflowable EPUB 3 ebooks, and into Kindle AZW3 with kindling-cli.
 
 usage:
   reflow <command> [arguments]
 
 commands:
-  convert   convert a PDF into an EPUB
+  convert   convert a PDF into an EPUB (AZW3 with kindling-cli)
   corpus    run the quality corpus and report metrics
   serve     start the local conversion UI
   extract   recover text and print the intermediate document model
