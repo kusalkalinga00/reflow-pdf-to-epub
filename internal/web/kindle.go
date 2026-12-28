@@ -28,9 +28,12 @@ type kindleBuild struct {
 	err    error
 }
 
-// cancelKindleBuild stops an in-flight build when its job leaves the store.
+// cancelKindleBuild closes the job and stops an in-flight build when the job
+// leaves the store. A request that looked the job up earlier sees closed and
+// must not start a build that nobody could cancel.
 func (j *job) cancelKindleBuild() {
 	j.mu.Lock()
+	j.closed = true
 	build := j.kindleBuild
 	j.mu.Unlock()
 	if build != nil {
@@ -49,6 +52,11 @@ func (s *Server) handleJobAZW3(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		writeError(w, http.StatusNotFound, "not-found", "No such conversion.")
+		return
+	}
 	if j.state != jobDone {
 		j.mu.Unlock()
 		writeError(w, http.StatusConflict, "not-ready", "That conversion is not finished yet.")
@@ -92,6 +100,14 @@ func (s *Server) handleJobAZW3(w http.ResponseWriter, r *http.Request) {
 	case <-build.done:
 	case <-r.Context().Done():
 		// This client left; the build keeps running for everyone else.
+		return
+	}
+
+	j.mu.Lock()
+	closed := j.closed
+	j.mu.Unlock()
+	if closed {
+		writeError(w, http.StatusNotFound, "not-found", "No such conversion.")
 		return
 	}
 

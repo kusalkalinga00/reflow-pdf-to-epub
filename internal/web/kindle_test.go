@@ -561,8 +561,11 @@ func TestKindleDeleteCancelsBuild(t *testing.T) {
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
-	if got.status != http.StatusInternalServerError {
-		t.Errorf("waiting status after delete = %d, want 500", got.status)
+	if got.status != http.StatusNotFound {
+		t.Errorf("waiting status after delete = %d, want 404", got.status)
+	}
+	if code, _ := errorFields(t, got.body); code != "not-found" {
+		t.Errorf("waiting code after delete = %q, want not-found", code)
 	}
 
 	close(release)

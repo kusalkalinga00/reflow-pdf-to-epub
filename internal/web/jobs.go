@@ -40,6 +40,7 @@ type job struct {
 	azw3          []byte
 	kindleBuild   *kindleBuild
 	kindleEnabled bool
+	closed        bool // set when the store drops the job
 	err           error
 
 	cancel   context.CancelFunc
