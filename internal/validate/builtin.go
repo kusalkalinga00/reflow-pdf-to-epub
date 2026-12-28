@@ -53,10 +53,11 @@ const (
 	mediaTypeNCX   = "application/x-dtbncx+xml"
 	mediaTypeCSS   = "text/css"
 
-	// Untrusted input bounds. A book that needs more than this is not one this
-	// checker is willing to hold in memory.
-	maxMemberBytes  = 64 << 20
-	maxArchiveBytes = 256 << 20
+	// Untrusted input bounds. XML documents are parsed in memory, so each one
+	// has its own cap; image and other non-XML members are streamed through a
+	// small buffer and only count against the archive total.
+	maxDocumentBytes = 64 << 20
+	maxTotalBytes    = 2 << 30
 )
 
 // Builtin runs structural EPUB checks in pure Go. It needs no process or
@@ -86,7 +87,7 @@ func (b Builtin) CheckBook(ctx context.Context, book []byte) (report Report, err
 	checker := &bookChecker{
 		data:        book,
 		byName:      make(map[string]*zip.File),
-		cache:       make(map[string][]byte),
+		readNames:   make(map[string]bool),
 		docs:        make(map[string]*parsedDoc),
 		itemsByID:   make(map[string]*manifestItem),
 		manifestSet: make(map[string]bool),
@@ -120,8 +121,8 @@ type manifestItem struct {
 }
 
 type parsedDoc struct {
-	root    *etree.Element
 	anchors map[string]bool
+	refs    []string
 }
 
 // bookChecker holds the state of one CheckBook call.
@@ -130,8 +131,8 @@ type bookChecker struct {
 	// files keeps the ZIP directory's raw order.
 	files []*zip.File
 
-	byName map[string]*zip.File
-	cache  map[string][]byte
+	byName    map[string]*zip.File
+	readNames map[string]bool
 
 	totalRead int64
 	limitHit  bool
@@ -191,22 +192,24 @@ func (s *bookChecker) run(ctx context.Context) Report {
 		return s.report
 	}
 
-	opfData, ok := s.readFile(opfPath)
+	opfData, ok := s.readDocument(opfPath)
 	if !ok {
 		return s.report
 	}
 	opfRoot, err := parseXML(opfData)
+	opfData = nil
 	if err != nil {
 		s.errorf(idWellFormed, opfPath, "package document is not well-formed XML: %v", err)
 		return s.report
 	}
-	s.indexDoc(opfPath, opfRoot)
-
 	s.checkPackage(opfRoot)
+	s.indexDoc(opfPath, opfRoot)
+	opfRoot = nil
+
 	s.checkUnlistedMembers()
 	s.checkDocuments()
 	s.checkReferences()
-	s.checkArchiveReadable()
+	s.checkStreamedMembers()
 
 	return s.report
 }
@@ -242,7 +245,7 @@ func (s *bookChecker) checkMimetype(zr *zip.Reader) {
 		s.errorf(idMimetypeEncoding, "mimetype", "mimetype entry carries an extra field")
 	}
 
-	data, ok := s.readFile("mimetype")
+	data, ok := s.readDocument("mimetype")
 	if !ok {
 		return
 	}
@@ -257,7 +260,7 @@ func (s *bookChecker) checkContainer() (string, bool) {
 		s.errorf(idContainer, container, "archive has no %s", container)
 		return "", false
 	}
-	data, ok := s.readFile(container)
+	data, ok := s.readDocument(container)
 	if !ok {
 		return "", false
 	}
@@ -512,20 +515,24 @@ func (s *bookChecker) checkDocuments() {
 				continue
 			}
 		}
-		data, ok := s.readFile(name)
+		data, ok := s.readDocument(name)
 		if !ok {
 			continue
 		}
 		root, err := parseXML(data)
+		data = nil
 		if err != nil {
 			s.errorf(idWellFormed, name, "%s is not well-formed XML: %v", name, err)
 			continue
 		}
 		s.indexDoc(name, root)
+		root = nil
 	}
 }
 
-// indexDoc parses one XML document for ids, image alt text and link targets.
+// indexDoc records one XML document's ids, anchors, image alt findings and
+// raw references, then drops the parsed tree. Nothing keeps the tree or the
+// document bytes after this returns.
 func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 	if s.docs[name] != nil {
 		return
@@ -533,26 +540,29 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 	anchors := make(map[string]bool)
 	ids := make(map[string]bool)
 	duplicates := make(map[string]bool)
+	var refs []string
 
 	var walk func(*etree.Element)
 	walk = func(el *etree.Element) {
 		for _, attr := range el.Attr {
-			if localName(attr.Key) != "id" {
-				continue
-			}
-			id := attr.Value
-			if id == "" {
-				continue
-			}
-			if ids[id] {
-				if !duplicates[id] {
-					s.errorf(idDuplicateID, name, "document has duplicate id %q", id)
-					duplicates[id] = true
+			switch localName(attr.Key) {
+			case "id":
+				id := attr.Value
+				if id == "" {
+					continue
 				}
-				continue
+				if ids[id] {
+					if !duplicates[id] {
+						s.errorf(idDuplicateID, name, "document has duplicate id %q", id)
+						duplicates[id] = true
+					}
+					continue
+				}
+				ids[id] = true
+				anchors[id] = true
+			case "href", "src":
+				refs = append(refs, attr.Value)
 			}
-			ids[id] = true
-			anchors[id] = true
 		}
 		if localName(el.Tag) == "a" {
 			if anchor := attrByLocal(el, "name"); anchor != "" {
@@ -568,29 +578,27 @@ func (s *bookChecker) indexDoc(name string, root *etree.Element) {
 	}
 	walk(root)
 
-	s.docs[name] = &parsedDoc{root: root, anchors: anchors}
+	s.docs[name] = &parsedDoc{anchors: anchors, refs: refs}
 	s.docOrder = append(s.docOrder, name)
 }
 
-// checkArchiveReadable streams any member that was not already parsed, so a
-// corrupt compressed stream or an oversized file cannot hide in an asset the
-// structural checks only looked up by name.
-func (s *bookChecker) checkArchiveReadable() {
+// checkStreamedMembers verifies the CRC of non-XML members by streaming them
+// through one small buffer. It never holds a whole image in memory.
+func (s *bookChecker) checkStreamedMembers() {
+	buf := make([]byte, 32<<10)
 	for _, f := range s.files {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
 		name := cleanPath(f.Name)
-		if name == "" || s.byName[name] != f {
-			continue
-		}
-		if _, ok := s.cache[name]; ok {
+		if name == "" || s.byName[name] != f || s.readNames[name] {
 			continue
 		}
 		if s.limitHit {
 			return
 		}
-		if f.UncompressedSize64 > maxMemberBytes {
+		remaining := maxTotalBytes - s.totalRead
+		if remaining <= 0 || f.UncompressedSize64 > uint64(remaining) {
 			s.reportLimit(name)
 			return
 		}
@@ -599,24 +607,27 @@ func (s *bookChecker) checkArchiveReadable() {
 			s.errorf(idArchive, name, "archive member %q cannot be opened: %v", name, err)
 			continue
 		}
-		n, err := io.CopyN(io.Discard, rc, maxMemberBytes+1)
-		closeErr := rc.Close()
-		if err != nil && err != io.EOF {
-			s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, err)
-			continue
-		}
-		if closeErr != nil {
-			s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, closeErr)
-			continue
-		}
-		if n > maxMemberBytes {
-			s.reportLimit(name)
-			return
-		}
-		s.totalRead += n
-		if s.totalRead > maxArchiveBytes {
-			s.reportLimit(name)
-			return
+		for {
+			n, rerr := rc.Read(buf)
+			if n > 0 {
+				s.totalRead += int64(n)
+				if s.totalRead > maxTotalBytes {
+					_ = rc.Close()
+					s.reportLimit(name)
+					return
+				}
+			}
+			if rerr != nil {
+				if rerr != io.EOF {
+					_ = rc.Close()
+					s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, rerr)
+					break
+				}
+				if cerr := rc.Close(); cerr != nil {
+					s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, cerr)
+				}
+				break
+			}
 		}
 	}
 }
@@ -624,19 +635,9 @@ func (s *bookChecker) checkArchiveReadable() {
 func (s *bookChecker) checkReferences() {
 	for _, name := range s.docOrder {
 		doc := s.docs[name]
-		var walk func(*etree.Element)
-		walk = func(el *etree.Element) {
-			for _, attr := range el.Attr {
-				switch localName(attr.Key) {
-				case "href", "src":
-					s.checkReference(name, attr.Value)
-				}
-			}
-			for _, child := range el.ChildElements() {
-				walk(child)
-			}
+		for _, ref := range doc.refs {
+			s.checkReference(name, ref)
 		}
-		walk(doc.root)
 	}
 }
 
@@ -682,14 +683,11 @@ func (s *bookChecker) checkReference(from, raw string) {
 	}
 }
 
-// readFile returns a member's bytes, cached and bounded. It reports archive
-// read failures and size-limit hits itself; a missing member is reported by
-// the caller because each rule names it differently.
-func (s *bookChecker) readFile(name string) ([]byte, bool) {
+// readDocument returns one XML member's bytes, bounded by the per-document
+// limit and never cached beyond the caller's use. It reports archive read
+// failures and limit hits itself; a missing member is reported by the caller.
+func (s *bookChecker) readDocument(name string) ([]byte, bool) {
 	name = cleanPath(name)
-	if data, ok := s.cache[name]; ok {
-		return data, true
-	}
 	f := s.byName[name]
 	if f == nil {
 		return nil, false
@@ -697,7 +695,7 @@ func (s *bookChecker) readFile(name string) ([]byte, bool) {
 	if s.limitHit {
 		return nil, false
 	}
-	if f.UncompressedSize64 > maxMemberBytes {
+	if f.UncompressedSize64 > maxDocumentBytes {
 		s.reportLimit(name)
 		return nil, false
 	}
@@ -707,7 +705,7 @@ func (s *bookChecker) readFile(name string) ([]byte, bool) {
 		s.errorf(idArchive, name, "archive member %q cannot be opened: %v", name, err)
 		return nil, false
 	}
-	limited := &io.LimitedReader{R: rc, N: maxMemberBytes + 1}
+	limited := &io.LimitedReader{R: rc, N: maxDocumentBytes + 1}
 	data, err := io.ReadAll(limited)
 	closeErr := rc.Close()
 	if err != nil {
@@ -718,16 +716,16 @@ func (s *bookChecker) readFile(name string) ([]byte, bool) {
 		s.errorf(idArchive, name, "archive member %q cannot be read: %v", name, closeErr)
 		return nil, false
 	}
-	if int64(len(data)) > maxMemberBytes {
+	if int64(len(data)) > maxDocumentBytes {
 		s.reportLimit(name)
 		return nil, false
 	}
 	s.totalRead += int64(len(data))
-	if s.totalRead > maxArchiveBytes {
+	if s.totalRead > maxTotalBytes {
 		s.reportLimit(name)
 		return nil, false
 	}
-	s.cache[name] = data
+	s.readNames[name] = true
 	return data, true
 }
 
@@ -736,7 +734,7 @@ func (s *bookChecker) reportLimit(name string) {
 		return
 	}
 	s.limitHit = true
-	s.errorf(idSizeLimit, name, "decompressed book exceeds the %d MB limit", maxArchiveBytes>>20)
+	s.errorf(idSizeLimit, name, "decompressed book exceeds the %d MB limit", maxTotalBytes>>20)
 }
 
 func parseXML(data []byte) (*etree.Element, error) {

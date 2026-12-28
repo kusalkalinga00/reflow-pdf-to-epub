@@ -100,36 +100,77 @@ func readEntries(t *testing.T, data []byte) []zipEntry {
 	return entries
 }
 
+func createEntry(t *testing.T, zw *zip.Writer, e zipEntry) io.Writer {
+	t.Helper()
+	if e.name == "mimetype" && e.method == zip.Store && len(e.extra) == 0 {
+		raw := &zip.FileHeader{
+			Name:               e.name,
+			Method:             zip.Store,
+			CRC32:              crc32.ChecksumIEEE(e.data),
+			CompressedSize64:   uint64(len(e.data)),
+			UncompressedSize64: uint64(len(e.data)),
+		}
+		w, err := zw.CreateRaw(raw)
+		if err != nil {
+			t.Fatalf("create raw %s: %v", e.name, err)
+		}
+		return w
+	}
+	header := &zip.FileHeader{Name: e.name, Method: e.method}
+	if len(e.extra) > 0 {
+		header.Extra = e.extra
+	}
+	w, err := zw.CreateHeader(header)
+	if err != nil {
+		t.Fatalf("create %s: %v", e.name, err)
+	}
+	return w
+}
+
 func writeEntries(t *testing.T, entries []zipEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, e := range entries {
-		if e.name == "mimetype" && e.method == zip.Store && len(e.extra) == 0 {
-			raw := &zip.FileHeader{
-				Name:               e.name,
-				Method:             zip.Store,
-				CRC32:              crc32.ChecksumIEEE(e.data),
-				CompressedSize64:   uint64(len(e.data)),
-				UncompressedSize64: uint64(len(e.data)),
-			}
-			w, err := zw.CreateRaw(raw)
+		w := createEntry(t, zw, e)
+		if _, err := w.Write(e.data); err != nil {
+			t.Fatalf("write %s: %v", e.name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// writeWithLargeStylesheet rebuilds a good book with a CSS member that
+// decompresses to size bytes, feeding the compressor in small chunks so the
+// test never holds the full payload in memory.
+func writeWithLargeStylesheet(t *testing.T, good []byte, size int64) []byte {
+	t.Helper()
+	entries := readEntries(t, good)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		if e.name == "OEBPS/css/book.css" {
+			w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate})
 			if err != nil {
-				t.Fatalf("create raw %s: %v", e.name, err)
+				t.Fatalf("create %s: %v", e.name, err)
 			}
-			if _, err := w.Write(e.data); err != nil {
-				t.Fatalf("write %s: %v", e.name, err)
+			chunk := make([]byte, 32<<10)
+			for written := int64(0); written < size; {
+				n := int64(len(chunk))
+				if rem := size - written; rem < n {
+					n = rem
+				}
+				if _, err := w.Write(chunk[:int(n)]); err != nil {
+					t.Fatalf("write %s: %v", e.name, err)
+				}
+				written += n
 			}
 			continue
 		}
-		header := &zip.FileHeader{Name: e.name, Method: e.method}
-		if len(e.extra) > 0 {
-			header.Extra = e.extra
-		}
-		w, err := zw.CreateHeader(header)
-		if err != nil {
-			t.Fatalf("create %s: %v", e.name, err)
-		}
+		w := createEntry(t, zw, e)
 		if _, err := w.Write(e.data); err != nil {
 			t.Fatalf("write %s: %v", e.name, err)
 		}
@@ -705,5 +746,23 @@ func TestBuiltinRejectsOversizedMemberWithoutDecompressing(t *testing.T) {
 	}
 	if report.OK() || !hasMessage(report, ruleSizeLimit) {
 		t.Fatalf("oversized member report = %+v, want %s", report.Messages, ruleSizeLimit)
+	}
+}
+
+func TestBuiltinAcceptsLargeStreamedMember(t *testing.T) {
+	// 257 MiB used to trip the old 256 MiB total cap; a 1,000-page scan is
+	// about this size and must pass. The member is compressed zeros streamed in
+	// small chunks, so the test itself allocates almost nothing.
+	const size = 257 << 20
+	good := goodBook(t)
+	book := writeWithLargeStylesheet(t, good, size)
+
+	checker := validate.Builtin{}
+	report, err := checker.CheckBook(context.Background(), book)
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if !report.OK() {
+		t.Fatalf("large streamed member was refused: %s", checker.Summary(report))
 	}
 }
