@@ -475,3 +475,100 @@ test("server engine requests AZW3 and maps Kindle failures to reasons", async ()
   await expectReason("unreachable", "unreachable");
   await expectReason("blobFail", "unreachable");
 });
+
+
+test("server engine password retry sends the entered password on the next upload", async () => {
+  const postBodies = [];
+  let posts = 0;
+  const env = makeServerEnv(async (call) => {
+    if (call.url === "/api/jobs" && call.method === "POST") {
+      posts++;
+      postBodies.push(call.body);
+      if (posts === 1) return jsonResponse(202, { id: "job-p1", state: "queued" });
+      return jsonResponse(202, { id: "job-p2", state: "queued" });
+    }
+    if (call.url === "/api/jobs/job-p1" && call.method === "GET") {
+      return jsonResponse(200, {
+        id: "job-p1",
+        state: "error",
+        code: "password",
+        error: "This PDF is password-protected. Enter its password to continue.",
+      });
+    }
+    if (call.url === "/api/jobs/job-p2" && call.method === "GET") {
+      return jsonResponse(200, {
+        id: "job-p2",
+        state: "done",
+        stage: "done",
+        done: 2,
+        total: 2,
+        pages: 2,
+        chapters: 1,
+        quality: { score: 80, tier: "T2", issues: [] },
+      });
+    }
+    if (call.url === "/api/jobs/job-p2/epub" && call.method === "GET") {
+      return blobResponse(200, new Blob(["book"]));
+    }
+    throw new Error("unexpected request " + call.method + " " + call.url);
+  });
+
+  const firstStatuses = [];
+  const handle1 = env.engine.start(bookFile("locked.pdf"), "", (status) => firstStatuses.push(status));
+  await flush();
+  await env.clock.tick(400);
+  await flush();
+  assert.equal(firstStatuses.at(-1).state, "error");
+  assert.equal(firstStatuses.at(-1).code, "password");
+  assert.equal(
+    firstStatuses.at(-1).error,
+    "This PDF is password-protected. Enter its password to continue."
+  );
+  assert.equal(postBodies[0].get("password"), null);
+  assert.equal(env.calls.some((call) => call.method === "DELETE"), false);
+  assert.equal(handle1.id, "job-p1");
+
+  const secondStatuses = [];
+  env.engine.start(bookFile("locked.pdf"), "hunter2", (status) => secondStatuses.push(status));
+  await flush();
+  assert.equal(postBodies.length, 2);
+  assert.equal(postBodies[1].get("password"), "hunter2");
+  assert.equal(postBodies[1].get("file").name, "locked.pdf");
+  await env.clock.tick(400);
+  await flush();
+
+  assert.equal(env.calls.some((call) => call.method === "DELETE"), false);
+  assert.equal(secondStatuses.at(-1).state, "done");
+  assert.equal(secondStatuses.at(-1).pages, 2);
+  assert.equal(secondStatuses.at(-1).epub.size, 4);
+});
+
+test("server engine cancel during the poll sleep deletes the job and sends no poll", async () => {
+  const env = makeServerEnv(async (call) => {
+    if (call.url === "/api/jobs" && call.method === "POST") {
+      return jsonResponse(202, { id: "job-sleep", state: "queued" });
+    }
+    if (call.url === "/api/jobs/job-sleep" && call.method === "DELETE") {
+      return { ok: true, status: 204, async json() { return {}; }, async blob() { return new Blob([]); } };
+    }
+    throw new Error("unexpected request " + call.method + " " + call.url);
+  });
+
+  const statuses = [];
+  const handle = env.engine.start(bookFile(), "", (status) => statuses.push(status));
+  await flush();
+  assert.equal(statuses.length, 1);
+  assert.equal(env.calls.filter((call) => call.method === "GET").length, 0);
+  assert.equal(env.clock.pending(), 1);
+
+  handle.cancel();
+  await flush();
+  assert.equal(env.calls.some((call) => call.method === "DELETE" && call.url === "/api/jobs/job-sleep"), true);
+  assert.equal(statuses.length, 1);
+
+  await env.clock.tick(400);
+  await flush();
+  assert.equal(env.calls.filter((call) => call.method === "GET").length, 0);
+  assert.equal(statuses.length, 1);
+  assert.equal(env.clock.pending(), 0);
+});

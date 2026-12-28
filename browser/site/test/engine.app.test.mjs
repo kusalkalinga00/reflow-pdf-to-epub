@@ -206,6 +206,7 @@ function createDom() {
   ids["view-failed"].hidden = true;
   ids["view-result"].hidden = true;
   ids["working-note"].hidden = true;
+  ids["working-map"].hidden = true;
   ids["retry"].hidden = true;
   ids["kindle-note"].hidden = true;
   ids["kindle"].hidden = true;
@@ -380,10 +381,8 @@ function createSandbox(dom, engineOptions = {}) {
       this.terminatedCount++;
     }
   }
-  if (engineOptions.Worker) {
-    // Use the caller's worker class for both the probe and conversions.
-  }
-  const WorkerClass = engineOptions.Worker || FakeWorker;
+  const hasWorker = Object.prototype.hasOwnProperty.call(engineOptions, "Worker");
+  const WorkerClass = hasWorker ? engineOptions.Worker : FakeWorker;
   const fetchImpl = engineOptions.fetch || (async () => wasmResponse());
   const fetchCalls = [];
   const fetch = async (url, init) => {
@@ -394,6 +393,7 @@ function createSandbox(dom, engineOptions = {}) {
   FakeURL.createObjectURL = () => "blob:test";
   FakeURL.revokeObjectURL = () => {};
 
+  const hasWasm = Object.prototype.hasOwnProperty.call(engineOptions, "WebAssembly");
   const sandbox = {
     console,
     Date,
@@ -411,9 +411,11 @@ function createSandbox(dom, engineOptions = {}) {
     Error,
     fetch,
     Worker: WorkerClass,
-    WebAssembly: engineOptions.WebAssembly || {
-      compile: async (bytes) => ({ bytes }),
-    },
+    WebAssembly: hasWasm
+      ? engineOptions.WebAssembly
+      : {
+          compile: async (bytes) => ({ bytes }),
+        },
     setTimeout,
     clearTimeout,
   };
@@ -421,6 +423,7 @@ function createSandbox(dom, engineOptions = {}) {
   vm.createContext(sandbox);
   if (!engineOptions.fakeEngine) {
     vm.runInContext(BROWSER_ENGINE_SOURCE, sandbox, { filename: "engine.js" });
+    if (engineOptions.onEngine) engineOptions.onEngine(sandbox.ReflowEngine);
   } else {
     sandbox.ReflowEngine = engineOptions.fakeEngine;
   }
@@ -571,4 +574,168 @@ test("app does not let a stale start replace the active run after a nested choic
   dom.ids.cancel.dispatch("click");
   assert.equal(secondHandle.canceled, 1);
   assert.equal(firstHandle.canceled, undefined);
+});
+
+
+test("app applies the browser copy synchronously before the idle view is shown", () => {
+  const dom = createDom();
+  createSandbox(dom);
+
+  assert.equal(
+    dom.idleNote.textContent,
+    "Or drop it anywhere on this page. Up to 100 MB and 1,000 pages. Very large books can run out of memory."
+  );
+  assert.equal(dom.footer.textContent, "Converted in your browser. Your PDF is never uploaded.");
+  assert.equal(dom.ids.steps.children[0].textContent, "Open");
+  assert.equal(dom.ids["working-title"].textContent, "Opening the file…");
+  assert.equal(dom.ids["working-note"].hidden, true);
+  assert.equal(dom.ids["view-idle"].hidden, false);
+});
+
+test("app shows the waiting heading and note until the converter is ready, then converts", async () => {
+  const dom = createDom();
+  const pending = [];
+  const fetch = (url) =>
+    new Promise((resolve) => {
+      pending.push(() => resolve(wasmResponse()));
+    });
+  const workers = [];
+  const env = createSandbox(dom, { fetch, onWorker: (worker) => workers.push(worker) });
+
+  dom.chooseFile(bookFile());
+  assert.equal(dom.ids["view-working"].hidden, false);
+  assert.equal(dom.ids["working-title"].textContent, "Loading the converter…");
+  assert.equal(dom.document.title, "Loading the converter… · book.pdf");
+  assert.equal(
+    dom.ids["working-note"].textContent,
+    "About 7 MB on your first visit. Your PDF stays on your device."
+  );
+  assert.equal(dom.ids["working-note"].hidden, false);
+  assert.equal(dom.ids.status.textContent, "Loading the converter.");
+  assert.equal(dom.ids.steps.children[0].classList.contains("is-now"), true);
+  assert.equal(dom.ids.steps.children[0].getAttribute("aria-current"), "step");
+  assert.equal(dom.ids["working-art"].hidden, false);
+  assert.equal(dom.ids["working-map"].hidden, true);
+  assert.equal(dom.ids.elapsed.textContent, "0:00 elapsed");
+  assert.equal(dom.intervals.length, 1);
+
+  assert.equal(pending.length, 2);
+  for (const resolve of pending) resolve();
+  await flush();
+
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].messages.length, 1);
+  assert.equal(dom.ids["working-title"].textContent, "Opening the file…");
+  assert.equal(dom.document.title, "Opening the file… · book.pdf");
+  assert.equal(
+    dom.ids["working-note"].textContent,
+    "Keep this tab open. Large books take longer, especially on phones."
+  );
+  assert.equal(dom.ids["working-note"].hidden, false);
+  assert.equal(dom.ids.steps.children[0].classList.contains("is-done"), true);
+  assert.equal(dom.ids.steps.children[1].classList.contains("is-now"), true);
+});
+
+test("app shows unsupported at load, hides file and buttons, and ignores drops", () => {
+  const dom = createDom();
+  let startCalls = 0;
+  const env = createSandbox(dom, {
+    WebAssembly: undefined,
+    onEngine(engine) {
+      const start = engine.start;
+      engine.start = (...args) => {
+        startCalls++;
+        return start(...args);
+      };
+    },
+  });
+
+  assert.equal(env.sandbox.ReflowEngine.supported, false);
+  assert.equal(dom.ids["view-failed"].hidden, false);
+  assert.equal(dom.ids["failed-title"].textContent, "This browser can’t run the converter");
+  assert.equal(
+    dom.ids["failed-hint"].textContent,
+    "Update your browser, or open this page in a current version of Chrome, Edge, Firefox or Safari."
+  );
+  assert.equal(dom.failedFileLine.hidden, true);
+  assert.equal(dom.failedActions.hidden, true);
+  assert.equal(dom.ids["failed-choose"].hidden, true);
+  assert.equal(dom.ids.retry.hidden, true);
+
+  dom.window.dispatch("dragenter", {
+    dataTransfer: { types: ["Files"], files: [bookFile()] },
+  });
+  assert.equal(dom.ids.stage.classList.contains("is-over"), false);
+  dom.drop(bookFile());
+  assert.equal(dom.ids.stage.classList.contains("is-over"), false);
+  assert.equal(startCalls, 0);
+  assert.equal(dom.ids["view-failed"].hidden, false);
+  assert.equal(dom.ids["view-working"].hidden, true);
+  assert.equal(env.fetchCalls.length, 0);
+});
+
+test("retry after a load failure reuses the file and already-entered password", async () => {
+  const copy = loadBrowserCopy();
+  const starts = [];
+  const fakeEngine = {
+    supported: true,
+    copy,
+    start(file, password, onStatus) {
+      const record = { file, password, onStatus, canceled: 0 };
+      record.handle = {
+        waiting: false,
+        cancel() {
+          record.canceled++;
+        },
+      };
+      starts.push(record);
+      return record.handle;
+    },
+  };
+  const file = bookFile("locked.pdf");
+  const dom = createDom();
+  createSandbox(dom, { fakeEngine });
+
+  dom.chooseFile(file);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].password, "");
+  starts[0].onStatus({
+    state: "error",
+    code: "password",
+    error: "This PDF is password-protected. Enter its password to continue.",
+  });
+  await flush();
+  assert.equal(dom.ids["view-password"].hidden, false);
+  assert.equal(dom.ids["password-message"].hidden, true);
+
+  dom.ids.password.value = "hunter2";
+  dom.ids["password-form"].dispatch("submit");
+  await flush();
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].password, "hunter2");
+  assert.equal(starts[1].file, file);
+  assert.equal(dom.ids["view-password"].hidden, true);
+
+  starts[1].onStatus({ state: "error", code: "load", error: "The converter didn’t download" });
+  await flush();
+  assert.equal(dom.ids["view-failed"].hidden, false);
+  assert.equal(dom.ids["failed-title"].textContent, "The converter didn’t download");
+  assert.equal(
+    dom.ids["failed-hint"].textContent,
+    "Check your connection, then try again. Your PDF was not uploaded."
+  );
+  assert.equal(dom.failedFileLine.hidden, false);
+  assert.equal(dom.ids["failed-file"].textContent, "locked.pdf");
+  assert.equal(dom.failedActions.hidden, false);
+  assert.equal(dom.ids["failed-choose"].hidden, false);
+  assert.equal(dom.ids.retry.hidden, false);
+
+  dom.ids.retry.dispatch("click");
+  await flush();
+  assert.equal(starts.length, 3);
+  assert.equal(starts[2].file, file);
+  assert.equal(starts[2].password, "hunter2");
+  assert.equal(dom.ids["view-working"].hidden, false);
+  assert.equal(dom.ids["view-password"].hidden, true);
+  assert.equal(dom.ids["view-failed"].hidden, true);
 });
