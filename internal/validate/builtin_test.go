@@ -811,3 +811,29 @@ func TestBuiltinChecksContextInsideLoops(t *testing.T) {
 		t.Fatal("a cancelled check reported OK")
 	}
 }
+
+func TestBuiltinCapsRecordedMessages(t *testing.T) {
+	const brokenLinks = 600
+	good := goodBook(t)
+	book := editChapterOne(t, good, replace(t, `<p>The road bent north.</p>`,
+		`<p>`+strings.Repeat(`<a href="#nowhere">x</a>`, brokenLinks)+`</p>`))
+
+	checker := validate.Builtin{}
+	report, err := checker.CheckBook(context.Background(), book)
+	if err != nil {
+		t.Fatalf("CheckBook: %v", err)
+	}
+	if report.OK() {
+		t.Fatal("broken book was accepted")
+	}
+	if report.Errors != brokenLinks {
+		t.Fatalf("Errors = %d, want %d", report.Errors, brokenLinks)
+	}
+	if len(report.Messages) != 501 {
+		t.Fatalf("recorded %d messages, want 500 findings plus one omitted line", len(report.Messages))
+	}
+	last := report.Messages[len(report.Messages)-1]
+	if !strings.Contains(last.Message, "left out") {
+		t.Errorf("last message = %q, want it to say findings were left out", last.Message)
+	}
+}

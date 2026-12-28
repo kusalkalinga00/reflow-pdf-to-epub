@@ -45,7 +45,10 @@ const (
 	idPackage           = "RFL-026" // package document has its required sections
 	idDuplicateMember   = "RFL-027" // archive member names are unique
 	idCancelled         = "RFL-028" // validation context was cancelled
+	idTruncated         = "RFL-029" // more findings than the message cap
 )
+
+const maxRecordedMessages = 500
 
 const (
 	mediaTypeEPUB  = "application/epub+zip"
@@ -100,14 +103,32 @@ func (Builtin) Summary(report Report) string {
 }
 
 // report accumulates findings for one book.
+//
+// Errors always counts every finding, but at most maxRecordedMessages findings
+// are recorded, followed by one line saying how many were left out.
 func (r *Report) add(id, member, format string, args ...any) {
 	r.Errors++
-	r.Messages = append(r.Messages, Message{
-		Severity: "ERROR",
-		ID:       id,
-		Message:  fmt.Sprintf(format, args...),
-		Path:     member,
-	})
+	message := fmt.Sprintf(format, args...)
+	if len(r.Messages) < maxRecordedMessages {
+		r.Messages = append(r.Messages, Message{
+			Severity: "ERROR",
+			ID:       id,
+			Message:  message,
+			Path:     member,
+		})
+		return
+	}
+	omitted := fmt.Sprintf("%d additional findings were left out; messages are capped at %d",
+		r.Errors-maxRecordedMessages, maxRecordedMessages)
+	if len(r.Messages) == maxRecordedMessages {
+		r.Messages = append(r.Messages, Message{
+			Severity: "INFO",
+			ID:       idTruncated,
+			Message:  omitted,
+		})
+		return
+	}
+	r.Messages[maxRecordedMessages].Message = omitted
 }
 
 type manifestItem struct {
