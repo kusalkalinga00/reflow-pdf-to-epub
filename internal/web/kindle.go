@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// KindleBuilder turns a finished EPUB into an AZW3. It is optional: the real
-// builder shells out to kindling-cli, and T2 supplies it when configured.
+// KindleBuilder turns a finished EPUB into an AZW3. It is optional: when
+// Options.Kindle is nil the server offers no Kindle download, and the
+// production builder shells out to kindling-cli.
 type KindleBuilder interface {
 	Build(ctx context.Context, epub []byte) ([]byte, error)
 }
