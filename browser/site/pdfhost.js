@@ -291,7 +291,6 @@ export class PdfHost {
 		const fn = entry.fn;
 		const params = entry.params;
 		const results = entry.results;
-		const zeroCheck = entry.zeroCheck;
 		const p = stackPtr >>> 0;
 
 		let buffer = this._goMemory.buffer;
@@ -329,20 +328,23 @@ export class PdfHost {
 			return 1;
 		}
 
-		if (zeroCheck !== 0 && result === 0) {
-			let failed;
-			if (zeroCheck === 4) {
-				failed = true;
-			} else if (zeroCheck === 1) {
-				failed = args[0] !== 0;
-			} else if (zeroCheck === 2) {
-				failed = args[0] !== 0 && args[1] !== 0;
-			} else {
-				failed = args[1] !== 0;
-			}
-			if (failed) {
-				this.markPoisoned(new Error(`pdfhost: PDFium ${entry.name} returned null`));
-				return 1;
+		if (result === 0) {
+			const zeroCheck = entry.zeroCheck;
+			if (zeroCheck !== 0) {
+				let failed;
+				if (zeroCheck === 4) {
+					failed = true;
+				} else if (zeroCheck === 1) {
+					failed = args[0] !== 0;
+				} else if (zeroCheck === 2) {
+					failed = args[0] !== 0 && args[1] !== 0;
+				} else {
+					failed = args[1] !== 0;
+				}
+				if (failed) {
+					this.markPoisoned(new Error(`pdfhost: PDFium ${entry.name} returned null`));
+					return 1;
+				}
 			}
 		}
 
