@@ -7,5 +7,6 @@ out
 reflow
 .pdfium
 .epubcheck
+.kindling
 corpus/private
 coverage.out
