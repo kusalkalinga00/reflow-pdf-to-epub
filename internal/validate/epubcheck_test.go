@@ -13,6 +13,14 @@ import (
 	"github.com/kusalkalinga00/reflow-pdf-to-epub/internal/validate"
 )
 
+func init() {
+	// EPUBCheck is a short-lived JVM. Limiting its GC/JIT threads keeps four
+	// parallel cross-checks from saturating every core on the machine.
+	if os.Getenv("JAVA_TOOL_OPTIONS") == "" {
+		_ = os.Setenv("JAVA_TOOL_OPTIONS", "-XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -XX:CICompilerCount=1")
+	}
+}
+
 func newValidator(t *testing.T) *validate.EpubCheck {
 	t.Helper()
 
