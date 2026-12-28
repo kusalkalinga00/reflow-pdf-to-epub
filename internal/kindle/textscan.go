@@ -206,10 +206,6 @@ func tagAttr(tag, name string) string {
 		if strings.EqualFold(key, name) {
 			return value
 		}
-		if i < len(tag) && tag[i] != '>' && tag[i] != '/' {
-			// An attribute without a value always advanced past its name.
-			continue
-		}
 	}
 	return ""
 }
