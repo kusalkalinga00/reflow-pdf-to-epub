@@ -170,6 +170,36 @@ func TestBuildNastyCodeBook(t *testing.T) {
 	}
 }
 
+func TestBuildComparesLabelsAfterKindlingByteCut(t *testing.T) {
+	b := requireKindling(t)
+	root := newTempRoot(t)
+	book := simpleBook()
+	// 166 full "aé" runs (498 bytes) plus 'a' then an é straddling byte 500.
+	longLabel := strings.Repeat("a\u00e9", 300)
+	book.Chapters[0].Title = longLabel
+	data := bookBytes(t, book)
+
+	out, err := b.Build(context.Background(), data)
+	if err != nil {
+		t.Fatalf("Build long-label book: %v", err)
+	}
+	assertTempDirEmpty(t, root)
+	decoded, err := decodeKF8(out)
+	if err != nil {
+		t.Fatalf("decodeKF8: %v", err)
+	}
+	if len(decoded.outline) != 1 {
+		t.Fatalf("outline = %d entries, want 1", len(decoded.outline))
+	}
+	got := decoded.outline[0].Label
+	if len(got) != maxLabelBytes-1 {
+		t.Errorf("stored label length = %d, want %d", len(got), maxLabelBytes-1)
+	}
+	if want := longLabel[:maxLabelBytes-1]; got != want {
+		t.Error("stored label is not the 500-byte UTF-8 boundary prefix")
+	}
+}
+
 func TestBuildImageOnlyBook(t *testing.T) {
 	b := requireKindling(t)
 	root := newTempRoot(t)

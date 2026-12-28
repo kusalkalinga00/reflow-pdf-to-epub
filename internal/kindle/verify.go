@@ -2,6 +2,7 @@ package kindle
 
 import (
 	"fmt"
+	"unicode/utf8"
 )
 
 // verify compares the decoded Kindle book with the EPUB it was built from.
@@ -41,7 +42,7 @@ func verify(side *epubSide, azw3 []byte) error {
 			return fmt.Errorf("%w: contents entry %d depth differs (epub %d, kindle %d)",
 				ErrMismatch, i, e.Depth, k.Depth)
 		}
-		if normalizeLabel(e.Label) != normalizeLabel(k.Label) {
+		if comparableLabel(e.Label) != comparableLabel(k.Label) {
 			return fmt.Errorf("%w: contents entry %d label differs", ErrMismatch, i)
 		}
 	}
@@ -60,4 +61,21 @@ func firstDiff(a, b string) int {
 		}
 	}
 	return n
+}
+
+// maxLabelBytes matches kindling's CNCX label limit. kindling truncates after
+// collapsing whitespace, on a UTF-8 character boundary, so both sides of the
+// comparison are cut the same way rather than refusing a long heading.
+const maxLabelBytes = 500
+
+func comparableLabel(label string) string {
+	normalized := normalizeLabel(label)
+	if len(normalized) > maxLabelBytes {
+		cut := maxLabelBytes
+		for cut > 0 && !utf8.RuneStart(normalized[cut]) {
+			cut--
+		}
+		normalized = normalized[:cut]
+	}
+	return normalizeLabel(normalized)
 }
