@@ -443,8 +443,8 @@ function startConversion(file, password, fromPassword) {
     if (token !== runToken) return;
     handleStatus(token, status);
   });
-  activeRun = handle;
   if (token !== runToken || !runActive) return;
+  activeRun = handle;
   if (handle && handle.waiting && copy.waitHeading) {
     showWaiting();
   } else {

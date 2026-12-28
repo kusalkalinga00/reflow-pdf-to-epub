@@ -493,3 +493,82 @@ test("app treats an unknown failure code exactly like internal, including retry"
   assert.equal(dom.failedFileLine.hidden, false);
   assert.equal(dom.ids["failed-choose"].hidden, false);
 });
+
+
+test("app ignores the handle from a synchronous failed start and leaves the failed view current", async () => {
+  const copy = loadBrowserCopy();
+  let cancelCalls = 0;
+  let handleReturned = false;
+  const fakeEngine = {
+    supported: true,
+    copy,
+    start(file, password, onStatus) {
+      onStatus({ state: "error", code: "too-large", error: "" });
+      const handle = {
+        waiting: true,
+        cancel() {
+          cancelCalls++;
+        },
+      };
+      handleReturned = true;
+      return handle;
+    },
+  };
+  const dom = createDom();
+  createSandbox(dom, { fakeEngine });
+  dom.chooseFile(bookFile());
+
+  assert.equal(handleReturned, true);
+  assert.equal(dom.ids["view-working"].hidden, true);
+  assert.equal(dom.ids["view-failed"].hidden, false);
+  assert.equal(dom.ids["failed-title"].textContent, "This PDF is larger than the 100 MB limit");
+  assert.equal(dom.ids["working-note"].hidden, true);
+
+  dom.ids.cancel.dispatch("click");
+  assert.equal(cancelCalls, 0);
+});
+
+
+test("app does not let a stale start replace the active run after a nested choice", async () => {
+  const copy = loadBrowserCopy();
+  const dom = createDom();
+  let starts = 0;
+  let firstHandle = null;
+  let secondHandle = null;
+
+  const fakeEngine = {
+    supported: true,
+    copy,
+    start(file, password, onStatus) {
+      starts++;
+      if (starts === 1) {
+        onStatus({ state: "error", code: "internal", error: "" });
+        dom.chooseFile(bookFile("second.pdf"));
+        firstHandle = {
+          waiting: false,
+          cancel() {
+            firstHandle.canceled = (firstHandle.canceled || 0) + 1;
+          },
+        };
+        return firstHandle;
+      }
+      secondHandle = {
+        waiting: false,
+        cancel() {
+          secondHandle.canceled = (secondHandle.canceled || 0) + 1;
+        },
+      };
+      return secondHandle;
+    },
+  };
+
+  createSandbox(dom, { fakeEngine });
+  dom.chooseFile(bookFile("first.pdf"));
+  assert.equal(starts, 2);
+  assert.equal(dom.ids["working-file"].textContent, "second.pdf");
+  assert.equal(dom.ids["view-working"].hidden, false);
+
+  dom.ids.cancel.dispatch("click");
+  assert.equal(secondHandle.canceled, 1);
+  assert.equal(firstHandle.canceled, undefined);
+});
