@@ -1,0 +1,178 @@
+package webassembly
+
+import (
+	goctx "context"
+	"encoding/binary"
+	"errors"
+	"math"
+	"sync/atomic"
+	"unsafe"
+
+	impl "github.com/klippa-app/go-pdfium/internal/implementation_webassembly"
+)
+
+// ErrTrapped reports that PDFium trapped or the host poisoned the instance
+// after a trap. The conversion must fail as an internal error rather than
+// produce a partial book.
+var ErrTrapped = errors.New("pdfium trapped")
+
+var poisoned atomic.Bool
+
+// Poisoned reports whether the PDFium instance has trapped. Extraction loops
+// that skip failed calls consult it at the end of a pass so a trap can never
+// turn into a silently incomplete document.
+func Poisoned() bool { return poisoned.Load() }
+
+//go:wasmimport pdfhost lookup
+func hostLookup(p unsafe.Pointer, n uint32) int32
+
+//go:wasmimport pdfhost params
+func hostParams(idx int32) int32
+
+//go:wasmimport pdfhost call
+func hostCall(idx int32, stack unsafe.Pointer) int32
+
+//go:wasmimport pdfhost size
+func hostSize() uint32
+
+//go:wasmimport pdfhost read
+func hostRead(off uint32, dst unsafe.Pointer, n uint32) int32
+
+//go:wasmimport pdfhost write
+func hostWrite(off uint32, src unsafe.Pointer, n uint32) int32
+
+type jsModule struct{}
+
+func (jsModule) Close(goctx.Context) error { return nil }
+func (jsModule) Memory() impl.Memory       { return jsMem{} }
+
+func (jsModule) ExportedFunction(name string) impl.Function {
+	p := unsafe.StringData(name)
+	if p == nil {
+		p = new(byte)
+	}
+	i := hostLookup(unsafe.Pointer(p), uint32(len(name)))
+	if i < 0 {
+		return nil
+	}
+	return &jsFn{idx: i, n: int(hostParams(i))}
+}
+
+type jsFn struct {
+	idx int32
+	n   int
+}
+
+func (f *jsFn) ParamCount() int { return f.n }
+
+func (f *jsFn) Call(ctx goctx.Context, params ...uint64) ([]uint64, error) {
+	st := make([]uint64, max(len(params), 1))
+	copy(st, params)
+	return st[:1], f.CallWithStack(ctx, st)
+}
+
+func (f *jsFn) CallWithStack(_ goctx.Context, st []uint64) error {
+	if len(st) == 0 {
+		return errors.New("pdfium: empty call stack")
+	}
+	if poisoned.Load() {
+		return ErrTrapped
+	}
+	if hostCall(f.idx, unsafe.Pointer(&st[0])) != 0 {
+		poisoned.Store(true)
+		return ErrTrapped
+	}
+	return nil
+}
+
+type jsMem struct{}
+
+func readMemory(off uint32, b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	if poisoned.Load() {
+		return false
+	}
+	if hostRead(off, unsafe.Pointer(&b[0]), uint32(len(b))) != 0 {
+		poisoned.Store(true)
+		return false
+	}
+	return true
+}
+
+func (jsMem) Size() uint32 {
+	if poisoned.Load() {
+		return 0
+	}
+	return hostSize()
+}
+
+func (jsMem) ReadUint16Le(o uint32) (uint16, bool) {
+	var b [2]byte
+	ok := readMemory(o, b[:])
+	return binary.LittleEndian.Uint16(b[:]), ok
+}
+
+func (jsMem) ReadUint32Le(o uint32) (uint32, bool) {
+	var b [4]byte
+	ok := readMemory(o, b[:])
+	return binary.LittleEndian.Uint32(b[:]), ok
+}
+
+func (jsMem) ReadUint64Le(o uint32) (uint64, bool) {
+	var b [8]byte
+	ok := readMemory(o, b[:])
+	return binary.LittleEndian.Uint64(b[:]), ok
+}
+
+func (m jsMem) ReadFloat32Le(o uint32) (float32, bool) {
+	v, ok := m.ReadUint32Le(o)
+	return math.Float32frombits(v), ok
+}
+
+func (m jsMem) ReadFloat64Le(o uint32) (float64, bool) {
+	v, ok := m.ReadUint64Le(o)
+	return math.Float64frombits(v), ok
+}
+
+func (jsMem) Read(o, n uint32) ([]byte, bool) {
+	b := make([]byte, n)
+	return b, readMemory(o, b)
+}
+
+func (jsMem) Write(o uint32, b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	if poisoned.Load() {
+		return false
+	}
+	if hostWrite(o, unsafe.Pointer(&b[0]), uint32(len(b))) != 0 {
+		poisoned.Store(true)
+		return false
+	}
+	return true
+}
+
+func (m jsMem) WriteString(o uint32, v string) bool { return m.Write(o, []byte(v)) }
+
+func (m jsMem) WriteUint16Le(o uint32, v uint16) bool {
+	return m.Write(o, binary.LittleEndian.AppendUint16(nil, v))
+}
+
+func (m jsMem) WriteUint32Le(o, v uint32) bool {
+	return m.Write(o, binary.LittleEndian.AppendUint32(nil, v))
+}
+
+func (m jsMem) WriteUint64Le(o uint32, v uint64) bool {
+	return m.Write(o, binary.LittleEndian.AppendUint64(nil, v))
+}
+
+func (m jsMem) WriteFloat32Le(o uint32, v float32) bool {
+	return m.WriteUint32Le(o, math.Float32bits(v))
+}
+
+func (m jsMem) WriteFloat64Le(o uint32, v float64) bool {
+	return m.WriteUint64Le(o, math.Float64bits(v))
+}

@@ -87,12 +87,9 @@ func (e *PDFium) RenderRegions(ctx context.Context, src io.ReaderAt, size int64,
 	if password == "" {
 		password = e.opts.Password
 	}
-	open := &requests.OpenDocument{
-		FileReader:     io.NewSectionReader(src, 0, size),
-		FileReaderSize: size,
-	}
-	if password != "" {
-		open.Password = &password
+	open, err := openRequest(src, size, password)
+	if err != nil {
+		return nil, fmt.Errorf("open pdf: %w", err)
 	}
 
 	doc, err := e.instance.OpenDocument(open)
@@ -126,6 +123,9 @@ func (e *PDFium) RenderRegions(ctx context.Context, src io.ReaderAt, size int64,
 			return nil, err
 		}
 		e.renderRegionPage(doc.Document, page, byPage[page], reqs, out)
+	}
+	if err := engineHealthy(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

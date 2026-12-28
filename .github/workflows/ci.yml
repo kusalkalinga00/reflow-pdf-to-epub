@@ -34,7 +34,7 @@ jobs:
 
       - name: Check formatting
         run: |
-          unformatted="$(gofmt -l .)"
+          unformatted="$(find . -type d \( -name .git -o -name .browser -o -name dist \) -prune -o -type f -name '*.go' -print | xargs gofmt -l)"
           if [ -n "$unformatted" ]; then
             echo "These files need gofmt:"
             echo "$unformatted"
@@ -101,11 +101,47 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+  site:
+    name: site
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-go
+        with:
+          cache-name: site
+
+      - name: Install EPUBCheck
+        run: |
+          ./scripts/epubcheck.sh
+          echo "EPUBCHECK_JAR=$PWD/.epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
+
+      - name: Build site
+        run: make site
+
+      - name: Test browser site
+        env:
+          REFLOW_REQUIRE_SITE: '1'
+        run: node --test browser/site/test/*.test.mjs
+
+      - name: Upload site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: site
+          path: dist/site
+
   # Branch protection requires this check by name. It passes only when every job
   # above passed: a skipped or cancelled job fails it too.
   build:
     name: build and test
-    needs: [lint, gosec, test]
+    needs: [lint, gosec, test, site]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -114,8 +150,8 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "lint, gosec, test: $RESULTS"
-          [ "$RESULTS" = "success success success" ]
+          echo "lint, gosec, test, site: $RESULTS"
+          [ "$RESULTS" = "success success success success" ]
 
   vulnerabilities:
     name: known vulnerabilities
