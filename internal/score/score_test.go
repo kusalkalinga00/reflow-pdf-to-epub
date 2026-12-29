@@ -701,6 +701,24 @@ func TestFacsimileBookScoresT3(t *testing.T) {
 	}
 }
 
+func TestFacsimileBookCountsPagesInPlainEnglish(t *testing.T) {
+	for _, tc := range []struct {
+		rendered       int
+		issue, summary string
+	}{
+		{1, "1 page is an image.", "1 page rendered."},
+		{2, "2 pages are images.", "2 pages rendered."},
+	} {
+		report := score.Facsimile(tc.rendered, tc.rendered, 1)
+		if got := report.Issues[0].Message; !strings.Contains(got, tc.issue) {
+			t.Errorf("message = %q, want it to contain %q", got, tc.issue)
+		}
+		if !strings.Contains(report.Summary, tc.summary) {
+			t.Errorf("summary = %q, want it to contain %q", report.Summary, tc.summary)
+		}
+	}
+}
+
 func TestFacsimileBookReportsPagesItCouldNotRender(t *testing.T) {
 	report := score.Facsimile(10, 8, 2)
 

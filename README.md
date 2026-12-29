@@ -726,7 +726,7 @@ will be slower and can run out of memory sooner. No physical phone has been test
 └── Makefile               deps · build · site · test · vet · check · docker
 ```
 
-About 32,700 lines of Go and 41,400 lines of tests in 28 packages; 989 test functions, run with
+About 32,700 lines of Go and 41,400 lines of tests in 28 packages; 990 test functions, run with
 `-race` in CI.
 
 ---
