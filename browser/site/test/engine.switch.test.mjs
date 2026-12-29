@@ -136,7 +136,7 @@ test("the browser copy carries the browser wording and failure map", () => {
   assert.equal(copy.uploadStep, "Open");
   assert.equal(copy.openingHeading, "Opening the file…");
   assert.equal(copy.waitHeading, "Loading the converter…");
-  assert.equal(copy.waitNote, "About 7 MB on your first visit. Your PDF stays on your device.");
+  assert.equal(copy.waitNote, "About 8 MB on your first visit. Your PDF stays on your device.");
   assert.equal(copy.waitAnnounce, "Loading the converter.");
   assert.equal(copy.workingNote, "Keep this tab open. Large books take longer, especially on phones.");
 

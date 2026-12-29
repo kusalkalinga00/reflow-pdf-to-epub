@@ -608,7 +608,7 @@ test("app shows the waiting heading and note until the converter is ready, then 
   assert.equal(dom.document.title, "Loading the converter… · book.pdf");
   assert.equal(
     dom.ids["working-note"].textContent,
-    "About 7 MB on your first visit. Your PDF stays on your device."
+    "About 8 MB on your first visit. Your PDF stays on your device."
   );
   assert.equal(dom.ids["working-note"].hidden, false);
   assert.equal(dom.ids.status.textContent, "Loading the converter.");
