@@ -47,7 +47,7 @@ kindling:
 	KINDLING_DIR=$(KINDLING_DIR) KINDLING_VERSION=$(KINDLING_VERSION) ./scripts/kindling.sh
 
 ## site: build the static browser converter into dist/site
-site: deps
+site: $(PDFIUM_PC)
 	./scripts/site.sh
 
 ## build: compile the CLI into bin/

@@ -28,3 +28,6 @@ coverage.out
 
 # Optional kindling-cli install for AZW3 output
 /.kindling/
+
+# Wrangler local state
+/.wrangler/
