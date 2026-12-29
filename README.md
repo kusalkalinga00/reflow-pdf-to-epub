@@ -15,9 +15,9 @@ deck, a 250-page novel, a CV and an invoice — and two of those are transcribed
   <img src="docs/screenshots/web-app.png" alt="The Reflow start screen: a yellow stage headed 'Drop a PDF. Get a book that fits your screen.' with a Choose a PDF button and a paper-to-tablet illustration">
 </picture>
 
-Try it now at <https://reflow-pdf.pages.dev>: it converts inside your browser, and your PDF is never
-uploaded. For OCR and Kindle files, run it with Docker, then open <http://localhost:8080> and drop
-in a PDF:
+Try it now at <https://reflow-pdf.kusalkalingainfo.workers.dev>: it converts inside your browser, and
+your PDF is never uploaded. For OCR and Kindle files, run it with Docker, then open
+<http://localhost:8080> and drop in a PDF:
 
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \
@@ -614,15 +614,15 @@ python3 -m http.server 8000 --directory dist/site
 The site must be served over HTTP. Opening `dist/site/index.html` from disk does not work.
 
 Any static host works; the host has to compress responses. The largest file is `app.wasm`, about
-25.8 MB. Cloudflare Pages compresses the first visit's download to about 8.4 MB in total.
+25.8 MB. Cloudflare compresses the first visit's download to about 8.4 MB in total.
 `scripts/site.sh` fails if either WebAssembly file reaches 25 MiB (26,214,400 bytes), the
-Cloudflare Pages limit. All URLs are relative, so the site works under a sub-path.
+Cloudflare Workers limit. All URLs are relative, so the site works under a sub-path.
 `dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
-read it (Cloudflare Pages and Netlify); on any other host, set the same headers by hand.
+read it (such as Cloudflare Workers); on any other host, set the same headers by hand.
 
-`wrangler.jsonc` describes the site as a Cloudflare Worker that only serves static files. In Workers
-Builds, connect the repository with `make site` as the build command and `npx wrangler deploy` as
-the deploy command, and every merge to `main` publishes the site. To publish by hand:
+The live site is a Cloudflare Worker that only serves static files, described by `wrangler.jsonc`.
+Cloudflare Workers Builds is connected to this repository: every push to `main` runs `make site`,
+then `npx wrangler deploy`. To publish by hand:
 
 ```sh
 make site
