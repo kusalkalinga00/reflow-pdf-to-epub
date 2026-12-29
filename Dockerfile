@@ -3,7 +3,7 @@
 # kindling-cli turns a finished EPUB into AZW3. The pinned crate needs Rust
 # 1.88, so it is built here and copied into the runtime stage. Nothing from
 # the Reflow source is copied in, so source edits reuse this stage's cache.
-FROM rust:1.88-bookworm AS kindling
+FROM rust:1.100-bookworm AS kindling
 
 RUN cargo install kindling-mobi --version 0.46.4 --locked --root /out
 
