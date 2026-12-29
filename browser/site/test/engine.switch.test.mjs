@@ -57,6 +57,7 @@ function loadBrowserEngine() {
     Map,
     Set,
     Error,
+    AbortController,
     setTimeout,
     clearTimeout,
     Worker: FakeWorker,
