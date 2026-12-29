@@ -673,7 +673,7 @@ function showPassword(message, code) {
   } else {
     passwordInput.removeAttribute("aria-invalid");
   }
-  document.title = "Reflow: PDF to EPUB 3";
+  document.title = "Reflow: PDF to EPUB";
   announce(text);
   showView("password");
 }
@@ -704,7 +704,7 @@ function showFailed(code, message) {
   failedTitle.textContent = heading;
   failedHint.textContent = hint;
   retryButton.hidden = !(currentFile && canRetry(code));
-  document.title = "Reflow: PDF to EPUB 3";
+  document.title = "Reflow: PDF to EPUB";
   announce(heading);
   showView("failed");
 }
@@ -724,7 +724,7 @@ function cancelRun() {
   stopClock();
   if (activeRun && typeof activeRun.cancel === "function") activeRun.cancel();
   activeRun = null;
-  document.title = "Reflow: PDF to EPUB 3";
+  document.title = "Reflow: PDF to EPUB";
   showView("idle");
   announce("Conversion canceled.");
 }
@@ -735,7 +735,7 @@ function cancelFromRun(token) {
   runActive = false;
   activeRun = null;
   stopClock();
-  document.title = "Reflow: PDF to EPUB 3";
+  document.title = "Reflow: PDF to EPUB";
   showView("idle");
   announce("Conversion canceled.");
 }

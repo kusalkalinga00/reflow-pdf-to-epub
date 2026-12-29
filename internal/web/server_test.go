@@ -82,7 +82,7 @@ func TestIndexServesTheUI(t *testing.T) {
 		"Choose a PDF",
 		"Source on GitHub",
 		"Converted in memory. Nothing is saved.",
-		"Reflow: PDF to EPUB 3",
+		"Reflow: PDF to EPUB",
 	} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("page is missing %q", want)
