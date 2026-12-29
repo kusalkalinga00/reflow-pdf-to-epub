@@ -119,11 +119,13 @@ cp go.mod .browser/go.mod
 cp go.sum .browser/go.sum
 printf '\nreplace github.com/klippa-app/go-pdfium => ./.browser/go-pdfium\n' >>.browser/go.mod
 
-version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+# No git revision goes into the module: it would change the hash in its name,
+# and make every visitor download it again, on commits that change no code.
 GOOS=js GOARCH=wasm CGO_ENABLED=0 go build \
 	-modfile=.browser/go.mod \
 	-trimpath \
-	-ldflags "-s -w -X github.com/kusalkalinga00/reflow-pdf-to-epub/internal/version.Version=$version" \
+	-buildvcs=false \
+	-ldflags "-s -w" \
 	-o dist/site/app.wasm ./browser
 app_file="app.$(hash12 dist/site/app.wasm).wasm"
 mv dist/site/app.wasm "dist/site/$app_file"

@@ -619,7 +619,8 @@ about 25.8 MB. Cloudflare compresses the first visit's download to about 8.4 MB 
 Cloudflare Workers limit. All URLs are relative, so the site works under a sub-path.
 The two WebAssembly modules are published with content hashes in their names,
 `app.<hash>.wasm` and `pdfium.<hash>.wasm`, and cached for a year with
-`Cache-Control: public, max-age=31536000, immutable`.
+`Cache-Control: public, max-age=31536000, immutable`. A name changes only when its file does. If a
+module has not started to arrive after 5 seconds, the page asks for it again.
 `dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
 read it (such as Cloudflare Workers); on any other host, set the same headers by hand, including
 that `Cache-Control` header for the two hashed modules.
@@ -812,9 +813,7 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
 the file from disk), and keep the generated files together; a URL that does not map to that
 directory fails the same way. If the host sets its own Content-Security-Policy instead of reading
 `_headers`, allow `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and
-`connect-src 'self'`; if it does not read `_headers`, also set
-`Cache-Control: public, max-age=31536000, immutable` for the two hashed modules; a policy that
-blocks WebAssembly or the worker stops the converter.
+`connect-src 'self'`; a policy that blocks WebAssembly or the worker stops the converter.
 
 **The browser page says "This browser can’t run the converter"** — WebAssembly or module workers
 are missing, or a policy blocked the worker. Use a current Chrome, Edge, Firefox or Safari; if you
