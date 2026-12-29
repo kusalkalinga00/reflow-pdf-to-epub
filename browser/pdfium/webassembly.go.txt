@@ -1,0 +1,171 @@
+package webassembly
+
+import (
+	goctx "context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/klippa-app/go-pdfium"
+	"github.com/klippa-app/go-pdfium/internal/implementation_webassembly"
+)
+
+// Config configures the browser WebAssembly PDFium runtime.
+type Config struct {
+	// Context is the parent context for the PDFium implementation.
+	Context goctx.Context
+}
+
+// worker holds the single PDFium module instance this process uses. One web
+// worker converts one document, so there is no worker pool to manage.
+type worker struct {
+	Context   goctx.Context
+	Functions map[string]implementation_webassembly.Function
+	Module    jsModule
+	Instance  *implementation_webassembly.PdfiumImplementation
+}
+
+type pdfiumPool struct {
+	worker    *worker
+	instances map[*pdfiumInstance]struct{}
+	lock      sync.Mutex
+	closed    bool
+}
+
+// Init starts PDFium on top of the host's already-instantiated pdfium.wasm
+// module. The host installs its import object before the Go program runs.
+func Init(config Config) (pdfium.Pool, error) {
+	ctx := config.Context
+	if ctx == nil {
+		ctx = goctx.Background()
+	}
+
+	module := jsModule{}
+
+	initialize := module.ExportedFunction("_initialize")
+	if initialize == nil {
+		return nil, errors.New("pdfium module does not export _initialize")
+	}
+	if _, err := initialize.Call(ctx); err != nil {
+		return nil, fmt.Errorf("initialize pdfium module: %w", err)
+	}
+
+	malloc := module.ExportedFunction("malloc")
+	if malloc == nil {
+		return nil, errors.New("pdfium module does not export malloc")
+	}
+	free := module.ExportedFunction("free")
+	if free == nil {
+		return nil, errors.New("pdfium module does not export free")
+	}
+	functions := map[string]implementation_webassembly.Function{
+		"malloc": malloc,
+		"free":   free,
+	}
+
+	initLibrary := module.ExportedFunction("FPDF_InitLibrary")
+	if initLibrary == nil {
+		return nil, errors.New("pdfium module does not export FPDF_InitLibrary")
+	}
+	if _, err := initLibrary.Call(ctx); err != nil {
+		return nil, fmt.Errorf("initialize pdfium library: %w", err)
+	}
+
+	instance := implementation_webassembly.GetInstance(ctx, functions, module)
+	return &pdfiumPool{
+		worker: &worker{
+			Context:   ctx,
+			Functions: functions,
+			Module:    module,
+			Instance:  instance,
+		},
+		instances: map[*pdfiumInstance]struct{}{},
+	}, nil
+}
+
+func (p *pdfiumPool) GetInstance(timeout time.Duration) (pdfium.Pdfium, error) {
+	timeoutCtx, cancel := goctx.WithTimeout(goctx.Background(), timeout)
+	defer cancel()
+	return p.GetInstanceWithContext(timeoutCtx)
+}
+
+func (p *pdfiumPool) GetInstanceWithContext(ctx goctx.Context) (pdfium.Pdfium, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	if p.closed {
+		return nil, errors.New("pool is closed")
+	}
+
+	instance := &pdfiumInstance{worker: p.worker, pool: p}
+	p.instances[instance] = struct{}{}
+	return instance, nil
+}
+
+func (p *pdfiumPool) Close() error {
+	p.lock.Lock()
+	if p.closed {
+		p.lock.Unlock()
+		return errors.New("pool is already closed")
+	}
+	p.closed = true
+	instances := make([]*pdfiumInstance, 0, len(p.instances))
+	for instance := range p.instances {
+		instances = append(instances, instance)
+	}
+	p.lock.Unlock()
+
+	var first error
+	for _, instance := range instances {
+		if err := instance.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+type pdfiumInstance struct {
+	worker *worker
+	pool   *pdfiumPool
+	// closed is atomic because Kill deliberately does not take the instance
+	// lock while the generated methods read it.
+	closed atomic.Bool
+	lock   sync.Mutex
+}
+
+// Close releases PDFium documents held by this instance.
+func (i *pdfiumInstance) Close() (err error) {
+	i.lock.Lock()
+	defer i.lock.Unlock()
+
+	if i.closed.Swap(true) {
+		return errors.New("instance is already closed")
+	}
+
+	defer func() {
+		i.pool.lock.Lock()
+		delete(i.pool.instances, i)
+		i.pool.lock.Unlock()
+	}()
+
+	if Poisoned() {
+		// The host fails every later call after a trap, so there is nothing
+		// safe left to release inside PDFium.
+		return nil
+	}
+	return i.worker.Instance.Close()
+}
+
+// Kill is the same as Close on a single-threaded browser instance.
+func (i *pdfiumInstance) Kill() error {
+	return i.Close()
+}
+
+func (i *pdfiumInstance) GetImplementation() any {
+	return i.worker.Instance
+}

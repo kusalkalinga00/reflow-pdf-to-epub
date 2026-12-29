@@ -3,6 +3,8 @@
 .gitignore
 .DS_Store
 bin
+dist
+.browser
 out
 reflow
 .pdfium

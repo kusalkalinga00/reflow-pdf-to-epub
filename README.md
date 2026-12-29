@@ -3,7 +3,8 @@
 **A PDF → EPUB converter that measures itself.** A PDF stores positioned glyphs, not a document,
 so "reflow" is inference with no single correct answer. Reflow's rule is that it never hands over
 a book it has not measured: every conversion carries a fidelity tier, a score, and a list of the
-things it lost. A book that fails EPUBCheck is refused rather than written.
+things it lost. A book that fails validation is refused rather than written: EPUBCheck in the CLI,
+server and Docker image, and the built-in structural checker in the browser build.
 
 It is built and calibrated against five real books — a 299-page technical book, a 233-page slide
 deck, a 250-page novel, a CV and an invoice — and two of those are transcribed to ground truth:
@@ -23,7 +24,9 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 Prefer a terminal? `reflow convert book.pdf -o book.epub` does the same job, and
 `-o book.azw3` makes a Kindle file when kindling-cli is installed. See
-[Install and run](#install-and-run) for building from source.
+[Install and run](#install-and-run) for building from source, or
+[The browser version](#the-browser-version) for the static site that converts in the visitor's
+browser with no server.
 
 ---
 
@@ -40,12 +43,13 @@ Prefer a terminal? `reflow convert book.pdf -o book.epub` does the same job, and
 9. [Install and run](#install-and-run)
 10. [CLI](#cli)
 11. [The web app](#the-web-app)
-12. [Repository layout](#repository-layout)
-13. [Configuration](#configuration)
-14. [Verifying a build](#verifying-a-build)
-15. [Troubleshooting](#troubleshooting)
-16. [Known limits](#known-limits)
-17. [Licence](#licence)
+12. [The browser version](#the-browser-version)
+13. [Repository layout](#repository-layout)
+14. [Configuration](#configuration)
+15. [Verifying a build](#verifying-a-build)
+16. [Troubleshooting](#troubleshooting)
+17. [Known limits](#known-limits)
+18. [Licence](#licence)
 
 ---
 
@@ -186,7 +190,7 @@ flowchart LR
     T["tables<br/>ruled regions · content splits"]
     R["render<br/>paragraphs · lists · asides · equations"]
     E["epub<br/>nav · NCX · OPF · archive"]
-    S["score + validate<br/>signals · issues · tiers · EPUBCheck"]
+    S["score + validate<br/>signals · issues · tiers · checkers"]
   end
 
   subgraph OUT["Output"]
@@ -200,8 +204,10 @@ flowchart LR
 ```
 
 The CLI and the web app drive the same `internal/convert` pipeline; nothing is duplicated for the
-server. PDFium is the only native dependency, reached through CGO and pkg-config. The original
-design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md).
+server. The browser version compiles that pipeline to WebAssembly and runs PDFium's WebAssembly
+module beside it. PDFium is the only native dependency for the CLI and server, reached through
+CGO and pkg-config. The original design and the alternatives that were rejected are in
+[PROPOSAL.md](PROPOSAL.md).
 
 ---
 
@@ -222,8 +228,8 @@ design and the alternatives that were rejected are in [PROPOSAL.md](PROPOSAL.md)
 | Lists | `render` | Bullet lines in body text and summary boxes to nested `<ul class="bullets">` lists; en dashes nest one level | Bullets flattened into one paragraph of `•` separators |
 | Render | `render` | Paragraphs (split at first-line indents, wrapped maths joined), chapters, outline headings, footnotes, asides, equations, inline sub/superscripts, section and page anchors | Structure lost between extraction and the EPUB |
 | Assemble | `epub` | Container, OPF, nav, NCX, accessibility metadata, archive | A book a reader opens to a blank page |
-| Judge | `score`, `validate` | Tiers, score, issues, EPUBCheck | A book that validates nowhere but ships anyway |
-| Kindle | `kindle` | EPUB to AZW3 with kindling-cli, deterministic PalmDB timestamps, and a decoded comparison of text, images and contents | A Kindle file that silently drops content, differs between identical runs, or is handed over when it does not match |
+| Judge | `score`, `validate` | Tiers, score, issues; EPUBCheck in the CLI and server, the built-in structural checker in the browser | A book that validates nowhere but ships anyway |
+| Kindle | `kindle` | EPUB to AZW3 with kindling-cli (CLI and server), deterministic PalmDB timestamps, and a decoded comparison of text, images and contents | A Kindle file that silently drops content, differs between identical runs, or is handed over when it does not match |
 
 Every stage is a library call with its own tests, which is why the corpus can convert a 300-page
 book inside a unit-test budget.
@@ -346,9 +352,12 @@ kusal_kalinga                          99.9%   0.0%   yes    7         T1    98 
 5 cases, 0 failed
 ```
 
-EPUBCheck runs on every conversion in the pipeline and again in CI; **zero errors is the gate**,
-and the writer's own contracts — `mimetype` first and stored with no extra field, an OPF that lists
-every archive member, nav landmarks — are unit-tested rather than assumed.
+EPUBCheck runs on every CLI and server conversion in the pipeline and again in CI; **zero errors is
+the gate**. The browser version has no Java, so it gates on the built-in structural checker (`RFL-001`
+and up) instead; its output matches the native build on the synthetic corpus, a locked PDF and a
+scan (see [The browser version](#the-browser-version)). The writer's own contracts — `mimetype` first
+and stored with no extra field, an OPF that lists every archive member, nav landmarks — are
+unit-tested rather than assumed.
 
 Tiers mean exactly what they say:
 
@@ -369,12 +378,12 @@ carries the numbers behind it.
 
 | Situation | What happens |
 |---|---|
-| Encrypted PDF, no password | Asks for one (web) or requires `-password` (CLI), and says so plainly |
-| Wrong password | `This PDF needs a password` — never an attempt to crack it |
-| Scanned pages, Tesseract present | Reads them with OCR; the report marks the pages it had to |
+| Encrypted PDF, no password | Asks for one (web and browser) or requires `-password` (CLI), and says so plainly |
+| Wrong password | Refused, never an attempt to crack it: the server and browser say `That password did not open the PDF.`; the CLI says the PDF needs a password |
+| Scanned pages, Tesseract present (CLI and server) | Reads them with OCR; the report marks the pages it had to |
 | No text at all, images present | A T3 page-image book: every page rendered, the loss named |
 | No text and no images | Refused: there is nothing to convert |
-| Book fails EPUBCheck | The conversion fails; no file is written |
+| Book fails validation | The conversion fails; no file is written. The CLI, server and Docker image use EPUBCheck; the browser version uses the built-in structural checker (`RFL-001` and up) |
 | Upload too big | 100 MB / 1,000 pages by default, refused before parsing |
 | Image in an unembeddable format | Skipped, counted, and reported by name |
 | Table not recoverable | Flattened, counted, and reported by name |
@@ -466,6 +475,7 @@ Go 1.27+, a C toolchain, `pkg-config`, and optionally Tesseract and a JRE:
 make deps       # pinned PDFium SDK into .pdfium/ (gitignored)
 make kindling   # optional: pinned kindling-cli into .kindling/ for AZW3
 make build      # bin/reflow
+make site       # static browser site into dist/site (see The browser version)
 make check      # gofmt, go.mod tidy, vet, tests with -race
 make up         # or: make docker, then make docker-run
 
@@ -478,7 +488,8 @@ make run ARGS='inspect "a file with spaces.pdf"'   # paths with spaces
 the `ARGS=` form so the shell keeps it together.
 
 `make deps` also fetches EPUBCheck 5.4.0. Tesseract is optional: without it,
-scanned pages stay empty and the report says which pages are missing.
+scanned pages stay empty and the report says which pages are missing. The browser site in
+[The browser version](#the-browser-version) needs Go 1.27+ and `make`; Node 24 runs its tests.
 `make kindling` installs the pinned kindling-cli separately and is never part
 of `make deps`, so build and test work without it; on Linux arm64 there is no
 prebuilt binary, so it builds kindling-mobi with cargo when cargo is installed.
@@ -580,6 +591,78 @@ every job.
 
 ---
 
+## The browser version
+
+`make site` builds `dist/site`, a static site that converts PDFs in the visitor's browser with no
+server. It uses the same page layout and the same conversion pipeline as the web app, compiled to
+WebAssembly.
+
+### Build, check and host
+
+The build needs Go 1.27+ and `make`; `make site` runs `make deps` first and writes `dist/site`.
+Node 24 runs the browser tests.
+
+```sh
+make site
+python3 -m http.server 8000 --directory dist/site
+# open http://localhost:8000
+```
+
+The site must be served over HTTP. Opening `dist/site/index.html` from disk does not work.
+
+Any static host works; the host has to compress responses. The largest file is `app.wasm`, about
+25.7 MB. With Brotli at quality 9 the prototype's download was about 7 MB in total.
+`scripts/site.sh` fails if either WebAssembly file reaches 25 MiB (26,214,400 bytes), the
+Cloudflare Pages limit. All URLs are relative, so the site works under a sub-path.
+`dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
+read it (Cloudflare Pages and Netlify); on any other host, set the same headers by hand.
+
+To run the browser tests after `make site`:
+
+```sh
+export PKG_CONFIG_PATH=$PWD/.pdfium/lib/pkgconfig
+export GOFLAGS=-tags=pdfium_experimental
+node --test browser/site/test/*.test.mjs
+REFLOW_REQUIRE_SITE=1 node --test browser/site/test/parity.test.mjs
+```
+
+The first command runs the page engine and worker tests, including the parity test; the worker and
+parity tests skip if `dist/site` is missing. The second requires `dist/site` so CI cannot pass
+without it. CI runs both on every pull request.
+
+### How it works
+
+The conversion pipeline is compiled for `GOOS=js` and `GOARCH=wasm` into `app.wasm`. PDFium's own
+WebAssembly module, `pdfium.wasm`, runs directly in the browser through the small bridge in
+`pdfhost.js`. The page compiles both modules once and reuses them; each conversion runs in one
+module web worker, which the page terminates after the terminal message or on cancel. If a module
+traps, runs out of memory or exits early, the conversion stops with an internal error.
+
+go-pdfium has no browser support, so `scripts/site.sh` copies the pinned go-pdfium module out of
+the module cache into `.browser/` (gitignored) and patches it with the files in `browser/pdfium/`.
+Upgrading go-pdfium means checking `browser/pdfium/` and the version in `scripts/site.sh`.
+
+The PDF never leaves the browser: the page only fetches its own files, and the
+Content-Security-Policy allows no other origin. The password is used in the browser and sent
+nowhere.
+
+The output matches the native build for 24 synthetic PDFs, a locked PDF and a scan: every text
+member byte for byte (the OPF apart from its modified timestamp), and images by format and size.
+CI checks this on every pull request.
+
+| Difference | Browser version | CLI, server and Docker image |
+|---|---|---|
+| Validation | Built-in structural checker (`internal/validate` `Builtin`, rules `RFL-001` and up), which is lighter than EPUBCheck; a broken book is refused rather than written | EPUBCheck (Java) |
+| Kindle | No AZW3; the Kindle download button is not shown | AZW3 when kindling-cli is installed |
+| OCR | None; scanned pages become page images | Tesseract when installed |
+| Limits | 100 MB and 1,000 pages (`ingest.DefaultLimits`), though the device's memory can run out first | 100 MB and 1,000 pages by default |
+
+Measured under Node 24 on the development Mac, the 299-page technical book took 11.4 s against
+2.7 s native. The prototype used about 0.9 GB of memory on that book. Phones and other browsers
+have not been measured.
+
+---
+
 ## Repository layout
 
 ```text
@@ -600,7 +683,7 @@ every job.
 │   ├── render/            paragraphs, chapters, sections, lists, equations, anchors
 │   ├── epub/              EPUB 3 writer: container, OPF, nav, NCX, archive, a11y
 │   ├── score/             signals → tier, score, named issues
-│   ├── validate/          EPUBCheck runner, fail-closed
+│   ├── validate/          EPUBCheck runner and built-in structural checker, fail-closed
 │   ├── corpus/            synthetic and real-book measurement
 │   ├── golden/            structural counts for a private golden book
 │   ├── ocr/               Tesseract subprocess
@@ -610,13 +693,19 @@ every job.
 │   ├── kindle/            AZW3 build via kindling-cli, KF8 decoder, content verifier
 │   ├── testpdf/           deterministic PDF fixtures
 │   └── version/           build metadata
+├── browser/
+│   ├── main.go            Go wasm entry point for one conversion
+│   ├── pdfium/            patched go-pdfium WebAssembly runtime and bridge
+│   ├── sigs/              generates pdfium-signatures.js from pdfium.wasm
+│   ├── testgen/           native fixtures and EPUBs for the parity test
+│   └── site/              page engine, worker, PDFium host bridge, headers, tests
 ├── corpus/private/        real books and their truth (gitignored)
-├── scripts/               pinned PDFium, EPUBCheck and kindling downloads
+├── scripts/               pinned PDFium, EPUBCheck, kindling downloads and the site build
 ├── Dockerfile             the image: CLI + PDFium + Tesseract + JRE + kindling-cli
-└── Makefile               deps · build · test · vet · check · docker
+└── Makefile               deps · build · site · test · vet · check · docker
 ```
 
-About 30,800 lines of Go and 40,000 lines of tests in 25 packages; 966 test functions, run with
+About 32,700 lines of Go and 41,400 lines of tests in 28 packages; 989 test functions, run with
 `-race` in CI.
 
 ---
@@ -635,8 +724,8 @@ About 30,800 lines of Go and 40,000 lines of tests in 25 packages; 966 test func
 | `REFLOW_PDFTOTEXT` | corpus | An alternative `pdftotext` for `-reference` mode |
 | `IMAGE` / `VERSION` | `make docker` | Image tag and build version |
 
-Default limits live in `internal/ingest`: 100 MB and 1,000 pages. The server's defaults are
-`127.0.0.1:8080`, two worker processes, OCR on, validation on.
+Default limits live in `internal/ingest`: 100 MB and 1,000 pages; the browser version uses the same
+ones. The server's defaults are `127.0.0.1:8080`, two worker processes, OCR on, validation on.
 
 ---
 
@@ -650,10 +739,12 @@ Default limits live in `internal/ingest`: 100 MB and 1,000 pages. The server's d
 | Is the output valid EPUB 3? | `java -jar "$EPUBCHECK_JAR" book.epub` |
 | Did extraction find the text it should? | `./bin/reflow extract -layout book.pdf` |
 | Does the container actually work? | `docker run --rm reflow:latest version` |
+| Does the browser site build and its page engine and worker tests pass? | `make site`, then the test commands in [The browser version](#the-browser-version) |
+| Does the browser EPUB match the native build? | `REFLOW_REQUIRE_SITE=1 node --test browser/site/test/parity.test.mjs` (after `make site`, with the build environment) |
 
 `make check` is what CI runs: gofmt, `go mod tidy -diff`, vet, and `go test -race ./...`. Every
-pull request also builds the container image and polls `/healthz`, so the Dockerfile cannot rot
-between releases.
+pull request also builds the container image and polls `/healthz`, and builds the site and runs
+its engine, worker and parity tests, so the Dockerfile and site cannot rot between releases.
 
 ---
 
@@ -680,15 +771,31 @@ table; `extract -layout` shows what the page looked like.
 `extract -layout` to see the bands and the columns chosen; the rules are in "Reading order is
 decided per band" above.
 
-**`This PDF needs a password`** — the file is encrypted and no password was supplied. `reflow
-convert -password …` or the web prompt. Reflow does not remove DRM, so a password you do not have
-is a document Reflow cannot convert.
+**A PDF asks for a password, or says it needs one** — the file is encrypted and no password was
+supplied. `reflow convert -password …` or the web prompt. Reflow does not remove DRM, so a
+password you do not have is a document Reflow cannot convert.
 
 **The archive binary cannot find `libpdfium`** — the archive must be unpacked as a whole; the
 library is found relative to the binary (`lib/` beside it). Moving just the executable breaks that.
 
 **A 300-page book takes a while** — extraction is CPU-bound PDFium work, page by page. The web
 job API shows page progress; the CLI prints when it is done. This is not a network wait.
+
+**The browser page says "The converter didn’t download"** — `app.wasm`, `pdfium.wasm` or
+`worker.js` did not load. Serve the `dist/site` directory over HTTP (not the file from disk), and
+keep the generated files together; a URL that does not map to that directory fails the same way.
+If the host sets its own Content-Security-Policy instead of reading `_headers`, allow
+`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`; a policy that
+blocks WebAssembly or the worker stops the converter.
+
+**The browser page says "This browser can’t run the converter"** — WebAssembly or module workers
+are missing, or a policy blocked the worker. Use a current Chrome, Edge, Firefox or Safari; if you
+set the headers by hand, allow same-origin workers and `'wasm-unsafe-eval'`.
+
+**The browser conversion stops with "The conversion stopped"** — the device may have run out of
+memory. Close other tabs and try again, split the PDF, or use a computer; phones and smaller
+machines can run out before the 100 MB and 1,000 page limits. The same message appears if the
+converter crashes unexpectedly.
 
 ---
 
@@ -735,8 +842,13 @@ job API shows page progress; the CLI prints when it is done. This is not a netwo
   captions (including appendix forms such as `Figure A.6`) are recognised, and uncaptioned
   artwork is kept only when it is clearly a diagram or picture. PNG alpha is flattened onto white.
 - **Scans without a text layer become T3 page-image books.** Every page is rendered to an image,
-  so the layout is faithful but the text is neither selectable nor searchable. Scanned pages that
-  OCR can read still reflow as T2.
+  so the layout is faithful but the text is neither selectable nor searchable. In the CLI and
+  server, scanned pages that OCR can read still reflow as T2.
+- **The browser version is narrower than the CLI and server.** It gates on the built-in structural
+  checker (`RFL-001` and up) instead of EPUBCheck, has no AZW3 output and no OCR, so scans become
+  T3 page-image books. It shares the 100 MB and 1,000 page limits, though device memory can run out
+  first. Its timing and memory have only been measured under Node 24 on the development Mac (see
+  [The browser version](#the-browser-version)), not on phones or other browsers.
 - **Balanced narrow columns are ambiguous.** A pair of narrow columns with no margin context reads
   row-wise. The real invoice's header escapes only because its address runs longer.
 - **A margin-anchored label/value grid** would read column-wise (labels, then values). Ruled grids
@@ -767,7 +879,10 @@ Reflow bundles other people's work: PDFium (BSD-3-Clause), pdfcpu (Apache-2.0),
 go-pdfium (MIT), and at runtime Tesseract (Apache-2.0) and EPUBCheck
 (BSD-3-Clause). [THIRD_PARTY.md](THIRD_PARTY.md) says what is linked, what is
 installed, and where each licence text lives. The container image carries the
-full set under `/usr/share/doc/reflow/`.
+full set under `/usr/share/doc/reflow/`. The static site built by `make site`
+ships PDFium as WebAssembly, go-pdfium's browser host, and Go's `wasm_exec.js`
+and runtime; its `licenses/` directory carries the licence texts of Reflow, Go,
+go-pdfium, PDFium and every Go module linked into `app.wasm`.
 
 AZW3 output runs kindling-cli, a separate MIT-licensed program installed
 beside Reflow rather than linked into the binary; its own licence and dependency

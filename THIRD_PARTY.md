@@ -1,18 +1,32 @@
 # Third-party software
 
 Reflow itself is Apache-2.0. It is built on other people's work, and the
-container image redistributes some of it in binary form. This file lists what
-travels where, and under which licence.
+container image and the browser site redistribute some of it as binaries or
+WebAssembly. This file lists what travels where, and under which licence.
 
 ## Linked into the binary
 
 | Component | Version | Licence | Notes |
 |---|---|---|---|
-| [PDFium](https://pdfium.googlesource.com/pdfium/) | pinned by `scripts/pdfium.sh` | BSD-3-Clause | The rendering engine. Distributed as `libpdfium.so` / `libpdfium.dylib` beside the binary; the image copies the full licence set from the PDFium SDK to `/usr/share/doc/reflow/pdfium/`. |
+| [PDFium](https://pdfium.googlesource.com/pdfium/) | pinned by `scripts/pdfium.sh` | BSD-3-Clause | The rendering engine. Distributed as `libpdfium.so` / `libpdfium.dylib` beside the binary; the image copies the full licence set from the PDFium SDK to `/usr/share/doc/reflow/pdfium/`. The browser site ships it as `dist/site/pdfium.wasm` with the same licence set under `dist/site/licenses/pdfium/`. |
 | [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) | pinned by `scripts/pdfium.sh` | MIT | The prebuilt PDFium builds. |
-| [go-pdfium](https://github.com/klippa-app/go-pdfium) | v1.21.4 | MIT | CGO bindings. |
-| [pdfcpu](https://github.com/pdfcpu/pdfcpu) | v0.16.4 | Apache-2.0 | Encryption detection and document information. |
-| [etree](https://github.com/beevik/etree), [golang.org/x/text](https://pkg.go.dev/golang.org/x/text), [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | see `go.mod` | BSD-3-Clause | XML, Unicode and image handling. |
+| [go-pdfium](https://github.com/klippa-app/go-pdfium) | v1.21.4 | MIT | CGO bindings, and the browser bindings and PDFium WebAssembly module; `scripts/site.sh` patches a temporary copy from `browser/pdfium/`. The site copies its licence to `dist/site/licenses/go-pdfium/LICENSE`. |
+| [pdfcpu](https://github.com/pdfcpu/pdfcpu) | v0.16.4 | Apache-2.0 | Encryption detection and document information; also linked into `dist/site/app.wasm`. |
+| [etree](https://github.com/beevik/etree), [golang.org/x/text](https://pkg.go.dev/golang.org/x/text), [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | see `go.mod` | BSD-3-Clause | XML, Unicode and image handling; also linked into `dist/site/app.wasm`. |
+
+## Shipped in the browser site
+
+`make site` writes the static site to `dist/site`, including `app.wasm`, `pdfium.wasm` and
+`wasm_exec.js`. Besides the PDFium WebAssembly module, go-pdfium and the Go modules already listed
+above, it redistributes:
+
+| Component | Version | Licence | Notes |
+|---|---|---|---|
+| Go runtime and `wasm_exec.js` | Go 1.27 | BSD-3-Clause | The Go runtime inside `dist/site/app.wasm` and the loader `dist/site/wasm_exec.js`; licence at `dist/site/licenses/go/LICENSE`. |
+
+`dist/site/licenses/` also holds Reflow's `LICENSE`, `NOTICE` and `THIRD_PARTY.md`, go-pdfium's
+`LICENSE`, PDFium's `LICENSE` with its `licenses/` directory, and the licence of every Go module
+linked into `app.wasm` under `go-modules/`.
 
 ## Used at runtime, installed separately
 
@@ -35,8 +49,8 @@ licences.
 
 ## Development and build tools
 
-Go modules not linked into the binary are listed by `go.sum` with their own
-licences; none of them are redistributed.
+Go modules not linked into the binary or `app.wasm` are listed by `go.sum` with
+their own licences; none of them are redistributed.
 
 ## Reporting a licensing problem
 

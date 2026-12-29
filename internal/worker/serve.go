@@ -81,7 +81,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, logw io.Writer) err
 		recognizer = rec
 	}
 
-	var validator *validate.EpubCheck
+	var validator validate.Checker
 	if req.Validate {
 		v, err := validate.NewEpubCheck()
 		if err != nil {

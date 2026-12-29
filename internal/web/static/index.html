@@ -7,7 +7,10 @@
   <meta name="description" content="Turn a PDF into a reflowable EPUB 3 book, with a measured quality report.">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#14130f">
-  <link rel="stylesheet" href="/app.css">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
+  <link rel="stylesheet" href="app.css">
+  <script src="engine.js" defer blocking="render"></script>
+  <script src="app.js" defer blocking="render"></script>
 </head>
 <body>
   <div class="app">
@@ -47,6 +50,7 @@
             <li data-step="write">Write EPUB</li>
           </ol>
           <p class="note num" id="elapsed">0:00 elapsed</p>
+          <p class="note" id="working-note" hidden></p>
           <div class="actions">
             <button class="btn quiet" id="cancel" type="button">Cancel</button>
           </div>
@@ -137,6 +141,5 @@
 
   <input type="file" id="file" class="visually-hidden" accept="application/pdf,.pdf" tabindex="-1" aria-label="PDF file">
   <p class="visually-hidden" id="status" role="status" aria-live="polite"></p>
-  <script src="/app.js" defer></script>
 </body>
 </html>
