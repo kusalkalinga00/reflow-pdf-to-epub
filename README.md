@@ -15,7 +15,9 @@ deck, a 250-page novel, a CV and an invoice — and two of those are transcribed
   <img src="docs/screenshots/web-app.png" alt="The Reflow start screen: a yellow stage headed 'Drop a PDF. Get a book that fits your screen.' with a Choose a PDF button and a paper-to-tablet illustration">
 </picture>
 
-Try it with Docker, then open <http://localhost:8080> and drop in a PDF:
+Try it now at <https://reflow-pdf.pages.dev>: it converts inside your browser, and your PDF is never
+uploaded. For OCR and Kindle files, run it with Docker, then open <http://localhost:8080> and drop
+in a PDF:
 
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \
@@ -611,11 +613,19 @@ python3 -m http.server 8000 --directory dist/site
 The site must be served over HTTP. Opening `dist/site/index.html` from disk does not work.
 
 Any static host works; the host has to compress responses. The largest file is `app.wasm`, about
-25.7 MB. With Brotli at quality 9 the prototype's download was about 7 MB in total.
+25.8 MB. Cloudflare Pages compresses the first visit's download to about 8.4 MB in total.
 `scripts/site.sh` fails if either WebAssembly file reaches 25 MiB (26,214,400 bytes), the
 Cloudflare Pages limit. All URLs are relative, so the site works under a sub-path.
 `dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
 read it (Cloudflare Pages and Netlify); on any other host, set the same headers by hand.
+
+The live site is the Cloudflare Pages project `reflow-pdf`. It is not deployed by CI; to publish the
+current `main`, sign in with `npx wrangler login` once, then:
+
+```sh
+make site
+npx wrangler pages deploy dist/site --project-name reflow-pdf --branch main
+```
 
 To run the browser tests after `make site`:
 
@@ -657,9 +667,18 @@ CI checks this on every pull request.
 | OCR | None; scanned pages become page images | Tesseract when installed |
 | Limits | 100 MB and 1,000 pages (`ingest.DefaultLimits`), though the device's memory can run out first | 100 MB and 1,000 pages by default |
 
-Measured under Node 24 on the development Mac, the 299-page technical book took 11.4 s against
-2.7 s native. The prototype used about 0.9 GB of memory on that book. Phones and other browsers
-have not been measured.
+Measured on the live site on 2026-12-29, all on the development Mac (2.7 s native for the 299-page
+technical book; the 897-page file is that book three times over):
+
+| Browser | 299 pages | 897 pages |
+|---|---|---|
+| Firefox 162 | 16.9 s | 40 s, 1.4 GB peak |
+| WebKit 27.2 (Safari's engine) | 14.8 s | 27 s, 1.6 GB peak |
+| Safari, iPhone 17 simulator | converted, 0.9 GB peak | not tested |
+| Chrome 159, Android emulator with 4 GB | converted | converted |
+
+Simulators use the Mac's processor and do not enforce a real phone's memory limits, so real phones
+will be slower and can run out of memory sooner. No physical phone has been tested.
 
 ---
 
@@ -847,8 +866,8 @@ converter crashes unexpectedly.
 - **The browser version is narrower than the CLI and server.** It gates on the built-in structural
   checker (`RFL-001` and up) instead of EPUBCheck, has no AZW3 output and no OCR, so scans become
   T3 page-image books. It shares the 100 MB and 1,000 page limits, though device memory can run out
-  first. Its timing and memory have only been measured under Node 24 on the development Mac (see
-  [The browser version](#the-browser-version)), not on phones or other browsers.
+  first. It has been tested in desktop browsers and phone simulators, not on a physical phone (see
+  [The browser version](#the-browser-version)).
 - **Balanced narrow columns are ambiguous.** A pair of narrow columns with no margin context reads
   row-wise. The real invoice's header escapes only because its address runs longer.
 - **A margin-anchored label/value grid** would read column-wise (labels, then values). Ruled grids

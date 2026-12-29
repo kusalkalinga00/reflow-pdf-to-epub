@@ -18,7 +18,7 @@
     uploadStep: "Open",
     openingHeading: "Opening the file…",
     waitHeading: "Loading the converter…",
-    waitNote: "About 7 MB on your first visit. Your PDF stays on your device.",
+    waitNote: "About 8 MB on your first visit. Your PDF stays on your device.",
     waitAnnounce: "Loading the converter.",
     workingNote: "Keep this tab open. Large books take longer, especially on phones.",
     failed: {
