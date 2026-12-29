@@ -601,7 +601,8 @@ WebAssembly.
 
 ### Build, check and host
 
-The build needs Go 1.27+ and `make`; `make site` runs `make deps` first and writes `dist/site`.
+The build needs Go 1.27+ and `make`; `make site` downloads the pinned PDFium
+first, for its licence files, and writes `dist/site`.
 Node 24 runs the browser tests.
 
 ```sh
@@ -619,12 +620,13 @@ Cloudflare Pages limit. All URLs are relative, so the site works under a sub-pat
 `dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
 read it (Cloudflare Pages and Netlify); on any other host, set the same headers by hand.
 
-The live site is the Cloudflare Pages project `reflow-pdf`. It is not deployed by CI; to publish the
-current `main`, sign in with `npx wrangler login` once, then:
+`wrangler.jsonc` describes the site as a Cloudflare Worker that only serves static files. In Workers
+Builds, connect the repository with `make site` as the build command and `npx wrangler deploy` as
+the deploy command, and every merge to `main` publishes the site. To publish by hand:
 
 ```sh
 make site
-npx wrangler pages deploy dist/site --project-name reflow-pdf --branch main
+npx wrangler deploy
 ```
 
 To run the browser tests after `make site`:
