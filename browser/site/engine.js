@@ -5,6 +5,7 @@
 // status objects the server's job endpoint returns.
 (function () {
   const MAX_BYTES = 100 * 1024 * 1024;
+  const MODULE_FILES = { app: "app.wasm", pdfium: "pdfium.wasm" };
 
   const STOPPED_MESSAGE = "The converter stopped unexpectedly.";
   const PASSWORD_PROMPT = "This PDF is password-protected. Enter its password to continue.";
@@ -160,7 +161,7 @@
 
   function loadModules() {
     if (loadedModules) return Promise.resolve(loadedModules);
-    return Promise.all([loadModule("app.wasm"), loadModule("pdfium.wasm")]).then(([app, pdfium]) => {
+    return Promise.all([loadModule(MODULE_FILES.app), loadModule(MODULE_FILES.pdfium)]).then(([app, pdfium]) => {
       loadedModules = { app, pdfium };
       return loadedModules;
     });
