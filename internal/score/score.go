@@ -422,10 +422,15 @@ func Facsimile(pages, rendered, chapters int) Report {
 	r := Report{Signals: s, Tier: TierFacsimile}
 
 	score := 65
+	verb := "are images"
+	if rendered == 1 {
+		verb = "is an image"
+	}
 	r.Issues = append(r.Issues, Issue{
 		Severity: SeverityWarn,
 		Code:     "PAGE_IMAGES",
-		Message:  fmt.Sprintf("Page-image book: %d pages are images. The text is not selectable or searchable.", rendered),
+		Message: fmt.Sprintf("Page-image book: %d page%s %s. The text is not selectable or searchable.",
+			rendered, plural(rendered), verb),
 	})
 
 	if missing := pages - rendered; missing > 0 {
@@ -438,7 +443,7 @@ func Facsimile(pages, rendered, chapters int) Report {
 	}
 
 	r.Score = clamp(score, 1, 100)
-	r.Summary = fmt.Sprintf("Page images: %d pages rendered. The layout is faithful; the text is not selectable.", rendered)
+	r.Summary = fmt.Sprintf("Page images: %d page%s rendered. The layout is faithful; the text is not selectable.", rendered, plural(rendered))
 	return r
 }
 
@@ -486,7 +491,7 @@ func tierFor(score int, s Signals) Tier {
 func summarize(tier Tier, s Signals) string {
 	switch tier {
 	case TierStructured:
-		return fmt.Sprintf("Structured ebook: %d chapters with headings detected.", s.Chapters)
+		return fmt.Sprintf("Structured ebook: %d chapter%s with headings detected.", s.Chapters, plural(s.Chapters))
 	case TierReflowed:
 		return "Clean text, but the structure is uncertain. Check the chapter breaks before reading."
 	default:
