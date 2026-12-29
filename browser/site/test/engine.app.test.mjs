@@ -289,7 +289,7 @@ function createDom() {
   };
 
   const document = {
-    title: "Reflow: PDF to EPUB 3",
+    title: "Reflow: PDF to EPUB",
     baseURI: "https://example.test/site/",
     body: makeElement("body", "body"),
     getElementById(id) {
