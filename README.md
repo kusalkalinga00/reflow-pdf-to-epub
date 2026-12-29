@@ -613,12 +613,17 @@ python3 -m http.server 8000 --directory dist/site
 
 The site must be served over HTTP. Opening `dist/site/index.html` from disk does not work.
 
-Any static host works; the host has to compress responses. The largest file is `app.wasm`, about
-25.8 MB. Cloudflare compresses the first visit's download to about 8.4 MB in total.
+Any static host works; the host has to compress responses. The largest file is the app module,
+about 25.8 MB. Cloudflare compresses the first visit's download to about 8.4 MB in total.
 `scripts/site.sh` fails if either WebAssembly file reaches 25 MiB (26,214,400 bytes), the
 Cloudflare Workers limit. All URLs are relative, so the site works under a sub-path.
+The two WebAssembly modules are published with content hashes in their names,
+`app.<hash>.wasm` and `pdfium.<hash>.wasm`, and cached for a year with
+`Cache-Control: public, max-age=31536000, immutable`. A name changes only when its file does. If a
+module has not started to arrive after 5 seconds, the page asks for it again.
 `dist/site/_headers` sets the Content-Security-Policy and other response headers for hosts that
-read it (such as Cloudflare Workers); on any other host, set the same headers by hand.
+read it (such as Cloudflare Workers); on any other host, set the same headers by hand, including
+that `Cache-Control` header for the two hashed modules.
 
 The live site is a Cloudflare Worker that only serves static files, described by `wrangler.jsonc`.
 Cloudflare Workers Builds is connected to this repository: every push to `main` runs `make site`,
@@ -644,11 +649,12 @@ without it. CI runs both on every pull request.
 
 ### How it works
 
-The conversion pipeline is compiled for `GOOS=js` and `GOARCH=wasm` into `app.wasm`. PDFium's own
-WebAssembly module, `pdfium.wasm`, runs directly in the browser through the small bridge in
-`pdfhost.js`. The page compiles both modules once and reuses them; each conversion runs in one
-module web worker, which the page terminates after the terminal message or on cancel. If a module
-traps, runs out of memory or exits early, the conversion stops with an internal error.
+The conversion pipeline is compiled for `GOOS=js` and `GOARCH=wasm` into `app.wasm`, published as
+`app.<hash>.wasm`. PDFium's own WebAssembly module, `pdfium.wasm`, published as
+`pdfium.<hash>.wasm`, runs directly in the browser through the small bridge in `pdfhost.js`.
+The page compiles both modules once and reuses them; each conversion runs in one module web
+worker, which the page terminates after the terminal message or on cancel. If a module traps,
+runs out of memory or exits early, the conversion stops with an internal error.
 
 go-pdfium has no browser support, so `scripts/site.sh` copies the pinned go-pdfium module out of
 the module cache into `.browser/` (gitignored) and patches it with the files in `browser/pdfium/`.
@@ -802,12 +808,12 @@ library is found relative to the binary (`lib/` beside it). Moving just the exec
 **A 300-page book takes a while** — extraction is CPU-bound PDFium work, page by page. The web
 job API shows page progress; the CLI prints when it is done. This is not a network wait.
 
-**The browser page says "The converter didn’t download"** — `app.wasm`, `pdfium.wasm` or
-`worker.js` did not load. Serve the `dist/site` directory over HTTP (not the file from disk), and
-keep the generated files together; a URL that does not map to that directory fails the same way.
-If the host sets its own Content-Security-Policy instead of reading `_headers`, allow
-`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'self'`; a policy that
-blocks WebAssembly or the worker stops the converter.
+**The browser page says "The converter didn’t download"** — `app.<hash>.wasm`,
+`pdfium.<hash>.wasm` or `worker.js` did not load. Serve the `dist/site` directory over HTTP (not
+the file from disk), and keep the generated files together; a URL that does not map to that
+directory fails the same way. If the host sets its own Content-Security-Policy instead of reading
+`_headers`, allow `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and
+`connect-src 'self'`; a policy that blocks WebAssembly or the worker stops the converter.
 
 **The browser page says "This browser can’t run the converter"** — WebAssembly or module workers
 are missing, or a policy blocked the worker. Use a current Chrome, Edge, Firefox or Safari; if you

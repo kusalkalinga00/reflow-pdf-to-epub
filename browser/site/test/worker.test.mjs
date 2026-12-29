@@ -4,7 +4,7 @@
 // worker-harness.mjs makes globalThis.fetch throw, so any worker fetch fails.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,35 +12,17 @@ import os from "node:os";
 import path from "node:path";
 import { runConversion } from "./worker-client.mjs";
 import { withPDFiumTags } from "./go-env.mjs";
+import { findSiteModule, missingSiteFiles } from "./site-files.mjs";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const siteURL = new URL("../../../dist/site/", import.meta.url);
 const workerURL = new URL("worker.js", siteURL);
 const requireSite = process.env.REFLOW_REQUIRE_SITE === "1";
-const required = [
-	"worker.js",
-	"pdfhost.js",
-	"wasm_exec.js",
-	"app.wasm",
-	"pdfium.wasm",
-	"pdfium-signatures.js",
-];
+const appURL = await findSiteModule(siteURL, "app");
+const pdfiumURL = await findSiteModule(siteURL, "pdfium");
+const missing = await missingSiteFiles(siteURL);
 const STOPPED = "The converter stopped unexpectedly.";
-
-async function missingSiteFiles() {
-	const missing = [];
-	for (const name of required) {
-		try {
-			await stat(new URL(name, siteURL));
-		} catch {
-			missing.push(name);
-		}
-	}
-	return missing;
-}
-
-const missing = await missingSiteFiles();
 const skip = missing.length > 0 && !requireSite;
 
 // uleb builds an unsigned LEB128 value.
@@ -101,8 +83,8 @@ test("browser worker contract", { skip: skip ? `dist/site is missing ${missing.j
 		throw new Error(`testgen failed: ${err.stderr || err.message}`);
 	}
 
-	const appModule = await WebAssembly.compile(await readFile(new URL("app.wasm", siteURL)));
-	const pdfiumModule = await WebAssembly.compile(await readFile(new URL("pdfium.wasm", siteURL)));
+	const appModule = await WebAssembly.compile(await readFile(appURL));
+	const pdfiumModule = await WebAssembly.compile(await readFile(pdfiumURL));
 	const modules = { app: appModule, pdfium: pdfiumModule };
 	const singlePDF = await readFile(path.join(fixturesDir, "single-column.pdf"));
 	const lockedPDF = await readFile(path.join(fixturesDir, "locked.pdf"));

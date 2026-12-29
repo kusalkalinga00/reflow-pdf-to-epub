@@ -15,6 +15,19 @@ pdfium_dir="${PDFIUM_DIR:-$root/.pdfium}"
 go_pdfium_version="v1.21.4"
 wasm_limit=$((25 * 1024 * 1024))
 
+if command -v sha256sum >/dev/null 2>&1; then
+	sha256() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+	sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+	echo "site: neither sha256sum nor shasum was found" >&2
+	exit 1
+fi
+
+hash12() {
+	sha256 "$1" | cut -c1-12 | tr '[:upper:]' '[:lower:]'
+}
+
 missing() {
 	echo "site: missing $1 ($2)" >&2
 	exit 1
@@ -22,6 +35,28 @@ missing() {
 
 require_file() {
 	[ -f "$1" ] || missing "$1" "$2"
+}
+
+# Rewrite a module's plain name in the built engine copy; the source keeps the
+# plain names. Each replacement must land exactly once or publishing is wrong.
+rewrite_module_file() {
+	name="$1"
+	target="$2"
+	file=dist/site/engine.js
+	from="\"$name.wasm\""
+	to="\"$target\""
+	count="$(grep -oF "$from" "$file" | wc -l | tr -d ' ')" || true
+	if [ "$count" -ne 1 ]; then
+		echo "site: expected $from exactly once in $file, found $count" >&2
+		exit 1
+	fi
+	sed "s/\"$name\.wasm\"/\"$target\"/" "$file" >"$file.tmp"
+	mv "$file.tmp" "$file"
+	after="$(grep -oF "$to" "$file" | wc -l | tr -d ' ')" || true
+	if [ "$after" -ne 1 ] || grep -qF "$from" "$file"; then
+		echo "site: failed to rewrite $from to $to exactly once in $file" >&2
+		exit 1
+	fi
 }
 
 # Check every input before deleting or rewriting anything, so a broken
@@ -84,12 +119,16 @@ cp go.mod .browser/go.mod
 cp go.sum .browser/go.sum
 printf '\nreplace github.com/klippa-app/go-pdfium => ./.browser/go-pdfium\n' >>.browser/go.mod
 
-version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+# No git revision goes into the module: it would change the hash in its name,
+# and make every visitor download it again, on commits that change no code.
 GOOS=js GOARCH=wasm CGO_ENABLED=0 go build \
 	-modfile=.browser/go.mod \
 	-trimpath \
-	-ldflags "-s -w -X github.com/kusalkalinga00/reflow-pdf-to-epub/internal/version.Version=$version" \
+	-buildvcs=false \
+	-ldflags "-s -w" \
 	-o dist/site/app.wasm ./browser
+app_file="app.$(hash12 dist/site/app.wasm).wasm"
+mv dist/site/app.wasm "dist/site/$app_file"
 
 # The browser page compiles pdfium.wasm itself and cannot expose its export
 # signatures to the worker, so derive them once from the pinned module at
@@ -99,10 +138,20 @@ CGO_ENABLED=0 go run ./browser/sigs \
 	-out dist/site/pdfium-signatures.js
 
 cp "$module_dir/internal/pdfium_wasm/pdfium.wasm" dist/site/pdfium.wasm
+pdfium_file="pdfium.$(hash12 dist/site/pdfium.wasm).wasm"
+mv dist/site/pdfium.wasm "dist/site/$pdfium_file"
 cp "$wasm_exec" dist/site/wasm_exec.js
 cp internal/web/static/index.html internal/web/static/app.css internal/web/static/app.js dist/site/
 cp browser/site/engine.js dist/site/engine.js
+rewrite_module_file app "$app_file"
+rewrite_module_file pdfium "$pdfium_file"
 cp browser/site/_headers dist/site/_headers
+if [ -n "$(tail -c 1 dist/site/_headers)" ]; then
+	printf '\n' >>dist/site/_headers
+fi
+for module_file in "$app_file" "$pdfium_file"; do
+	printf '/%s\n  Cache-Control: public, max-age=31536000, immutable\n' "$module_file" >>dist/site/_headers
+done
 cp browser/site/worker.js browser/site/pdfhost.js dist/site/
 
 cp LICENSE NOTICE THIRD_PARTY.md dist/site/licenses/
@@ -146,9 +195,9 @@ done <<<"$linked_modules"
 
 require_file dist/site/pdfium-signatures.js "generated PDFium export signatures"
 # The static hosts cap any single file at 25 MiB (26,214,400 bytes), so site.sh
-# fails when a wasm module reaches that limit. app.wasm sits just below it
-# today; keep this check honest as the pipeline changes.
-for wasm in dist/site/app.wasm dist/site/pdfium.wasm; do
+# fails when a wasm module reaches that limit. The app module sits just below
+# it today; keep this check honest as the pipeline changes.
+for wasm in "dist/site/$app_file" "dist/site/$pdfium_file"; do
 	[ -f "$wasm" ] || missing "$wasm" "built WebAssembly module"
 	size="$(wc -c <"$wasm" | tr -d ' ')"
 	if [ "$size" -ge "$wasm_limit" ]; then

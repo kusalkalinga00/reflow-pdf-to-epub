@@ -5,6 +5,9 @@
 // status objects the server's job endpoint returns.
 (function () {
   const MAX_BYTES = 100 * 1024 * 1024;
+  const MODULE_FILES = { app: "app.wasm", pdfium: "pdfium.wasm" };
+  const MODULE_STALL_MS = 5000;
+  const MODULE_ATTEMPTS = 3;
 
   const STOPPED_MESSAGE = "The converter stopped unexpectedly.";
   const PASSWORD_PROMPT = "This PDF is password-protected. Enter its password to continue.";
@@ -141,12 +144,98 @@
   const moduleLoads = new Map();
   let loadedModules = null;
 
+  // A stalled download gets up to two more attempts 5 s apart; the first ok
+  // response wins and the other attempts are aborted.
+  function fetchModule(url) {
+    return new Promise((resolve, reject) => {
+      const attempts = [];
+      let timer = null;
+      let settled = false;
+
+      function clearTimer() {
+        if (timer !== null) {
+          globalThis.clearTimeout(timer);
+          timer = null;
+        }
+      }
+
+      function abortOthers(winner) {
+        for (const attempt of attempts) {
+          if (attempt === winner) continue;
+          try {
+            attempt.controller.abort();
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+
+      function failAll() {
+        if (settled) return;
+        if (attempts.length === 0 || !attempts.every((attempt) => attempt.failed)) return;
+        settled = true;
+        clearTimer();
+        reject(new Error("module load failed"));
+      }
+
+      function scheduleNext() {
+        clearTimer();
+        if (settled || attempts.length >= MODULE_ATTEMPTS) return;
+        timer = globalThis.setTimeout(() => {
+          timer = null;
+          if (settled || attempts.length >= MODULE_ATTEMPTS) return;
+          startAttempt();
+        }, MODULE_STALL_MS);
+      }
+
+      function startAttempt() {
+        if (settled) return;
+        const controller = new globalThis.AbortController();
+        const attempt = { controller, failed: false };
+        attempts.push(attempt);
+        if (attempts.length < MODULE_ATTEMPTS) scheduleNext();
+        else clearTimer();
+        const init = { signal: controller.signal };
+        // Browsers make a second cacheable request for the same URL wait for
+        // the first, which would defeat the retry.
+        if (attempts.length > 1) init.cache = "no-store";
+        let request;
+        try {
+          request = globalThis.fetch(url, init);
+        } catch (error) {
+          request = Promise.reject(error);
+        }
+        Promise.resolve(request).then(
+          (response) => {
+            if (settled) return;
+            if (response && response.ok) {
+              settled = true;
+              clearTimer();
+              abortOthers(attempt);
+              resolve(response);
+              return;
+            }
+            attempt.failed = true;
+            failAll();
+          },
+          () => {
+            if (settled) return;
+            attempt.failed = true;
+            failAll();
+          }
+        );
+      }
+
+      startAttempt();
+    });
+  }
+
   function loadModule(name) {
     let pending = moduleLoads.get(name);
     if (pending) return pending;
     pending = (async () => {
       const url = new globalThis.URL(name, globalThis.document.baseURI).href;
-      const response = await globalThis.fetch(url);
+      const response = await fetchModule(url);
       if (!response || !response.ok) throw new Error("module load failed");
       const bytes = await response.arrayBuffer();
       return await globalThis.WebAssembly.compile(bytes);
@@ -160,7 +249,7 @@
 
   function loadModules() {
     if (loadedModules) return Promise.resolve(loadedModules);
-    return Promise.all([loadModule("app.wasm"), loadModule("pdfium.wasm")]).then(([app, pdfium]) => {
+    return Promise.all([loadModule(MODULE_FILES.app), loadModule(MODULE_FILES.pdfium)]).then(([app, pdfium]) => {
       loadedModules = { app, pdfium };
       return loadedModules;
     });

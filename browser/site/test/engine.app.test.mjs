@@ -44,6 +44,7 @@ function loadBrowserCopy() {
     Map,
     Set,
     Error,
+    AbortController,
     setTimeout,
     clearTimeout,
     Worker: ProbeWorker,
@@ -409,6 +410,7 @@ function createSandbox(dom, engineOptions = {}) {
     Map,
     Set,
     Error,
+    AbortController,
     fetch,
     Worker: WorkerClass,
     WebAssembly: hasWasm

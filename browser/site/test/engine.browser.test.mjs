@@ -20,6 +20,38 @@ async function flush(rounds = 50) {
   for (let i = 0; i < rounds; i++) await Promise.resolve();
 }
 
+function makeClock() {
+  const timers = new Map();
+  let now = 0;
+  let nextTimer = 1;
+  return {
+    setTimeout(fn, ms, ...args) {
+      const id = nextTimer++;
+      timers.set(id, { at: now + ms, fn: () => fn(...args) });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    async tick(ms) {
+      now += ms;
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= now)
+          .sort((a, b) => a[1].at - b[1].at);
+        if (due.length === 0) break;
+        const [id, timer] = due[0];
+        timers.delete(id);
+        timer.fn();
+        await flush();
+      }
+    },
+    pending() {
+      return timers.size;
+    },
+  };
+}
+
 function makeFile({ name = "book.pdf", size = 12, buffers } = {}) {
   const reads = { count: 0 };
   const list = buffers || [Uint8Array.from([1, 2, 3, 4]).buffer];
@@ -53,14 +85,17 @@ function makeEnv(options = {}) {
   const customWorker = hasWorker ? options.Worker : undefined;
   const customWasm = hasWasm ? options.WebAssembly : undefined;
   const fetchCalls = [];
+  const fetchDetails = [];
   const compilations = [];
   const compiledModules = [];
   const workers = [];
   const allWorkers = [];
+  const clock = makeClock();
   let readCount = 0;
 
   const fetch = async (url, init) => {
     fetchCalls.push(String(url));
+    fetchDetails.push({ url: String(url), init });
     readCount++;
     if (customFetch) return customFetch(String(url), init, readCount);
     return wasmResponse();
@@ -143,8 +178,9 @@ function makeEnv(options = {}) {
     Map,
     Set,
     Error,
-    setTimeout,
-    clearTimeout,
+    AbortController,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
     document: { baseURI: BASE },
     fetch,
     Worker: hasWorker ? customWorker : FakeWorker,
@@ -157,6 +193,8 @@ function makeEnv(options = {}) {
   return {
     engine: sandbox.ReflowEngine,
     fetchCalls,
+    fetchDetails,
+    clock,
     compilations,
     compiledModules,
     workers,
@@ -686,4 +724,187 @@ test("browser engine keeps the server wording for too-many-pages and invalid", a
   assert.equal(invalidStatuses.at(-1).state, "error");
   assert.equal(invalidStatuses.at(-1).code, "invalid");
   assert.equal(invalidStatuses.at(-1).error, "This file is not a readable PDF.");
+});
+
+
+test("browser engine makes one fetch per module for a fast response and leaves no timers", async () => {
+  const env = makeEnv();
+  await flush();
+
+  assert.deepEqual(env.fetchCalls, [BASE + "app.wasm", BASE + "pdfium.wasm"]);
+  assert.equal(env.compilations.length, 2);
+  assert.equal(env.clock.pending(), 0);
+  assert.equal(env.fetchDetails[0].init.cache, undefined);
+  assert.equal(env.fetchDetails[1].init.cache, undefined);
+});
+
+test("browser engine rescues a stalled first attempt with a second and aborts the first", async () => {
+  const appCalls = [];
+  const env = makeEnv({
+    fetch: (url, init) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      appCalls.push({ init, signal: init && init.signal });
+      if (appCalls.length === 1) return deferred().promise;
+      return wasmResponse();
+    },
+  });
+  await flush();
+
+  assert.equal(appCalls.length, 1);
+  assert.equal(env.clock.pending(), 1);
+  await env.clock.tick(5000);
+
+  assert.equal(appCalls.length, 2);
+  assert.equal(appCalls[0].init.cache, undefined);
+  assert.equal(appCalls[1].init.cache, "no-store");
+  assert.equal(appCalls[0].signal.aborted, true);
+  assert.equal(appCalls[1].signal.aborted, false);
+  assert.equal(env.compilations.length, 2);
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("browser engine starts at most three attempts and lets a late winner finish", async () => {
+  const appCalls = [];
+  const env = makeEnv({
+    fetch: (url, init) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      const call = deferred();
+      appCalls.push({ init, signal: init && init.signal, call });
+      return call.promise;
+    },
+  });
+  await flush();
+
+  assert.equal(appCalls.length, 1);
+  await env.clock.tick(5000);
+  assert.equal(appCalls.length, 2);
+  await env.clock.tick(5000);
+  assert.equal(appCalls.length, 3);
+  assert.equal(appCalls[1].init.cache, "no-store");
+  assert.equal(appCalls[2].init.cache, "no-store");
+  assert.equal(env.clock.pending(), 0);
+
+  await env.clock.tick(20000);
+  assert.equal(appCalls.length, 3);
+
+  appCalls[0].call.resolve(wasmResponse());
+  await flush();
+
+  assert.equal(env.compilations.length, 2);
+  assert.equal(appCalls[0].signal.aborted, false);
+  assert.equal(appCalls[1].signal.aborted, true);
+  assert.equal(appCalls[2].signal.aborted, true);
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("browser engine fails at once on a failed first attempt with no retry", async () => {
+  let appCalls = 0;
+  const env = makeEnv({
+    fetch: (url) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      appCalls++;
+      return Promise.reject(new Error("offline"));
+    },
+  });
+  await flush();
+
+  assert.equal(appCalls, 1);
+  assert.equal(env.compilations.length, 1);
+  assert.equal(env.clock.pending(), 0);
+  await env.clock.tick(20000);
+  assert.equal(appCalls, 1);
+
+  const statuses = [];
+  env.engine.start(makeFile().file, "", (status) => statuses.push(status));
+  await flush();
+  assert.equal(appCalls, 2);
+  assert.equal(statuses.at(-1).state, "error");
+  assert.equal(statuses.at(-1).code, "load");
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("browser engine keeps waiting when one attempt fails while another is pending and then succeeds", async () => {
+  const appCalls = [];
+  const env = makeEnv({
+    fetch: (url, init) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      const call = deferred();
+      appCalls.push({ init, signal: init && init.signal, call });
+      return call.promise;
+    },
+  });
+  await flush();
+  await env.clock.tick(5000);
+  assert.equal(appCalls.length, 2);
+
+  appCalls[1].call.resolve({ ok: false, status: 502, async arrayBuffer() { return new ArrayBuffer(0); } });
+  await flush();
+  assert.equal(appCalls.length, 2);
+  assert.equal(env.clock.pending(), 1);
+
+  appCalls[0].call.resolve(wasmResponse());
+  await flush();
+  assert.equal(env.compilations.length, 2);
+  assert.equal(appCalls[0].signal.aborted, false);
+  assert.equal(appCalls[1].signal.aborted, true);
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("browser engine keeps a pending later attempt when the first one fails", async () => {
+  const appCalls = [];
+  const env = makeEnv({
+    fetch: (url, init) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      const call = deferred();
+      appCalls.push({ init, signal: init && init.signal, call });
+      return call.promise;
+    },
+  });
+  await flush();
+  await env.clock.tick(5000);
+  assert.equal(appCalls.length, 2);
+
+  appCalls[0].call.reject(new Error("network"));
+  await flush();
+  assert.equal(appCalls.length, 2);
+  assert.equal(env.clock.pending(), 1);
+
+  appCalls[1].call.resolve(wasmResponse());
+  await flush();
+  assert.equal(env.compilations.length, 2);
+  assert.equal(appCalls[0].signal.aborted, true);
+  assert.equal(appCalls[1].signal.aborted, false);
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("browser engine leaves the winning response un-aborted while its body loads", async () => {
+  const body = deferred();
+  let appCall = null;
+  const env = makeEnv({
+    fetch: (url, init) => {
+      if (!url.endsWith("app.wasm")) return wasmResponse();
+      appCall = { init, signal: init && init.signal };
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer() {
+          return body.promise;
+        },
+      };
+    },
+  });
+  await flush();
+
+  assert.ok(appCall);
+  assert.equal(appCall.signal.aborted, false);
+  assert.equal(env.clock.pending(), 0);
+  await env.clock.tick(20000);
+  assert.equal(env.fetchCalls.filter((url) => url.endsWith("app.wasm")).length, 1);
+  assert.equal(appCall.signal.aborted, false);
+
+  body.resolve(new Uint8Array([0x00, 0x61, 0x73, 0x6d]).buffer);
+  await flush();
+  assert.equal(env.compilations.length, 2);
+  assert.equal(appCall.signal.aborted, false);
+  assert.equal(env.clock.pending(), 0);
 });
